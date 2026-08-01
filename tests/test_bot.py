@@ -1450,15 +1450,13 @@ class BotTests(unittest.TestCase):
             self.assertIn("verschluesselt", reply)
             self.assertIn("[Aktive LLMs]", reply)
             self.assertIn("- Chat/Text: aktiv - huggingface / meta-llama/Llama-3.1-8B-Instruct", reply)
-            self.assertIn("[API, Limits und Kosten]", reply)
-            self.assertIn("- Chat/Text: huggingface / meta-llama/Llama-3.1-8B-Instruct", reply)
+            self.assertNotIn("[API, Limits und Kosten]", reply)
             self.assertIn(
                 "- Ersatzmodelle: nicht aktiv; bei Chat/Textantwort-Fehlern konfiguriert: groq/llama-3.3-70b-versatile, openai/gpt-4.1-mini",
                 reply,
             )
-            self.assertIn("MCP Tools", reply)
-            self.assertIn("- Read-only allowlist: bibliothekar.search, memory.search (private)", reply)
-            self.assertIn("- Deaktiviert: codex.exec (nicht read-only), export.account, youtube.transcribe", reply)
+            self.assertNotIn("[Projekt-History]", reply)
+            self.assertNotIn("MCP Tools", reply)
             self.assertIn("Proactive Agent", reply)
             self.assertIn("- Agent enabled: ja", reply)
             self.assertIn("- Outbox queued: 1", reply)
@@ -1466,6 +1464,48 @@ class BotTests(unittest.TestCase):
             self.assertIn("- Outbox dispatching: 1", reply)
             self.assertIn("- Scheduler enabled: ja", reply)
             self.assertIn("- Model planner: tool", reply)
+
+    def test_legacy_status_shows_admin_details_to_runtime_admin(self) -> None:
+        from TeeBotus.adapters.telegram_runtime import _build_status_reply
+        from TeeBotus.runtime.events import IncomingEvent
+        from TeeBotus.runtime.status_auth import authorize_status_recipient
+
+        with tempfile.TemporaryDirectory() as directory:
+            memory_store = account_memory_store(directory)
+            account_id = memory_store.resolve_or_create_account(telegram_identity_key(456))
+            authorize_status_recipient(
+                memory_store,
+                account_id,
+                IncomingEvent(
+                    event_id="telegram:1",
+                    instance="Depressionsbot",
+                    channel="telegram",
+                    adapter_slot=1,
+                    account_id=account_id,
+                    identity_key=telegram_identity_key(456),
+                    chat_id="123",
+                    chat_type="private",
+                    sender_id="456",
+                    sender_name="Ada",
+                    text="/status",
+                    message_ref="1",
+                ),
+            )
+
+            reply = _build_status_reply(
+                {
+                    "text": "/status",
+                    "chat": {"id": 123, "type": "private"},
+                    "from": {"id": 456, "first_name": "Ada"},
+                },
+                BotInstructions(mcp_tools={"bibliothekar.search": {"enabled": True, "read_only": True}}),
+                "Depressionsbot",
+                memory_store,
+            )
+
+            self.assertIn("[API, Limits und Kosten]", reply)
+            self.assertIn("[Projekt-History]", reply)
+            self.assertIn("MCP Tools", reply)
 
     def test_info_alias_reports_status_before_configured_command(self) -> None:
         api = FakeAPI()

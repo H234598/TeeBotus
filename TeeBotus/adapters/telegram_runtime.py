@@ -2331,6 +2331,7 @@ def _process_text_message(
 
 def _build_status_reply(message: dict[str, Any], instructions: BotInstructions, instance_name: str, account_store: AccountStore | None = None) -> str:
     sender_id = _sender_identifier(message)
+    include_admin_details = _legacy_admin_help_allowed(account_store, None, message, instance_name)
     return build_core_status_reply(
         sender_id=sender_id,
         instance_name=instance_name,
@@ -2343,6 +2344,7 @@ def _build_status_reply(message: dict[str, Any], instructions: BotInstructions, 
         llm_fallback_models=instructions.llm_fallback_models,
         bibliothekar_enabled=instructions.bibliothekar_enabled,
         mcp_tools=instructions.mcp_tools,
+        include_admin_details=include_admin_details,
     )
 
 

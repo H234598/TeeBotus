@@ -1890,13 +1890,9 @@ def test_engine_status_uses_core_status_before_configured_commands(tmp_path, mon
     ) in actions[0].text
     assert "- Bibliothekar/Antworten: aktiv - litellm_gemini_stateful / gemini/" in actions[0].text
     assert "- Ersatzmodelle: aktiv fuer Chat/Textantworten: ollama_chat/llama3.1:8b" in actions[0].text
-    assert "[API, Limits und Kosten]" in actions[0].text
-    assert "- Chat/Text: litellm / gemini/gemini-3.5-flash; Key: GEMINI_API_KEY fehlt" in actions[0].text
-    assert "- Entscheidungen/Planner: hf_pool / pool:default#structured_decision" in actions[0].text
-    assert "- Warnung (Bibliothekar/Antworten): Gemini Stateful + Free-Tier" in actions[0].text
-    assert "MCP Tools" in actions[0].text
-    assert "- Read-only allowlist: bibliothekar.search" in actions[0].text
-    assert "- Deaktiviert: codex.exec (nicht read-only), export.account, memory.search, youtube.transcribe" in actions[0].text
+    assert "[API, Limits und Kosten]" not in actions[0].text
+    assert "[Projekt-History]" not in actions[0].text
+    assert "MCP Tools" not in actions[0].text
     assert "Configured status." not in actions[0].text
 
 
@@ -1926,6 +1922,7 @@ def test_status_reports_codex_history_queue_and_failures(tmp_path):
         instance_name="Depressionsbot",
         project_root=tmp_path,
         account_store=account_store,
+        include_admin_details=True,
     )
 
     assert "[Projekt-History]" in text
@@ -1933,6 +1930,50 @@ def test_status_reports_codex_history_queue_and_failures(tmp_path):
         "- Codex-History: status=warning queued=1 failed=1 total=2 "
         "problem_statuses=failed:1,queued:1 latest=TeeBotus v1.8.0 #0002"
     ) in text
+
+
+def test_engine_status_shows_admin_details_to_runtime_admin(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEEBOTUS_STATUS_AUTH_CODE", "18hhGfuu3")
+    account_store = store(tmp_path)
+    instructions = BotInstructions(
+        mcp_tools={"bibliothekar.search": {"enabled": True, "read_only": True}},
+    )
+    engine = TeeBotusEngine(account_store=account_store, instructions=instructions, project_root=tmp_path)
+    identity = telegram_identity_key(1)
+
+    engine.process(event(identity, "/admin yes 18hhGfuu3"))
+    actions = engine.process(event(identity, "/status"))
+
+    assert len(actions) == 1
+    assert "[API, Limits und Kosten]" in actions[0].text
+    assert "[Projekt-History]" in actions[0].text
+    assert "MCP Tools" in actions[0].text
+
+
+def test_status_admin_details_are_hidden_unless_explicitly_authorized(tmp_path):
+    account_store = store(tmp_path)
+    account_store.append_codex_history_item(
+        INSTANCE_STATE_ACCOUNT_ID,
+        {
+            "status": "queued",
+            "summary_prefix": "v1.8.0 #0001",
+            "project": {"repo_name": "TeeBotus"},
+            "summary": {"title": "Nur fuer Admins"},
+        },
+    )
+    kwargs = {
+        "instance_name": "Depressionsbot",
+        "project_root": tmp_path,
+        "account_store": account_store,
+        "mcp_tools": {"bibliothekar.search": {"enabled": True, "read_only": True}},
+    }
+
+    user_text = build_status_reply(**kwargs)
+    admin_text = build_status_reply(**kwargs, include_admin_details=True)
+
+    for heading in ("[API, Limits und Kosten]", "[Projekt-History]", "MCP Tools"):
+        assert heading not in user_text
+        assert heading in admin_text
 
 
 def test_status_warns_for_stateful_gemini_free_tier_interaction_retention(tmp_path):
@@ -1948,6 +1989,7 @@ def test_status_warns_for_stateful_gemini_free_tier_interaction_retention(tmp_pa
         llm_client=StatefulGeminiClient(),
         bibliothekar_enabled=False,
         env={},
+        include_admin_details=True,
     )
 
     assert "[API, Limits und Kosten]" in text
@@ -1971,6 +2013,7 @@ def test_status_normalizes_gemini_interactions_alias_to_litellm_stateful(tmp_pat
         llm_client=AliasGeminiClient(),
         bibliothekar_enabled=False,
         env={},
+        include_admin_details=True,
     )
 
     assert "- Chat/Text: litellm_gemini_stateful / gemini/gemini-3.5-flash" in text
@@ -1993,6 +2036,7 @@ def test_status_api_budget_accepts_gemini_key_ring_without_single_key(tmp_path):
             "GEMINI_API_KEYS_ACCOUNT_1": "gemini-a1,gemini-a2",
             "GEMINI_API_KEYS_ACCOUNT_2": "gemini-b1",
         },
+        include_admin_details=True,
     )
 
     assert "- Chat/Text: litellm_gemini_stateful / gemini/gemini-2.5-flash; Key: Gemini-Keyring gesetzt (3)" in text
@@ -2010,6 +2054,7 @@ def test_status_bibliothekar_service_tier_uses_instance_override(tmp_path):
             "TEEBOTUS_GEMINI_SERVICE_TIER_DEPRESSIONSBOT": "flex",
             "TEEBOTUS_GEMINI_SERVICE_TIER": "none",
         },
+        include_admin_details=True,
     )
 
     assert "- Bibliothekar/Antworten: aktiv - litellm_gemini_stateful / gemini/gemini-3.5-flash service_tier=flex" in text
@@ -2033,6 +2078,7 @@ def test_status_api_budget_prefers_gemini_key_ring_when_single_key_is_also_set(t
             "GEMINI_API_KEY": "single-key",
             "GEMINI_API_KEYS_ACCOUNT_1": "ring-a,ring-b",
         },
+        include_admin_details=True,
     )
 
     assert "Key: Gemini-Keyring gesetzt (2)" in text
@@ -2060,6 +2106,7 @@ def test_status_api_budget_uses_decision_route_metadata(tmp_path):
         structured_decision_runner=DecisionRunner(),
         bibliothekar_enabled=False,
         env={"OPENAI_API_KEY_DEPRESSIONSBOT_PROACTIVE_DECISION": "decision-key"},
+        include_admin_details=True,
     )
 
     assert (
@@ -2083,6 +2130,7 @@ def test_status_omits_stateful_gemini_retention_warning_when_free_tier_guard_is_
         llm_client=StatefulGeminiClient(),
         bibliothekar_enabled=False,
         env={"TEEBOTUS_GEMINI_FREE_TIER_ENABLED": "false"},
+        include_admin_details=True,
     )
 
     assert "Gemini Stateful + Free-Tier" not in text
@@ -2102,6 +2150,7 @@ def test_status_marks_paid_stateful_gemini_without_free_tier_warning(tmp_path):
         llm_client=PaidStatefulGeminiClient(),
         bibliothekar_enabled=False,
         env={},
+        include_admin_details=True,
     )
 
     assert "Google-Billing: paid" in text
@@ -2122,6 +2171,7 @@ def test_status_normalizes_paid_gemini_interactions_alias(tmp_path):
         llm_client=PaidAliasGeminiClient(),
         bibliothekar_enabled=False,
         env={},
+        include_admin_details=True,
     )
 
     assert "- Chat/Text: litellm_gemini_paid_stateful / gemini/gemini-3.5-flash" in text
@@ -2142,6 +2192,7 @@ def test_status_uses_central_llm_provider_aliases(tmp_path):
         llm_client=HuggingFaceAliasClient(),
         bibliothekar_enabled=False,
         env={},
+        include_admin_details=True,
     )
 
     assert "- Chat/Text: huggingface / huggingface/Qwen/Qwen2.5-7B-Instruct" in text

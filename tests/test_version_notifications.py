@@ -407,7 +407,12 @@ def test_status_chat_history_respects_bridge_delegation(monkeypatch, tmp_path: P
         },
     )
 
-    text = build_status_reply(instance_name="Demo", project_root=tmp_path, account_store=store)
+    text = build_status_reply(
+        instance_name="Demo",
+        project_root=tmp_path,
+        account_store=store,
+        include_admin_details=True,
+    )
 
     assert "- Codex-History: status=ok queued=1 failed=0 total=1" in text
     assert "problem_statuses=queued:1" not in text
@@ -421,7 +426,12 @@ def test_mcp_status_reports_invalid_configuration() -> None:
 
 
 def test_status_preserves_falsy_invalid_mcp_configuration(tmp_path: Path) -> None:
-    text = build_status_reply(instance_name="Demo", project_root=tmp_path, mcp_tools=[])
+    text = build_status_reply(
+        instance_name="Demo",
+        project_root=tmp_path,
+        mcp_tools=[],
+        include_admin_details=True,
+    )
 
     assert "Konfiguration: ungueltig (Mapping erwartet)" in text
 

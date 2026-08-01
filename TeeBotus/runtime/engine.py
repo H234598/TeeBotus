@@ -504,6 +504,7 @@ class TeeBotusEngine:
                     structured_decision_runner=self.structured_decision_runner,
                     bibliothekar_enabled=instructions.bibliothekar_enabled,
                     mcp_tools=instructions.mcp_tools,
+                    include_admin_details=self._account_is_help_admin(event.instance, result.account_id),
                 )
                 formatted_status = build_status_reply_html(status_text, project_root=self.project_root)
             except Exception:  # noqa: BLE001 - status diagnostics must remain user-visible on one broken check.

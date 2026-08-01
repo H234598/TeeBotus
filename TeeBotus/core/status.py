@@ -146,6 +146,7 @@ def build_status_reply(
     bibliothekar_enabled: bool | None = None,
     mcp_tools: Mapping[str, Mapping[str, Any]] | None = None,
     env: Mapping[str, str] | None = None,
+    include_admin_details: bool = False,
 ) -> str:
     resolved_account_id = _resolve_status_account_id(sender_id=sender_id, account_id=account_id, account_store=account_store)
     account_resolved = bool(resolved_account_id)
@@ -164,59 +165,73 @@ def build_status_reply(
     encryption_status = memory_encryption_status(account_dir, account_store=account_store, account_id=resolved_account_id)
     commit_history_url = github_commit_history_url(project_root)
     status_name = _status_display_name(instance_name)
-    api_budget_lines = _llm_api_budget_status_lines(
-        instance_name=instance_name,
-        llm_enabled=llm_enabled,
-        llm_provider=llm_provider,
-        llm_model=llm_model,
-        llm_fallback_models=llm_fallback_models,
-        llm_client=llm_client,
-        structured_decision_runner=structured_decision_runner,
-        bibliothekar_enabled=bibliothekar_enabled,
-        env=env,
-    )
-    api_warning_lines = _llm_api_warning_status_lines(
-        instance_name=instance_name,
-        llm_enabled=llm_enabled,
-        llm_provider=llm_provider,
-        llm_model=llm_model,
-        llm_client=llm_client,
-        structured_decision_runner=structured_decision_runner,
-        bibliothekar_enabled=bibliothekar_enabled,
-        env=env,
-    )
-    return "\n".join(
-        [
-            f"{status_name} Status:",
-            "",
-            "[System]",
-            "- Laufzeit: laeuft",
-            f"- Version: {__version__} Commits {commit_history_url}",
-            "",
-            "[Aktive LLMs]",
-            *_llm_category_status_lines(
-                llm_enabled=llm_enabled,
-                llm_provider=llm_provider,
-                llm_model=llm_model,
-                llm_fallback_models=llm_fallback_models,
-                llm_client=llm_client,
+    lines = [
+        f"{status_name} Status:",
+        "",
+        "[System]",
+        "- Laufzeit: laeuft",
+        f"- Version: {__version__} Commits {commit_history_url}",
+        "",
+        "[Aktive LLMs]",
+        *_llm_category_status_lines(
+            llm_enabled=llm_enabled,
+            llm_provider=llm_provider,
+            llm_model=llm_model,
+            llm_fallback_models=llm_fallback_models,
+            llm_client=llm_client,
             structured_decision_runner=structured_decision_runner,
             bibliothekar_enabled=bibliothekar_enabled,
             env=env,
             instance_name=instance_name,
         ),
-            "",
-            "[API, Limits und Kosten]",
-            *api_budget_lines,
-            *api_warning_lines,
+    ]
+    if include_admin_details:
+        lines.extend(
+            [
+                "",
+                "[API, Limits und Kosten]",
+                *_llm_api_budget_status_lines(
+                    instance_name=instance_name,
+                    llm_enabled=llm_enabled,
+                    llm_provider=llm_provider,
+                    llm_model=llm_model,
+                    llm_fallback_models=llm_fallback_models,
+                    llm_client=llm_client,
+                    structured_decision_runner=structured_decision_runner,
+                    bibliothekar_enabled=bibliothekar_enabled,
+                    env=env,
+                ),
+                *_llm_api_warning_status_lines(
+                    instance_name=instance_name,
+                    llm_enabled=llm_enabled,
+                    llm_provider=llm_provider,
+                    llm_model=llm_model,
+                    llm_client=llm_client,
+                    structured_decision_runner=structured_decision_runner,
+                    bibliothekar_enabled=bibliothekar_enabled,
+                    env=env,
+                ),
+            ]
+        )
+    lines.extend(
+        [
             "",
             "[Daten und Memory]",
             f"- Nutzermemory: {_memory_status_text(account_resolved=account_resolved, memory_size=memory_size)}",
             f"- Userfiles: {encryption_status}",
-            "",
-            *_codex_history_chat_status_lines(account_store=account_store, instance_name=instance_name),
-            "",
-            *mcp_tool_status_lines(mcp_tools),
+        ]
+    )
+    if include_admin_details:
+        lines.extend(
+            [
+                "",
+                *_codex_history_chat_status_lines(account_store=account_store, instance_name=instance_name),
+                "",
+                *mcp_tool_status_lines(mcp_tools),
+            ]
+        )
+    lines.extend(
+        [
             "",
             *_proactive_agent_status_lines(
                 account_store=account_store,
@@ -227,6 +242,7 @@ def build_status_reply(
             ),
         ]
     )
+    return "\n".join(lines)
 
 
 def build_status_reply_html(text: str, *, project_root: Path) -> str:
