@@ -3,8 +3,10 @@ from __future__ import annotations
 import re
 import subprocess
 from dataclasses import dataclass
+from html import escape
 from pathlib import Path
 
+from TeeBotus.core.rich_text import html_anchor
 from TeeBotus.core.status import github_commit_history_url
 from TeeBotus.core.version_notifications import DEFAULT_REPO_URL, github_repo_url
 
@@ -73,6 +75,22 @@ def build_program_history_reply(
             ]
         )
     return "\n".join(lines).rstrip()
+
+
+def build_program_history_reply_html(text: str) -> str:
+    lines: list[str] = []
+    for line in str(text or "").splitlines():
+        label = ""
+        url = ""
+        if line.startswith("- Repo: "):
+            label, url = "Repos", line.removeprefix("- Repo: ").strip()
+        elif line.startswith("- Commits: "):
+            label, url = "Commits", line.removeprefix("- Commits: ").strip()
+        if label and url.startswith("https://github.com/"):
+            lines.append(f"- {html_anchor(label, url)}")
+        else:
+            lines.append(escape(line))
+    return "\n".join(lines)
 
 
 def recent_commits(project_root: Path, *, limit: int) -> list[GitSummaryItem]:

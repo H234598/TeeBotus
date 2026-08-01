@@ -3,7 +3,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from TeeBotus.core.program_history import build_program_history_reply, recent_commits, recent_releases
+from TeeBotus.core.program_history import build_program_history_reply, build_program_history_reply_html, recent_commits, recent_releases
 
 
 def test_program_history_uses_last_20_commits_without_releases(tmp_path: Path) -> None:
@@ -139,6 +139,17 @@ def test_recent_history_helpers_return_empty_lists_outside_git_repo(tmp_path: Pa
     assert recent_commits(tmp_path, limit=20) == []
     assert recent_releases(tmp_path, limit=3) == []
     assert "Keine lokalen Git-Daten gefunden." in build_program_history_reply(tmp_path)
+
+
+def test_program_history_html_links_repo_and_commits_without_visible_urls(tmp_path: Path) -> None:
+    text = build_program_history_reply(tmp_path)
+
+    formatted = build_program_history_reply_html(text)
+
+    assert '<a href="https://github.com/H234598/TeeBotus">Repos</a>' in formatted
+    assert '<a href="https://github.com/H234598/TeeBotus/commits/main">Commits</a>' in formatted
+    assert "Repo: https://" not in formatted
+    assert "Commits: https://" not in formatted
 
 
 def _git_repo(path: Path) -> Path:

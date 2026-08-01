@@ -2633,6 +2633,9 @@ def test_engine_history_command_uses_project_root_without_decision_call(tmp_path
     assert actions
     assert "GitHub" in actions[0].text
     assert "Keine lokalen Git-Daten gefunden" in actions[0].text
+    assert actions[0].text_mode == "html"
+    assert ">Repos</a>" in actions[0].formatted_text
+    assert ">Commits</a>" in actions[0].formatted_text
 
 
 def test_engine_routes_history_candidate_through_one_typed_decision(tmp_path):
@@ -2653,6 +2656,9 @@ def test_engine_routes_history_candidate_through_one_typed_decision(tmp_path):
 
     assert actions
     assert "GitHub" in actions[0].text
+    assert actions[0].text_mode == "html"
+    assert ">Repos</a>" in actions[0].formatted_text
+    assert ">Commits</a>" in actions[0].formatted_text
     assert len(calls) == 1
     assert calls[0][1] is IntentDecision
 

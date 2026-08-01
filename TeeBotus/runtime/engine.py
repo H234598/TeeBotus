@@ -30,10 +30,10 @@ from TeeBotus.embedding.config import EmbeddingConfig, build_account_memory_embe
 from TeeBotus.core.local_transcription import LocalTranscriptionError, transcribe_local_audio
 from TeeBotus.core.export import ExportError, SUPPORTED_EXPORT_FORMATS, export_account_data_from_store
 from TeeBotus.core.registration import RegistrationAction, parse_registration_intent, redact_registration_secrets
-from TeeBotus.core.program_history import build_program_history_reply
+from TeeBotus.core.program_history import build_program_history_reply, build_program_history_reply_html
 from TeeBotus.core.status import STATUS_COMMAND_ALIASES, build_status_reply, build_status_reply_html
 from TeeBotus.decisions import decide_intent
-from TeeBotus.handlers import ADMIN_FORBIDDEN_TEXT, build_reply, is_admin_help_request, is_program_history_candidate
+from TeeBotus.handlers import ADMIN_FORBIDDEN_TEXT, build_reply, is_admin_help_request, is_program_history_candidate, is_program_history_request
 from TeeBotus.instructions import BotInstructions, render_template
 from TeeBotus.llm.capabilities import LLMCapabilities
 from TeeBotus.llm.free_tier import provider_is_stateful_google_gemini
@@ -567,9 +567,17 @@ class TeeBotusEngine:
                 )
             else:
                 if history_decision.intent == "program_history":
+                    history_text = build_program_history_reply(self.project_root)
                     return EngineResult(
                         result.account_id,
-                        [SendText(event.chat_id, build_program_history_reply(self.project_root))],
+                        [
+                            SendText(
+                                event.chat_id,
+                                history_text,
+                                text_mode="html",
+                                formatted_text=build_program_history_reply_html(history_text),
+                            )
+                        ],
                         handled=True,
                     )
         include_admin_help = is_admin_help_request(text) and self._account_is_help_admin(event.instance, result.account_id)
@@ -593,6 +601,19 @@ class TeeBotusEngine:
             return EngineResult(
                 result.account_id,
                 [SendText(event.chat_id, reply, text_mode="html", formatted_text=instructions.help_text_html(reply))],
+                handled=True,
+            )
+        if is_program_history_request(text):
+            return EngineResult(
+                result.account_id,
+                [
+                    SendText(
+                        event.chat_id,
+                        reply,
+                        text_mode="html",
+                        formatted_text=build_program_history_reply_html(reply),
+                    )
+                ],
                 handled=True,
             )
         return EngineResult(
