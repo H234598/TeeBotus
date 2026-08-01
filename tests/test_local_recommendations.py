@@ -19,8 +19,10 @@ from TeeBotus.runtime.local_recommendation_research import (
     OpenAISalonResearchProvider,
     SalonResearchCitation,
     SalonResearchResult,
+    salon_research_markdown,
     validate_salon_research_payload,
 )
+from TeeBotus.runtime.bibliothekar_service import BibliothekarService
 from TeeBotus.runtime.proactive_agent import (
     _proactive_item_action,
     apply_proactive_agent_tool_calls,
@@ -471,3 +473,111 @@ def test_engine_offers_and_runs_salon_research_only_after_explicit_interest(tmp_
     assert "termin@salon.example" in result[0].text
     assert "https://salon.example/kontakt" in result[0].text
     assert "Reisezeit: nicht berechnet" in result[0].text
+
+
+def test_salon_research_artifact_is_harvested_and_indexed_by_bibliothekar(tmp_path) -> None:
+    result = validate_salon_research_payload(
+        {
+            "salons": [
+                {
+                    "name": "Salon Ruhe",
+                    "city": "Berlin",
+                    "address": "Ruhestrasse 1, 10115 Berlin",
+                    "phone": "+49 30 1234567",
+                    "email": "termin@salon.example",
+                    "quality_summary": "Aktuelle Bewertungen sind positiv.",
+                    "contact_source_url": "https://salon.example/kontakt",
+                    "quality_source_url": "https://reviews.example/salon",
+                }
+            ]
+        },
+        city="Berlin",
+        citations=(
+            SalonResearchCitation("https://salon.example/kontakt", "Kontakt"),
+            SalonResearchCitation("https://reviews.example/salon", "Bewertungen"),
+        ),
+        provider="test",
+        now=NOW,
+    )
+    service = BibliothekarService.local("Depressionsbot", tmp_path)
+
+    artifact = salon_research_markdown(result)
+    path = service.ingest_markdown_artifact(
+        artifact,
+        metadata={
+            "title": "Massagesalon-Recherche Berlin",
+            "license": "private-generated-reference",
+            "source_type": "web-research-synthesis",
+        },
+    )
+    repeated_path = service.ingest_markdown_artifact(
+        artifact,
+        metadata={
+            "title": "Massagesalon-Recherche Berlin",
+            "license": "private-generated-reference",
+            "source_type": "web-research-synthesis",
+        },
+    )
+    selection = service.search("Salon Ruhe Ruhestrasse", max_chunks=3)
+
+    assert path.is_file()
+    assert repeated_path == path
+    assert len(list(path.parent.glob("*.md"))) == 1
+    assert path.parent.name == "books"
+    assert "Salon Ruhe" in selection.prompt_text
+    assert "https://salon.example/kontakt" in selection.prompt_text
+
+
+def test_engine_hands_successful_salon_research_to_bibliothekar_sink(tmp_path) -> None:
+    store, account_id = _store(tmp_path)
+    _set_city(store, account_id, "Berlin")
+    record_massage_interest(store, account_id, choice="yes", source={}, now=NOW)
+    research = validate_salon_research_payload(
+        {
+            "salons": [
+                {
+                    "name": "Salon Ruhe",
+                    "city": "Berlin",
+                    "address": "Ruhestrasse 1, 10115 Berlin",
+                    "phone": "+49 30 1234567",
+                    "email": "termin@salon.example",
+                    "quality_summary": "Aktuelle Bewertungen sind positiv.",
+                    "contact_source_url": "https://salon.example/kontakt",
+                    "quality_source_url": "https://reviews.example/salon",
+                }
+            ]
+        },
+        city="Berlin",
+        citations=(
+            SalonResearchCitation("https://salon.example/kontakt", "Kontakt"),
+            SalonResearchCitation("https://reviews.example/salon", "Bewertungen"),
+        ),
+        provider="test",
+        now=NOW,
+    )
+
+    class Provider:
+        def research(self, _city):
+            return research
+
+    class Sink:
+        def __init__(self) -> None:
+            self.calls = []
+
+        def ingest_markdown_artifact(self, text, *, metadata=None):
+            self.calls.append((text, metadata))
+
+    sink = Sink()
+    engine = TeeBotusEngine(
+        account_store=store,
+        instructions=BotInstructions(),
+        salon_research_provider=Provider(),
+        bibliothekar_store=sink,
+    )
+
+    actions = engine.process(_event("/massage_salon_search", event_id="telegram:research"))
+
+    assert "Salon Ruhe" in actions[0].text
+    assert len(sink.calls) == 1
+    assert "Salon Ruhe" in sink.calls[0][0]
+    assert sink.calls[0][1]["source_type"] == "web-research-synthesis"

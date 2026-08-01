@@ -36,6 +36,7 @@ DEFAULT_EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
 DEFAULT_MAX_PROMPT_CHARS = 5000
 DEFAULT_MAX_CHUNKS = 5
 DEFAULT_MAX_QUOTE_CHARS = 900
+MAX_GENERATED_ARTIFACT_BYTES = 2 * 1024 * 1024
 SUPPORTED_SUFFIXES = {".pdf", ".epub", ".docx", ".txt", ".md", ".markdown"}
 REQUIRED_CITATION_CHUNK_FIELDS = (
     "chunk_id",
@@ -194,6 +195,57 @@ class BibliothekarStore:
             if not self.index_path.exists():
                 self._rebuild_unlocked()
         return self.library_dir
+
+    def ingest_markdown_artifact(
+        self,
+        text: str,
+        *,
+        metadata: dict[str, Any] | None = None,
+    ) -> Path:
+        from TeeBotus.bibliothekar.source_harvester import SourceHarvester
+
+        data = str(text or "").encode("utf-8")
+        if not data:
+            raise ValueError("generated Bibliothekar artifact must not be empty")
+        if len(data) > MAX_GENERATED_ARTIFACT_BYTES:
+            raise ValueError("generated Bibliothekar artifact is too large")
+        digest = hashlib.sha256(data).hexdigest()
+        harvester = SourceHarvester(self.library_dir)
+        with self._storage_lock():
+            harvester.prepare()
+            temporary_path = self.library_dir / "inbox" / f"generated-{digest[:24]}.md"
+            if temporary_path.exists():
+                if temporary_path.is_symlink() or not temporary_path.is_file() or _file_sha256(temporary_path) != digest:
+                    raise ValueError("generated Bibliothekar staging path is unsafe")
+            else:
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(temporary_path, flags, 0o600)
+                try:
+                    os.fchmod(fd, 0o600)
+                    with os.fdopen(fd, "wb") as handle:
+                        fd = -1
+                        handle.write(data)
+                finally:
+                    if fd >= 0:
+                        os.close(fd)
+            try:
+                result = harvester.harvest_path(
+                    temporary_path,
+                    metadata={
+                        "title": "Generated Bibliothekar artifact",
+                        "license": "private-generated-reference",
+                        **dict(metadata or {}),
+                    },
+                    copy=False,
+                )
+            finally:
+                temporary_path.unlink(missing_ok=True)
+            staged_path = result.stored_path or result.duplicate_of
+            if result.route != "accepted" or staged_path is None:
+                raise ValueError(f"generated Bibliothekar artifact was routed to {result.route}")
+            promoted = harvester.promote_accepted(staged_path, copy=False)
+            self._rebuild_unlocked()
+            return promoted.promoted_path
 
     def rebuild(self) -> dict[str, Any]:
         with self._storage_lock():

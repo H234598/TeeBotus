@@ -566,6 +566,20 @@ class BibliothekarService:
     def rebuild(self) -> dict[str, Any]:
         return self.backend.rebuild()
 
+    def ingest_markdown_artifact(
+        self,
+        text: str,
+        *,
+        metadata: dict[str, Any] | None = None,
+    ) -> Path:
+        store = getattr(self.backend, "store", None) or getattr(self.backend, "fallback_store", None)
+        if not isinstance(store, BibliothekarStore):
+            raise RuntimeError("Bibliothekar backend has no local artifact store")
+        path = store.ingest_markdown_artifact(text, metadata=metadata)
+        if not isinstance(self.backend, LocalBibliothekarBackend):
+            self.backend.rebuild()
+        return path
+
     def select(
         self,
         query_text: str,

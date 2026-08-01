@@ -79,6 +79,7 @@ from TeeBotus.runtime.local_recommendation_research import (
     OpenAISalonResearchProvider,
     SalonResearchProvider,
     format_salon_research_result,
+    salon_research_markdown,
 )
 from TeeBotus.runtime.local_recommendations import (
     massage_interest_choice_from_command,
@@ -2256,6 +2257,24 @@ class TeeBotusEngine:
                     type(exc).__name__,
                 )
                 return [SendText(event.chat_id, "Die Salonrecherche ist gerade fehlgeschlagen.", track=False)]
+            ingest_artifact = getattr(self.bibliothekar_store, "ingest_markdown_artifact", None)
+            if research.salons and callable(ingest_artifact):
+                try:
+                    ingest_artifact(
+                        salon_research_markdown(research),
+                        metadata={
+                            "title": f"Massagesalon-Recherche {research.city}",
+                            "license": "private-generated-reference",
+                            "source_type": "web-research-synthesis",
+                            "categories": ["lokale-empfehlung", "massage", "web-recherche"],
+                        },
+                    )
+                except Exception:  # noqa: BLE001 - archive failure must not discard a valid foreground answer.
+                    LOGGER.exception(
+                        "Salon research artifact ingest failed instance=%s account=%s",
+                        event.instance,
+                        account_id,
+                    )
             return [SendText(event.chat_id, format_salon_research_result(research), track=False)]
         if choice is None:
             return None

@@ -174,6 +174,31 @@ def format_salon_research_result(result: SalonResearchResult) -> str:
     return "\n".join(lines)
 
 
+def salon_research_markdown(result: SalonResearchResult) -> str:
+    lines = [
+        f"# Massagesalon-Recherche: {result.city}",
+        "",
+        f"- Geprueft: {result.checked_at.isoformat(timespec='minutes')}",
+        f"- Provider: {result.provider}",
+        "- Typ: erzeugte Web-Recherche-Synthese; Kontaktdaten vor Terminvereinbarung erneut pruefen",
+    ]
+    for salon in result.salons:
+        lines.extend(
+            [
+                "",
+                f"## {salon.name}",
+                "",
+                f"- Anschrift: {salon.address}",
+                f"- Telefon: {salon.phone}",
+                f"- E-Mail: {salon.email}",
+                f"- Qualitaetseinschaetzung: {salon.quality_summary}",
+                f"- Kontaktquelle: {salon.contact_source_url}",
+                f"- Unabhaengige Qualitaetsquelle: {salon.quality_source_url}",
+            ]
+        )
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def _salon_research_prompt(city: str) -> str:
     return "\n".join(
         [
@@ -252,5 +277,6 @@ __all__ = [
     "SalonResearchProvider",
     "SalonResearchResult",
     "format_salon_research_result",
+    "salon_research_markdown",
     "validate_salon_research_payload",
 ]
