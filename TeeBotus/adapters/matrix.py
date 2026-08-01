@@ -25,6 +25,7 @@ from TeeBotus.runtime.actions import (
     UpdateSignalGroup,
 )
 from TeeBotus.runtime.events import IncomingAttachment, IncomingEvent, IncomingLinkPreview
+from TeeBotus.runtime.location import location_from_geo_uri
 
 MATRIX_LINK_PREVIEWS_KEY = "com.teebotus.link_previews"
 
@@ -49,7 +50,8 @@ def matrix_message_to_event(
         return None
     text, reply_to_text = _matrix_message_text_and_reply(message)
     attachments = _matrix_message_attachments(message)
-    if not text.strip() and not attachments:
+    location = _matrix_message_location(message)
+    if not text.strip() and not attachments and location is None:
         return None
     return IncomingEvent(
         event_id=f"matrix:{getattr(message, 'event_id', '')}",
@@ -69,6 +71,7 @@ def matrix_message_to_event(
         reply_to_text=reply_to_text,
         attachments=attachments,
         link_previews=_matrix_link_previews(message),
+        location=location,
         raw=message,
     )
 
@@ -752,6 +755,17 @@ def _matrix_message_attachments(message: Any) -> tuple[IncomingAttachment, ...]:
             base64_data=url,
         ),
     )
+
+
+def _matrix_message_location(message: Any):
+    content = _matrix_effective_content(message)
+    location = location_from_geo_uri(content.get("geo_uri"), source="matrix_native")
+    if location is not None:
+        return location
+    extensible = content.get("m.location")
+    if not isinstance(extensible, Mapping):
+        return None
+    return location_from_geo_uri(extensible.get("uri"), source="matrix_native")
 
 
 def _matrix_link_previews(message: Any) -> tuple[IncomingLinkPreview, ...]:

@@ -4,7 +4,13 @@ import multiprocessing
 import threading
 from pathlib import Path
 
-from TeeBotus.runtime.telegram_dispatch import TelegramDispatchJournal
+from TeeBotus.runtime.engine import EngineResult
+from TeeBotus.runtime.events import IncomingEvent, IncomingLocation
+from TeeBotus.runtime.telegram_dispatch import (
+    TelegramDispatchJournal,
+    _deserialize_entry,
+    _serialize_entry,
+)
 
 
 def _hold_journal_lock(runtime_dir: str, ready, release) -> None:
@@ -44,3 +50,28 @@ def test_telegram_dispatch_journal_lock_serializes_separate_process(tmp_path: Pa
 
     assert process.exitcode == 0
     assert finished.is_set()
+
+
+def test_telegram_dispatch_journal_preserves_location() -> None:
+    event = IncomingEvent(
+        event_id="telegram:7",
+        instance="Demo",
+        channel="telegram",
+        adapter_slot=1,
+        identity_key="telegram:user:99",
+        chat_id="42",
+        chat_type="private",
+        sender_id="99",
+        text="",
+        message_ref="7",
+        location=IncomingLocation(
+            latitude=52.520008,
+            longitude=13.404954,
+            accuracy_meters=8.5,
+            source="telegram_native",
+        ),
+    )
+
+    restored = _deserialize_entry(_serialize_entry(event, EngineResult("", []), set()))
+
+    assert restored.event.location == event.location

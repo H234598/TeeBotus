@@ -80,6 +80,21 @@ def test_signal_local_attachment_name_without_base64_is_preserved():
     assert event.attachments[0].data == b""
 
 
+def test_signal_geo_uri_maps_to_channel_neutral_location():
+    event = signal_message_to_event(
+        FakeSignalMessage(text="geo:52.520008,13.404954;u=12"),
+        instance="Bot",
+        adapter_slot=1,
+    )
+
+    assert event is not None
+    assert event.location is not None
+    assert event.location.latitude == 52.520008
+    assert event.location.longitude == 13.404954
+    assert event.location.accuracy_meters == 12.0
+    assert event.location.source == "signal_text"
+
+
 def test_signal_sync_command_uses_raw_destination_as_chat_id():
     raw_message = json.dumps(
         {
@@ -2049,6 +2064,30 @@ def test_telegram_unknown_action_preserves_result_alignment():
     assert sent == [None, 5]
 
 
+def test_telegram_native_location_maps_to_channel_neutral_location():
+    event = telegram_message_to_event(
+        {
+            "message_id": 10,
+            "from": {"id": 1, "first_name": "Ada"},
+            "chat": {"id": 1, "type": "private"},
+            "location": {
+                "latitude": 52.520008,
+                "longitude": 13.404954,
+                "horizontal_accuracy": 8.5,
+            },
+        },
+        instance="Bot",
+        adapter_slot=1,
+    )
+
+    assert event is not None
+    assert event.location is not None
+    assert event.location.latitude == 52.520008
+    assert event.location.longitude == 13.404954
+    assert event.location.accuracy_meters == 8.5
+    assert event.location.source == "telegram_native"
+
+
 def test_matrix_message_maps_sender_and_room_to_event():
     class Room:
         room_id = "!room:example"
@@ -2067,6 +2106,55 @@ def test_matrix_message_maps_sender_and_room_to_event():
     assert event.chat_id == "!room:example"
     assert event.chat_type == "private"
     assert event.text == "/account"
+
+
+def test_matrix_location_message_maps_to_channel_neutral_location():
+    class Room:
+        room_id = "!room:example"
+        joined_count = 2
+
+    class Message:
+        event_id = "$location"
+        sender = "@alice:example"
+        source = {
+            "content": {
+                "msgtype": "m.location",
+                "body": "Mein Standort",
+                "geo_uri": "geo:52.520008,13.404954;u=6",
+            }
+        }
+
+    event = matrix_message_to_event(Room(), Message(), instance="Bot", adapter_slot=1)
+
+    assert event is not None
+    assert event.location is not None
+    assert event.location.latitude == 52.520008
+    assert event.location.longitude == 13.404954
+    assert event.location.accuracy_meters == 6.0
+    assert event.location.source == "matrix_native"
+
+
+def test_matrix_extensible_location_without_body_maps_to_channel_neutral_location():
+    class Room:
+        room_id = "!room:example"
+        joined_count = 2
+
+    class Message:
+        event_id = "$extensible-location"
+        sender = "@alice:example"
+        source = {
+            "content": {
+                "msgtype": "m.location",
+                "m.location": {"uri": "geo:52.520008,13.404954;u=4"},
+            }
+        }
+
+    event = matrix_message_to_event(Room(), Message(), instance="Bot", adapter_slot=1)
+
+    assert event is not None
+    assert event.text == ""
+    assert event.location is not None
+    assert event.location.accuracy_meters == 4.0
 
 
 def test_matrix_message_without_sender_is_rejected():

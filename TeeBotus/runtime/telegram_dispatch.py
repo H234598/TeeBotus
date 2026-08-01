@@ -33,6 +33,7 @@ from TeeBotus.runtime.actions import (
 )
 from TeeBotus.runtime.engine import EngineResult
 from TeeBotus.runtime.events import IncomingEvent
+from TeeBotus.runtime.location import location_from_mapping
 
 TELEGRAM_DISPATCH_JOURNAL_FILENAME = "Telegram_Dispatch_Journal.json"
 TELEGRAM_DISPATCH_JOURNAL_LOCK_FILENAME = ".Telegram_Dispatch_Journal.lock"
@@ -233,6 +234,16 @@ def _serialize_entry(event: IncomingEvent, engine_result: EngineResult, complete
             "message_ref": event.message_ref,
             "reply_to_text": event.reply_to_text,
             "reply_to_bot": event.reply_to_bot,
+            "location": (
+                {
+                    "latitude": event.location.latitude,
+                    "longitude": event.location.longitude,
+                    "horizontal_accuracy": event.location.accuracy_meters,
+                    "source": event.location.source,
+                }
+                if event.location is not None
+                else None
+            ),
         },
         "account_id": engine_result.account_id,
         "handled": bool(engine_result.handled),
@@ -251,6 +262,17 @@ def _deserialize_entry(raw_entry: Any) -> TelegramDispatchJournalEntry:
     if not isinstance(raw_event, dict) or not isinstance(raw_actions, list) or not isinstance(raw_completed, list):
         raise TelegramDispatchJournalError("Telegram dispatch journal entry has invalid fields")
     try:
+        raw_location = raw_event.get("location")
+        location = None
+        if raw_location is not None:
+            if not isinstance(raw_location, dict):
+                raise TelegramDispatchJournalError("Telegram dispatch journal location is invalid")
+            location = location_from_mapping(
+                raw_location,
+                source=str(raw_location.get("source") or "telegram_native"),
+            )
+            if location is None:
+                raise TelegramDispatchJournalError("Telegram dispatch journal location is invalid")
         event = IncomingEvent(
             event_id=str(raw_event["event_id"]),
             instance=str(raw_event.get("instance") or ""),
@@ -268,6 +290,7 @@ def _deserialize_entry(raw_entry: Any) -> TelegramDispatchJournalEntry:
             sender_number=str(raw_event.get("sender_number") or ""),
             reply_to_text=raw_event.get("reply_to_text"),
             reply_to_bot=bool(raw_event.get("reply_to_bot", False)),
+            location=location,
             raw=None,
         )
         actions = [_deserialize_action(raw_action) for raw_action in raw_actions]

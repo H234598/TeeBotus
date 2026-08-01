@@ -27,6 +27,7 @@ from TeeBotus.runtime.actions import (
     UpdateSignalGroup,
 )
 from TeeBotus.runtime.events import IncomingAttachment, IncomingEvent, IncomingLinkPreview
+from TeeBotus.runtime.location import location_from_text
 
 
 def signal_message_to_event(
@@ -85,6 +86,7 @@ def signal_message_to_event(
         reply_to_text=_signal_quote_text(message),
         attachments=attachments,
         link_previews=_signal_link_previews(message),
+        location=location_from_text(getattr(message, "text", ""), source="signal_text"),
         raw=message,
     )
     if _signal_quote_targets_bot(message, bot_address_names):

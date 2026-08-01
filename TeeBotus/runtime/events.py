@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Literal
 
 Channel = Literal["telegram", "signal", "matrix"]
@@ -25,6 +25,14 @@ class IncomingLinkPreview:
     id: str = ""
 
 
+@dataclass(frozen=True)
+class IncomingLocation:
+    latitude: float
+    longitude: float
+    accuracy_meters: float | None = None
+    source: str = ""
+
+
 @dataclass(frozen=True, init=False)
 class IncomingEvent:
     event_id: str
@@ -45,6 +53,7 @@ class IncomingEvent:
     reply_to_bot: bool
     attachments: tuple[IncomingAttachment, ...]
     link_previews: tuple[IncomingLinkPreview, ...]
+    location: IncomingLocation | None
     raw: Any
 
     def __init__(
@@ -70,6 +79,7 @@ class IncomingEvent:
         reply_to_bot: bool = False,
         attachments: tuple[IncomingAttachment, ...] = (),
         link_previews: tuple[IncomingLinkPreview, ...] = (),
+        location: IncomingLocation | None = None,
         raw: Any = None,
     ) -> None:
         object.__setattr__(self, "event_id", event_id)
@@ -90,8 +100,8 @@ class IncomingEvent:
         object.__setattr__(self, "reply_to_bot", bool(reply_to_bot))
         object.__setattr__(self, "attachments", attachments)
         object.__setattr__(self, "link_previews", link_previews)
+        object.__setattr__(self, "location", location)
         object.__setattr__(self, "raw", raw)
-
 
     def with_account(self, account_id: str) -> "IncomingEvent":
         return IncomingEvent(
@@ -113,6 +123,7 @@ class IncomingEvent:
             reply_to_bot=self.reply_to_bot,
             attachments=self.attachments,
             link_previews=self.link_previews,
+            location=self.location,
             raw=self.raw,
         )
 
@@ -136,6 +147,7 @@ class IncomingEvent:
             reply_to_bot=self.reply_to_bot,
             attachments=attachments,
             link_previews=self.link_previews,
+            location=self.location,
             raw=self.raw,
         )
 
@@ -159,6 +171,7 @@ class IncomingEvent:
             reply_to_bot=self.reply_to_bot,
             attachments=self.attachments,
             link_previews=link_previews,
+            location=self.location,
             raw=self.raw,
         )
 
@@ -182,6 +195,7 @@ class IncomingEvent:
             reply_to_bot=self.reply_to_bot,
             attachments=self.attachments,
             link_previews=self.link_previews,
+            location=self.location,
             raw=self.raw,
         )
 
@@ -205,6 +219,7 @@ class IncomingEvent:
             reply_to_bot=reply_to_bot,
             attachments=self.attachments,
             link_previews=self.link_previews,
+            location=self.location,
             raw=self.raw,
         )
 

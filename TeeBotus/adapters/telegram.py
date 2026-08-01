@@ -23,6 +23,7 @@ from TeeBotus.runtime.actions import (
     UpdateSignalGroup,
 )
 from TeeBotus.runtime.events import IncomingEvent
+from TeeBotus.runtime.location import location_from_mapping
 
 TELEGRAM_MESSAGE_CHUNK_SIZE = 3900
 
@@ -71,6 +72,7 @@ def telegram_message_to_event(
         text=text,
         message_ref=str(message.get("message_id") or ""),
         attachments=(),
+        location=location_from_mapping(message.get("location"), source="telegram_native"),
         raw=message if update is None else update,
     )
 
