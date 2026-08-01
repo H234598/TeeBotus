@@ -16,7 +16,10 @@ from TeeBotus.runtime.accounts import INSTANCE_STATE_ACCOUNT_ID, AccountStore, A
 
 CODEX_COMMAND = "/codex"
 CODEX_OUTPUT_LIMIT = 3600
-CODEX_STATUS_SESSION_LIMIT = 12
+CODEX_STATUS_IDLE_SESSION_LIMIT = 5
+CODEX_PROCESS_CMDLINE_LIMIT = 64 * 1024
+CODEX_PROCESS_ENVIRON_LIMIT = 256 * 1024
+CODEX_SESSION_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 CODEX_SPAWN_GOAL = "Entwickle und finde Logikfehler. Bleibe moeglichst bei einer Datei bzw. einem Thema um Token zu sparen."
 CODEX_SPAWN_PLAN_DIR = Path(
     DEFAULT_OBSIDIAN_VAULT_DIR / "Projekte" / "TeeBotus" / "Bauplaene!"
@@ -429,8 +432,8 @@ def _read_codex_session_info(path: Path) -> _CodexSessionInfo | None:
     except OSError:
         return None
     if not session_id:
-        match = re.search(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", path.name)
-        session_id = match.group(1) if match else ""
+        match = CODEX_SESSION_ID_RE.search(path.name.casefold())
+        session_id = match.group(0) if match else ""
     if not session_id:
         return None
     return _CodexSessionInfo(session_id=session_id, cwd=cwd, codex_home=str(_codex_home_for_session_file(path)), path=path, mtime=stat.st_mtime)
@@ -520,6 +523,10 @@ def _format_codex_switch_status(
 ) -> str:
     sessions = _discover_codex_sessions(session_roots)
     unique_sessions = _dedupe_codex_sessions(sessions)
+    running_session_ids = _running_codex_session_ids(unique_sessions)
+    ordered_sessions = sorted(unique_sessions, key=lambda item: (item.mtime, item.path.as_posix()), reverse=True)
+    running_sessions = [session for session in ordered_sessions if session.session_id in running_session_ids]
+    idle_sessions = [session for session in ordered_sessions if session.session_id not in running_session_ids]
     agent_sessions = [session for session in unique_sessions if _is_agent_codex_home(session.codex_home)]
     known_targets = _known_targets(account_store, session_roots=session_roots)
     latest_history = _latest_history_target(account_store, project_filter="", repo_filter="")
@@ -535,19 +542,22 @@ def _format_codex_switch_status(
         lines.append(f"Letzte Summary: {latest_history.repo_name or latest_history.repo_root or 'unbekannt'}")
         if latest_history.session_id:
             lines.append(f"Letzte Session-ID: {latest_history.session_id}")
-    if unique_sessions:
+    if running_sessions:
         lines.append("")
-        lines.append("Letzte Sessions:")
-        for session in sorted(unique_sessions, key=lambda item: (item.mtime, item.path.as_posix()), reverse=True)[:CODEX_STATUS_SESSION_LIMIT]:
-            repo = Path(session.cwd).name if session.cwd else "unbekannt"
-            marker = "agent" if _is_agent_codex_home(session.codex_home) else "main"
-            lines.append(f"- {session.session_id} | {repo} | {marker} | {session.cwd or session.path}")
-        remaining = len(unique_sessions) - CODEX_STATUS_SESSION_LIMIT
-        if remaining > 0:
-            lines.append(f"- ... {remaining} weitere")
+        lines.append(f"Laufende Sessions: {len(running_sessions)}")
+        lines.extend(_format_codex_session_line(session) for session in running_sessions)
     else:
         lines.append("")
-        lines.append("Keine Codex-Session-JSONL gefunden.")
+        lines.append("Laufende Sessions: 0")
+    lines.append("")
+    lines.append(f"Ruhende Sessions: {len(idle_sessions)} (letzte {CODEX_STATUS_IDLE_SESSION_LIMIT})")
+    if idle_sessions:
+        lines.extend(
+            _format_codex_session_line(session)
+            for session in idle_sessions[:CODEX_STATUS_IDLE_SESSION_LIMIT]
+        )
+    else:
+        lines.append("- keine")
 
     lines.extend(
         (
@@ -559,6 +569,91 @@ def _format_codex_switch_status(
         )
     )
     return "\n".join(lines).strip()
+
+
+def _format_codex_session_line(session: _CodexSessionInfo) -> str:
+    repo = Path(session.cwd).name if session.cwd else "unbekannt"
+    marker = "agent" if _is_agent_codex_home(session.codex_home) else "main"
+    return f"- {session.session_id} | {repo} | {marker} | {session.cwd or session.path}"
+
+
+def _running_codex_session_ids(
+    sessions: Sequence[_CodexSessionInfo],
+    *,
+    proc_root: Path = Path("/proc"),
+) -> frozenset[str]:
+    known_ids = {session.session_id for session in sessions}
+    exact_ids: set[str] = set()
+    running_contexts: set[tuple[str, str]] = set()
+    try:
+        process_dirs = sorted(
+            (path for path in proc_root.iterdir() if path.name.isdigit()),
+            key=lambda path: int(path.name),
+        )[:4096]
+    except OSError:
+        return frozenset()
+    for process_dir in process_dirs:
+        cmdline = _read_bounded_process_file(process_dir / "cmdline", CODEX_PROCESS_CMDLINE_LIMIT)
+        if not cmdline:
+            continue
+        tokens = tuple(token.decode("utf-8", errors="replace") for token in cmdline.split(b"\0") if token)
+        if not _is_codex_process_command(tokens):
+            continue
+        process_session_ids = {
+            match
+            for match in CODEX_SESSION_ID_RE.findall(" ".join(tokens).casefold())
+            if match in known_ids
+        }
+        if process_session_ids:
+            exact_ids.update(process_session_ids)
+            continue
+        environ = _read_bounded_process_file(process_dir / "environ", CODEX_PROCESS_ENVIRON_LIMIT)
+        values = _process_environment(environ)
+        codex_home = values.get("CODEX_HOME") or str(Path(values.get("HOME") or Path.home()) / ".codex")
+        try:
+            cwd = os.readlink(process_dir / "cwd")
+        except OSError:
+            continue
+        running_contexts.add((_normalized_path(codex_home), _normalized_path(cwd)))
+    for codex_home, cwd in running_contexts:
+        matches = [
+            session
+            for session in sessions
+            if _normalized_path(session.codex_home) == codex_home and _normalized_path(session.cwd) == cwd
+        ]
+        if matches:
+            latest = max(matches, key=lambda session: (session.mtime, session.path.as_posix()))
+            exact_ids.add(latest.session_id)
+    return frozenset(exact_ids)
+
+
+def _read_bounded_process_file(path: Path, limit: int) -> bytes:
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(max(1, int(limit)) + 1)
+    except OSError:
+        return b""
+    return data if len(data) <= limit else b""
+
+
+def _is_codex_process_command(tokens: Sequence[str]) -> bool:
+    for token in tokens:
+        name = Path(token).name.casefold()
+        if name == "codex" or name.startswith("codex-"):
+            return True
+    return False
+
+
+def _process_environment(data: bytes) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for item in data.split(b"\0"):
+        key, separator, value = item.partition(b"=")
+        if not separator:
+            continue
+        decoded_key = key.decode("utf-8", errors="replace")
+        if decoded_key in {"CODEX_HOME", "HOME"}:
+            values[decoded_key] = value.decode("utf-8", errors="replace")
+    return values
 
 
 def _dedupe_codex_sessions(sessions: Sequence[_CodexSessionInfo]) -> tuple[_CodexSessionInfo, ...]:

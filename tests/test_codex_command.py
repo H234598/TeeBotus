@@ -7,6 +7,8 @@ from pathlib import Path
 
 from TeeBotus.runtime.accounts import INSTANCE_STATE_ACCOUNT_ID, AccountStore, StaticSecretProvider
 from TeeBotus.runtime.codex_command import (
+    _CodexSessionInfo,
+    _running_codex_session_ids,
     execute_codex_admin_command,
     parse_codex_admin_command,
     resolve_codex_session_target,
@@ -185,6 +187,66 @@ def test_execute_codex_admin_command_reports_switch_status_without_cli(tmp_path:
     assert "Agent-Sessions: 1" in result.text
     assert "dddddddd-dddd-dddd-dddd-dddddddddddd" in result.text
     assert "/codex spawn [Auftrag]" in result.text
+
+
+def test_codex_switch_status_lists_all_running_and_only_five_latest_idle_sessions(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    repo = tmp_path / "TeeBotus"
+    repo.mkdir()
+    session_root = tmp_path / ".codex-agents" / "a1" / "sessions"
+    session_ids = [f"{index:08d}-1111-2222-3333-{index:012d}" for index in range(1, 11)]
+    for index, session_id in enumerate(session_ids, start=1):
+        _write_session(session_root, session_id, repo, mtime=index)
+    monkeypatch.setattr(
+        "TeeBotus.runtime.codex_command._running_codex_session_ids",
+        lambda _sessions: frozenset(session_ids[:3]),
+        raising=False,
+    )
+    store = AccountStore(tmp_path / "accounts", "Depressionsbot", provider())
+
+    result = execute_codex_admin_command(
+        store,
+        instance_name="Depressionsbot",
+        text="/codex",
+        project_root=repo,
+        session_roots=(session_root,),
+    )
+
+    assert result.ok
+    assert "Laufende Sessions: 3" in result.text
+    assert "Ruhende Sessions: 7 (letzte 5)" in result.text
+    for session_id in session_ids[:3]:
+        assert session_id in result.text
+    for session_id in session_ids[5:]:
+        assert session_id in result.text
+    for session_id in session_ids[3:5]:
+        assert session_id not in result.text
+
+
+def test_running_codex_process_with_exact_session_id_does_not_mark_latest_sibling(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    codex_home = tmp_path / ".codex"
+    repo.mkdir()
+    (codex_home / "sessions").mkdir(parents=True)
+    old_id = "11111111-1111-1111-1111-111111111111"
+    latest_id = "22222222-2222-2222-2222-222222222222"
+    sessions = (
+        _CodexSessionInfo(old_id, str(repo), str(codex_home), codex_home / "sessions" / "old.jsonl", 1),
+        _CodexSessionInfo(latest_id, str(repo), str(codex_home), codex_home / "sessions" / "latest.jsonl", 2),
+    )
+    process_dir = tmp_path / "proc" / "123"
+    process_dir.mkdir(parents=True)
+    (process_dir / "cmdline").write_bytes(f"/usr/bin/codex\0exec\0resume\0{old_id}\0".encode())
+    (process_dir / "environ").write_bytes(f"CODEX_HOME={codex_home}\0HOME={tmp_path}\0".encode())
+    (process_dir / "cwd").symlink_to(repo)
+
+    running = _running_codex_session_ids(sessions, proc_root=tmp_path / "proc")
+
+    assert running == frozenset({old_id})
 
 
 def test_execute_codex_admin_command_spawns_new_agent_home_with_goal_prompt(tmp_path: Path, monkeypatch) -> None:
