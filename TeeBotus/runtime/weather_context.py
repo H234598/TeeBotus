@@ -6604,7 +6604,7 @@ def _resolve_residence_city(
 
     long_source = len(source) > MAX_RESIDENCE_FALLBACK_TEXT_LENGTH
     decision_source = _bounded_residence_decision_text(source) if long_source else source
-    if not _RESIDENCE_SIGNAL_RE.search(decision_source):
+    if not _RESIDENCE_SIGNAL_RE.search(source):
         return ""
     if long_source and structured_decision_runner is None:
         return ""
@@ -6659,6 +6659,13 @@ def _bounded_residence_decision_text(source: str) -> str:
         return source
     marker = "\n[...]\n"
     available = MAX_RESIDENCE_FALLBACK_TEXT_LENGTH - len(marker)
+    signal = _RESIDENCE_SIGNAL_RE.search(source)
+    if signal is not None:
+        left = min(
+            max(signal.start() - available // 2, 0),
+            max(len(source) - available, 0),
+        )
+        return source[left : left + available]
     left = available // 2
     right = available - left
     return f"{source[:left]}{marker}{source[-right:]}"

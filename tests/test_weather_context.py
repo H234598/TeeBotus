@@ -4817,6 +4817,21 @@ def test_long_residence_claim_uses_bounded_decision_without_full_scan() -> None:
     assert len(prompts[0].split("Nachricht:\n", 1)[1]) <= 1200
 
 
+def test_long_residence_signal_in_middle_reaches_bounded_decision() -> None:
+    prompts: list[str] = []
+    text = "Kontext " * 100 + "Ich wohne in Berlin. " + "Nachsatz " * 100
+
+    def decision_runner(prompt: str, _schema: type[object]) -> object:
+        prompts.append(prompt)
+        return {"kind": "primary", "city": "Berlin", "confidence": 0.94}
+
+    assert _resolve_residence_city(text, decision_runner) == "Berlin"
+    assert len(prompts) == 1
+    decision_text = prompts[0].split("Nachricht:\n", 1)[1]
+    assert len(decision_text) <= 1200
+    assert "Ich wohne in Berlin." in decision_text
+
+
 def test_residence_provider_failure_fails_closed(tmp_path) -> None:
     account_store = store(tmp_path)
     _identity, account_id = prepare_account(account_store)
