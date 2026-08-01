@@ -205,7 +205,7 @@ def _normalize_ollama_base_url(base_url: str) -> str:
     scheme = parsed.scheme or "http"
     hostname = parsed.hostname or "127.0.0.1"
     port = parsed.port or 11434
-    netloc = f"{hostname}:{port}"
+    netloc = _host_port(hostname, port)
     path = parsed.path.rstrip("/")
     if path.endswith("/api"):
         path = path[: -len("/api")]
@@ -246,14 +246,18 @@ def _safe_ollama_target(base_url: str) -> str:
         port = parsed.port or 11434
     except ValueError:
         return "invalid"
-    return f"{host}:{port}"
+    return _host_port(host, port)
 
 
 def _ollama_target(base_url: str) -> str:
     parsed = urlsplit(base_url)
     host = parsed.hostname or "127.0.0.1"
     port = parsed.port or 11434
-    return f"{host}:{port}"
+    return _host_port(host, port)
+
+
+def _host_port(host: str, port: int) -> str:
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
 def _extract_ollama_models(payload: object) -> tuple[str, ...]:

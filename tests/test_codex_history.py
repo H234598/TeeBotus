@@ -474,6 +474,39 @@ def test_codex_history_markdown_keeps_full_summary_and_ten_collapsible_comments(
     assert "C" * 1200 in markdown
 
 
+def test_codex_history_context_refresh_preserves_managed_headings_inside_summary_code_fence(tmp_path: Path) -> None:
+    repo = make_git_repo(tmp_path, "managed-heading-summary-demo", version="1.2.4")
+    store = AccountStore(tmp_path / "accounts", "TeeBotus_Logger", provider())
+    summary_text = "\n".join(
+        (
+            "Summary Anfang",
+            "## Verknuepfte Summaries",
+            "Diese Zeile ist Inhalt, kein verwalteter Abschnitt.",
+            "## Mermaid-Kontext",
+            "Auch diese Zeile gehoert zur Summary.",
+            "Summary Ende",
+        )
+    )
+
+    append_codex_history_summary(
+        store,
+        repo_root=repo,
+        title="Managed headings im Volltext",
+        summary_text=summary_text,
+    )
+
+    persisted = store.read_codex_history_outbox(INSTANCE_STATE_ACCOUNT_ID)[0]
+    markdown = persisted["summary"]["markdown"]
+    assert f"```text\n{summary_text}\n```" in markdown
+    assert markdown.count("## Verknuepfte Summaries") == 2
+    assert markdown.count("## Mermaid-Kontext") == 2
+
+    report = codex_history_module.refresh_codex_history_summary_context(store)
+
+    assert report["changed_items"] == 0
+    assert store.read_codex_history_outbox(INSTANCE_STATE_ACCOUNT_ID)[0]["summary"]["markdown"] == markdown
+
+
 def test_codex_history_markdown_time_rewrite_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TEEBOTUS_CODEX_HISTORY_TIMEZONE", "Europe/Berlin")
     old_markdown = "\n".join(
@@ -4197,6 +4230,170 @@ def test_import_codex_session_file_reads_large_logs_from_head_and_tail(tmp_path:
     assert item["summary"]["title"] == "Tail Summary importiert."
 
 
+def test_large_session_import_recovers_final_record_larger_than_tail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = make_git_repo(tmp_path, "large-final-record-demo", version="1.0.0")
+    store = AccountStore(tmp_path / "accounts", "TeeBotus_Logger", provider())
+    session_file = tmp_path / "sessions" / "large-final-record.jsonl"
+    final_text = "Final Anfang\n" + ("F" * 1200) + "\nFinal Ende"
+    rows = [
+        {"type": "session_meta", "payload": {"id": "sess-large-final", "cwd": str(repo)}},
+        {"type": "response_item", "payload": {"type": "function_call_output", "output": "x" * 2048}},
+        {"type": "turn_context", "payload": {"turn_id": "turn-large-final"}},
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "phase": "final_answer",
+                "content": [{"type": "output_text", "text": final_text}],
+            },
+        },
+    ]
+    session_file.parent.mkdir(parents=True, exist_ok=True)
+    session_file.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+    monkeypatch.setattr(codex_history_module, "CODEX_SESSION_LARGE_FILE_THRESHOLD_BYTES", 128)
+    monkeypatch.setattr(codex_history_module, "CODEX_SESSION_LARGE_FILE_HEAD_BYTES", 256)
+    monkeypatch.setattr(codex_history_module, "CODEX_SESSION_LARGE_FILE_TAIL_BYTES", 128)
+    monkeypatch.setattr(codex_history_module, "CODEX_SESSION_LARGE_FILE_MAX_BACKSCAN_BYTES", 8192, raising=False)
+    monkeypatch.setattr(codex_history_module, "CODEX_SESSION_MAX_RECORD_BYTES", 4096, raising=False)
+
+    result = import_codex_session_file(store, session_file)
+
+    assert result["status"] == "imported"
+    item = store.read_codex_history_outbox(INSTANCE_STATE_ACCOUNT_ID)[0]
+    assert item["codex"]["turn_id"] == "turn-large-final"
+    assert item["summary"]["text"] == final_text
+
+
+def test_large_session_import_recovers_commentary_before_tail_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = make_git_repo(tmp_path, "large-commentary-window-demo", version="1.0.0")
+    store = AccountStore(tmp_path / "accounts", "TeeBotus_Logger", provider())
+    session_file = tmp_path / "sessions" / "large-commentary-window.jsonl"
+    commentary = [f"Kommentar {index}: " + (str(index) * 120) for index in range(1, 13)]
+    rows = [
+        {"type": "session_meta", "payload": {"id": "sess-large-commentary", "cwd": str(repo)}},
+        {"type": "response_item", "payload": {"type": "function_call_output", "output": "x" * 2048}},
+        {"type": "turn_context", "payload": {"turn_id": "turn-large-commentary"}},
+        *[
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "assistant",
+                    "phase": "commentary",
+                    "content": [{"type": "output_text", "text": text}],
+                },
+            }
+            for text in commentary
+        ],
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "phase": "final_answer",
+                "content": [{"type": "output_text", "text": "Finale Summary nach Commentary."}],
+            },
+        },
+    ]
+    session_file.parent.mkdir(parents=True, exist_ok=True)
+    session_file.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+    monkeypatch.setattr(codex_history_module, "CODEX_SESSION_LARGE_FILE_THRESHOLD_BYTES", 128)
+    monkeypatch.setattr(codex_history_module, "CODEX_SESSION_LARGE_FILE_HEAD_BYTES", 256)
+    monkeypatch.setattr(codex_history_module, "CODEX_SESSION_LARGE_FILE_TAIL_BYTES", 256)
+    monkeypatch.setattr(codex_history_module, "CODEX_SESSION_LARGE_FILE_MAX_BACKSCAN_BYTES", 16384, raising=False)
+    monkeypatch.setattr(codex_history_module, "CODEX_SESSION_MAX_RECORD_BYTES", 4096, raising=False)
+
+    result = import_codex_session_file(store, session_file)
+
+    assert result["status"] == "imported"
+    item = store.read_codex_history_outbox(INSTANCE_STATE_ACCOUNT_ID)[0]
+    assert [entry["text"] for entry in item["codex"]["intermediate_messages"]] == commentary
+    assert item["summary"]["markdown"].count("<details>") == 10
+
+
+def test_large_session_import_reports_record_over_safety_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = make_git_repo(tmp_path, "large-record-budget-demo", version="1.0.0")
+    store = AccountStore(tmp_path / "accounts", "TeeBotus_Logger", provider())
+    session_file = tmp_path / "sessions" / "large-record-budget.jsonl"
+    rows = [
+        {"type": "session_meta", "payload": {"id": "sess-record-budget", "cwd": str(repo)}},
+        {"type": "turn_context", "payload": {"turn_id": "turn-record-budget"}},
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "phase": "final_answer",
+                "content": [{"type": "output_text", "text": "Z" * 4096}],
+            },
+        },
+    ]
+    session_file.parent.mkdir(parents=True, exist_ok=True)
+    session_file.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+    monkeypatch.setattr(codex_history_module, "CODEX_SESSION_LARGE_FILE_THRESHOLD_BYTES", 128)
+    monkeypatch.setattr(codex_history_module, "CODEX_SESSION_LARGE_FILE_HEAD_BYTES", 128)
+    monkeypatch.setattr(codex_history_module, "CODEX_SESSION_LARGE_FILE_TAIL_BYTES", 128)
+    monkeypatch.setattr(codex_history_module, "CODEX_SESSION_LARGE_FILE_MAX_BACKSCAN_BYTES", 8192, raising=False)
+    monkeypatch.setattr(codex_history_module, "CODEX_SESSION_MAX_RECORD_BYTES", 512, raising=False)
+
+    result = import_codex_session_file(store, session_file)
+
+    assert result["status"] == "error"
+    assert result["reason"] == "record_too_large"
+    assert "512" in result["error"]
+    assert store.read_codex_history_outbox(INSTANCE_STATE_ACCOUNT_ID) == []
+
+
+def test_session_import_reports_incomplete_last_record(tmp_path: Path) -> None:
+    repo = make_git_repo(tmp_path, "partial-record-demo", version="1.0.0")
+    store = AccountStore(tmp_path / "accounts", "TeeBotus_Logger", provider())
+    session_file = tmp_path / "sessions" / "partial-record.jsonl"
+    complete_rows = [
+        {"type": "session_meta", "payload": {"id": "sess-partial", "cwd": str(repo)}},
+        {"type": "turn_context", "payload": {"turn_id": "turn-partial"}},
+    ]
+    session_file.parent.mkdir(parents=True, exist_ok=True)
+    session_file.write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in complete_rows)
+        + '{"type":"response_item","payload":{"role":"assistant","phase":"final_answer"',
+        encoding="utf-8",
+    )
+
+    result = import_codex_session_file(store, session_file)
+
+    assert result["status"] == "skipped"
+    assert result["reason"] == "incomplete_record"
+    assert store.read_codex_history_outbox(INSTANCE_STATE_ACCOUNT_ID) == []
+
+
+def test_snapshot_watcher_does_not_reparse_unchanged_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = make_git_repo(tmp_path, "unchanged-snapshot-demo", version="1.0.0")
+    sessions_root = tmp_path / "sessions"
+    store = AccountStore(tmp_path / "accounts", "TeeBotus_Logger", provider())
+    write_codex_session(sessions_root / "session.jsonl", repo=repo, session_id="sess-unchanged", turn_id="turn-unchanged")
+    parse_calls = 0
+    original_parse = codex_history_module._parse_codex_session_file
+
+    def counted_parse(path: Path):
+        nonlocal parse_calls
+        parse_calls += 1
+        return original_parse(path)
+
+    monkeypatch.setattr(codex_history_module, "_parse_codex_session_file", counted_parse)
+
+    report = watch_codex_session_roots(
+        store,
+        (sessions_root,),
+        poll_interval_seconds=0,
+        max_iterations=2,
+        event_mode="snapshot",
+    )
+
+    assert parse_calls == 1
+    assert report["skipped_unchanged_iterations"] == 1
+
+
 def test_large_session_tail_keeps_record_at_exact_byte_boundary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4299,6 +4496,59 @@ def test_import_codex_session_file_prefers_final_answer_over_commentary(tmp_path
     assert "- Zwischenantworten: `1`" in rows[0]["summary"]["markdown"]
     assert "<summary>Kommentar 1 - commentary</summary>" in rows[0]["summary"]["markdown"]
     assert "```text\nZwischenstand darf nicht Summary werden.\n```" in rows[0]["summary"]["markdown"]
+
+
+def test_import_codex_session_file_keeps_only_commentary_in_work_log(tmp_path: Path) -> None:
+    repo = make_git_repo(tmp_path, "commentary-filter-session-demo", version="1.0.4")
+    store = AccountStore(tmp_path / "accounts", "TeeBotus_Logger", provider())
+    session_file = tmp_path / "sessions" / "commentary-filter.jsonl"
+    rows = [
+        {"type": "session_meta", "payload": {"id": "sess-commentary-filter", "cwd": str(repo)}},
+        {"type": "turn_context", "payload": {"turn_id": "turn-commentary-filter"}},
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "phase": "commentary",
+                "content": [{"type": "output_text", "text": "Sichtbarer Zwischenstand."}],
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "phase": "analysis",
+                "content": [{"type": "output_text", "text": "Interne Analyse darf nicht exportiert werden."}],
+            },
+        },
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "assistant",
+                "phase": "final_answer",
+                "content": [{"type": "output_text", "text": "Finale Summary."}],
+            },
+        },
+    ]
+    session_file.parent.mkdir(parents=True, exist_ok=True)
+    session_file.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+
+    result = import_codex_session_file(store, session_file)
+
+    assert result["status"] == "imported"
+    persisted = store.read_codex_history_outbox(INSTANCE_STATE_ACCOUNT_ID)[0]
+    assert persisted["codex"]["intermediate_messages"] == [
+        {
+            "phase": "commentary",
+            "text": "Sichtbarer Zwischenstand.",
+            "turn_id": "turn-commentary-filter",
+        }
+    ]
+    assert persisted["summary"]["markdown"].count("<details>") == 1
+    assert "Interne Analyse" not in persisted["summary"]["markdown"]
 
 
 def test_import_codex_session_file_imports_each_final_turn_from_explicit_file(tmp_path: Path) -> None:
@@ -5261,13 +5511,13 @@ def test_watch_codex_session_roots_applies_scan_limit_to_event_batch(
         store,
         (sessions_root,),
         poll_interval_seconds=0.25,
-        max_iterations=2,
+        max_iterations=3,
         event_mode="auto",
         limit=1,
     )
 
     assert result["status_counts"] == {}
-    assert import_calls == [(1, (second,)), (1, (second,))]
+    assert import_calls == [(1, (second,)), (1, (second,)), (1, (first,))]
 
 
 def test_watch_codex_session_roots_snapshot_imports_only_changed_session_files(

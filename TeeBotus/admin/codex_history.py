@@ -114,6 +114,9 @@ CODEX_HISTORY_MANAGED_SUMMARY_SECTIONS = (
 CODEX_SESSION_LARGE_FILE_THRESHOLD_BYTES = 16 * 1024 * 1024
 CODEX_SESSION_LARGE_FILE_HEAD_BYTES = 512 * 1024
 CODEX_SESSION_LARGE_FILE_TAIL_BYTES = 1024 * 1024
+CODEX_SESSION_LARGE_FILE_MAX_BACKSCAN_BYTES = 32 * 1024 * 1024
+CODEX_SESSION_MAX_RECORD_BYTES = 16 * 1024 * 1024
+CODEX_SESSION_BACKSCAN_BLOCK_BYTES = 64 * 1024
 CODEX_HISTORY_LLM_CATEGORY_ALLOWLIST = frozenset(
     {
         "change-feature",
@@ -2054,12 +2057,23 @@ def _build_codex_session_import_results(
     rows: list[dict[str, Any]], session_file: str | Path, *, final_message_limit: int = 0
 ) -> list[dict[str, Any]]:
     path = _safe_repo_root(Path(session_file), operation="session file", allow_hidden_segments=True)
-    parsed = _parse_codex_session_file(path)
+    try:
+        parsed = _parse_codex_session_file(path)
+    except _CodexSessionReadError as exc:
+        return [
+            {
+                "status": "error",
+                "reason": exc.reason,
+                "error": redact_codex_history_text(str(exc)).strip(),
+                "path": str(path),
+            }
+        ]
     final_messages = parsed.get("final_messages", ())
     if not isinstance(final_messages, Sequence) or isinstance(final_messages, (str, bytes, bytearray)):
         final_messages = ()
     if not final_messages:
-        return [{"status": "skipped", "reason": "missing_final_text", "path": str(path)}]
+        reason = "incomplete_record" if parsed.get("incomplete_records") else "missing_final_text"
+        return [{"status": "skipped", "reason": reason, "path": str(path)}]
     if final_message_limit > 0:
         final_messages = tuple(final_messages)[-int(final_message_limit) :]
     results: list[dict[str, Any]] = []
@@ -2271,10 +2285,11 @@ def _watch_codex_session_roots_for_instances_impl(
     skipped_unchanged = 0
     last_snapshot: tuple[tuple[str, int, int], ...] | None = None
     pending_session_files: tuple[Path, ...] | None = None
+    deferred_event_paths: list[Path] = []
     session_directory_roots = _codex_session_directory_roots_for_roots(roots)
     while True:
         iterations += 1
-        event_session_paths = (
+        incoming_event_paths = (
             _codex_session_event_files_for_roots(
                 roots,
                 pending_session_files,
@@ -2284,20 +2299,25 @@ def _watch_codex_session_roots_for_instances_impl(
             if pending_session_files
             else ()
         )
-        if pending_session_files and not event_session_paths and any(
+        if pending_session_files and not incoming_event_paths and any(
             Path(path).is_file() for path in pending_session_files
         ):
             # A new agent may have created a sessions directory after the
             # watcher started. Refresh only when the cached roots reject a
             # still-existing event path.
             session_directory_roots = _codex_session_directory_roots_for_roots(roots)
-            event_session_paths = _codex_session_event_files_for_roots(
+            incoming_event_paths = _codex_session_event_files_for_roots(
                 roots,
                 pending_session_files,
                 existing_only=False,
                 directory_roots=session_directory_roots,
             )
+        for event_path in incoming_event_paths:
+            if event_path not in deferred_event_paths:
+                deferred_event_paths.append(event_path)
+        event_session_paths = tuple(deferred_event_paths)
         event_session_files = tuple(path for path in event_session_paths if path.is_file())
+        processed_event_paths: tuple[Path, ...] = ()
         if event_session_paths:
             current_snapshot = last_snapshot
             should_scan = bool(event_session_files)
@@ -2321,6 +2341,8 @@ def _watch_codex_session_roots_for_instances_impl(
             if pending_session_files and snapshot_session_files is not None and not event_session_files:
                 snapshot_paths = set(snapshot_session_files)
                 selected_session_files = tuple(path for path in pending_session_files if path in snapshot_paths)
+            if event_session_paths:
+                processed_event_paths = tuple(selected_session_files or ())
             for instance_name, store in stores.items():
                 instance_report = reports_by_instance[instance_name]
                 instance_report["iterations"] = iterations
@@ -2339,6 +2361,8 @@ def _watch_codex_session_roots_for_instances_impl(
                 if callable(post_scan):
                     post_scan(instance_name, scan_report)
         else:
+            if event_session_paths:
+                processed_event_paths = event_session_paths
             skipped_unchanged += 1
             idle_report = {
                 "ok": True,
@@ -2351,13 +2375,18 @@ def _watch_codex_session_roots_for_instances_impl(
                 instance_report["skipped_unchanged_iterations"] = skipped_unchanged
                 if callable(post_idle):
                     post_idle(instance_name, idle_report)
-        if event_session_paths and current_snapshot is not None:
-            last_snapshot = _codex_session_snapshot_after_events(current_snapshot, event_session_paths, limit=limit)
+        if processed_event_paths and current_snapshot is not None:
+            last_snapshot = _codex_session_snapshot_after_events(current_snapshot, processed_event_paths, limit=limit)
         elif current_snapshot is not None:
             last_snapshot = current_snapshot
+        if processed_event_paths:
+            processed_set = set(processed_event_paths)
+            deferred_event_paths = [path for path in deferred_event_paths if path not in processed_set]
         pending_session_files = None
         if not follow and max_iterations > 0 and iterations >= max_iterations:
             break
+        if deferred_event_paths:
+            continue
         if poll_interval_seconds > 0:
             if session_watchdog is not None:
                 watchdog_result = session_watchdog.wait(float(poll_interval_seconds))
@@ -3497,10 +3526,43 @@ def _codex_history_markdown_with_context(
 
 
 def _strip_codex_history_managed_sections(markdown: str) -> str:
-    text = str(markdown or "")
-    for title in CODEX_HISTORY_MANAGED_SUMMARY_SECTIONS:
-        text = re.sub(rf"(?:\n{{0,2}}){re.escape(title)}\n.*?(?=\n## |\Z)", "", text, flags=re.DOTALL).rstrip()
-    return text
+    kept: list[str] = []
+    skipping_managed_section = False
+    open_fence: tuple[str, int] | None = None
+    for line in str(markdown or "").splitlines(keepends=True):
+        line_text = line.rstrip("\r\n")
+        fence = _markdown_fence_run(line_text)
+        if open_fence is not None:
+            if not skipping_managed_section:
+                kept.append(line)
+            if fence and fence[0] == open_fence[0] and fence[1] >= open_fence[1] and not fence[2].strip():
+                open_fence = None
+            continue
+        if fence:
+            open_fence = (fence[0], fence[1])
+            if not skipping_managed_section:
+                kept.append(line)
+            continue
+        if line_text in CODEX_HISTORY_MANAGED_SUMMARY_SECTIONS:
+            skipping_managed_section = True
+            continue
+        if skipping_managed_section:
+            if not line_text.startswith("## "):
+                continue
+            skipping_managed_section = False
+        kept.append(line)
+    return "".join(kept).rstrip()
+
+
+def _markdown_fence_run(line: str) -> tuple[str, int, str] | None:
+    content = line.lstrip(" ")
+    if len(line) - len(content) > 3 or not content or content[0] not in {"`", "~"}:
+        return None
+    marker = content[0]
+    length = len(content) - len(content.lstrip(marker))
+    if length < 3:
+        return None
+    return marker, length, content[length:]
 
 
 def _codex_history_links_section(
@@ -5017,18 +5079,28 @@ def _parse_codex_session_file(path: Path) -> dict[str, Any]:
     intermediate_by_turn: dict[str, list[dict[str, str]]] = {}
     latest_goal = ""
     latest_auftrag = ""
+    incomplete_records = 0
+    read_stats: dict[str, Any] = {}
     try:
         source_mtime = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")
     except OSError:
         source_mtime = ""
     try:
-        lines = _iter_codex_session_text_lines(path)
+        lines = _iter_codex_session_text_lines(path, stats=read_stats)
         for raw_line in lines:
             if not raw_line.strip():
                 continue
+            raw_size = len(raw_line.encode("utf-8", errors="replace"))
+            if raw_size > CODEX_SESSION_MAX_RECORD_BYTES:
+                raise _CodexSessionReadError(
+                    "record_too_large",
+                    f"Codex session record uses {raw_size} bytes; limit is {CODEX_SESSION_MAX_RECORD_BYTES} bytes",
+                )
             try:
                 row = json.loads(raw_line)
             except json.JSONDecodeError:
+                if not raw_line.endswith(("\n", "\r")):
+                    incomplete_records += 1
                 continue
             if not isinstance(row, Mapping):
                 continue
@@ -5055,7 +5127,7 @@ def _parse_codex_session_file(path: Path) -> dict[str, Any]:
                 if visible_text:
                     latest_auftrag = visible_text
                     user_messages_by_turn.setdefault(turn_id, []).append(visible_text)
-            elif role == "assistant" and payload_text and phase and phase not in {"final", "final_answer"}:
+            elif role == "assistant" and payload_text and phase == "commentary":
                 intermediate_by_turn.setdefault(turn_id, []).append(
                     {
                         "turn_id": turn_id,
@@ -5089,6 +5161,8 @@ def _parse_codex_session_file(path: Path) -> dict[str, Any]:
             "source_mtime": source_mtime,
             "goal": "",
             "auftrag": "",
+            "incomplete_records": incomplete_records,
+            "read_stats": read_stats,
         }
     return {
         "session_id": session_id,
@@ -5099,37 +5173,125 @@ def _parse_codex_session_file(path: Path) -> dict[str, Any]:
         "source_mtime": source_mtime,
         "goal": latest_goal,
         "auftrag": latest_auftrag,
+        "incomplete_records": incomplete_records,
+        "read_stats": read_stats,
     }
 
 
-def _iter_codex_session_text_lines(path: Path) -> Iterator[str]:
+class _CodexSessionReadError(ValueError):
+    def __init__(self, reason: str, message: str) -> None:
+        self.reason = reason
+        super().__init__(message)
+
+
+def _iter_codex_session_text_lines(path: Path, *, stats: dict[str, Any] | None = None) -> Iterator[str]:
     stat = path.stat()
+    read_stats = stats if stats is not None else {}
+    read_stats.update({"file_size": stat.st_size, "bytes_read": 0, "windows": 0})
     if stat.st_size <= CODEX_SESSION_LARGE_FILE_THRESHOLD_BYTES:
+        read_stats["mode"] = "full"
         with path.open("r", encoding="utf-8", errors="replace") as handle:
-            yield from handle
+            for line in handle:
+                read_stats["bytes_read"] += len(line.encode("utf-8", errors="replace"))
+                yield line
         return
     head_bytes = max(0, int(CODEX_SESSION_LARGE_FILE_HEAD_BYTES))
     tail_bytes = max(0, int(CODEX_SESSION_LARGE_FILE_TAIL_BYTES))
+    read_stats["mode"] = "bounded_backscan"
     with path.open("rb") as handle:
         if head_bytes:
             head = handle.read(head_bytes)
+            read_stats["bytes_read"] += len(head)
             yield from _complete_text_lines_from_bytes(head, keep_last_partial=False)
         if tail_bytes:
-            tail_start = max(head_bytes, stat.st_size - tail_bytes)
-            handle.seek(tail_start)
-            if tail_start > 0:
-                handle.seek(tail_start - 1)
-                boundary = handle.read(2)
-                handle.seek(tail_start)
-                previous_byte = boundary[:1]
-                current_byte = boundary[1:2]
-                at_record_boundary = previous_byte == b"\n" or (
-                    previous_byte == b"\r" and current_byte != b"\n"
-                )
-                if not at_record_boundary:
-                    handle.readline()
-            tail = handle.read(tail_bytes)
+            tail = _read_codex_session_tail(handle, stat.st_size, tail_bytes=tail_bytes, stats=read_stats)
             yield from _complete_text_lines_from_bytes(tail, keep_last_partial=True)
+
+
+def _read_codex_session_tail(
+    handle: Any,
+    file_size: int,
+    *,
+    tail_bytes: int,
+    stats: dict[str, Any],
+) -> bytes:
+    window = max(1, tail_bytes)
+    max_backscan = max(window, int(CODEX_SESSION_LARGE_FILE_MAX_BACKSCAN_BYTES))
+    while True:
+        desired_start = max(0, file_size - min(window, max_backscan))
+        record_start = _codex_session_record_start(handle, desired_start, stats=stats)
+        handle.seek(record_start)
+        data = handle.read(file_size - record_start)
+        stats["bytes_read"] += len(data)
+        stats["windows"] += 1
+        stats["tail_start"] = record_start
+        if _codex_session_tail_is_sufficient(data):
+            return data
+        if desired_start == 0 or window >= max_backscan:
+            raise _CodexSessionReadError(
+                "backscan_limit_exceeded",
+                f"Latest Codex final has no turn_context within {max_backscan} backscan bytes",
+            )
+        window = min(max_backscan, window * 2)
+
+
+def _codex_session_record_start(handle: Any, desired_start: int, *, stats: dict[str, Any]) -> int:
+    if desired_start <= 0:
+        return 0
+    handle.seek(desired_start - 1)
+    boundary = handle.read(2)
+    stats["bytes_read"] += len(boundary)
+    previous_byte = boundary[:1]
+    current_byte = boundary[1:2]
+    if previous_byte == b"\n" or (previous_byte == b"\r" and current_byte != b"\n"):
+        return desired_start
+
+    max_record_bytes = max(1, int(CODEX_SESSION_MAX_RECORD_BYTES))
+    lower_bound = max(0, desired_start - max_record_bytes)
+    cursor = desired_start
+    last_carriage_return = -1
+    block_bytes = max(1, int(CODEX_SESSION_BACKSCAN_BLOCK_BYTES))
+    while cursor > lower_bound:
+        block_start = max(lower_bound, cursor - block_bytes)
+        handle.seek(block_start)
+        block = handle.read(cursor - block_start)
+        stats["bytes_read"] += len(block)
+        newline = block.rfind(b"\n")
+        if newline >= 0:
+            return block_start + newline + 1
+        carriage_return = block.rfind(b"\r")
+        if carriage_return >= 0 and last_carriage_return < 0:
+            last_carriage_return = block_start + carriage_return
+        cursor = block_start
+    if last_carriage_return >= 0:
+        return last_carriage_return + 1
+    raise _CodexSessionReadError(
+        "record_too_large",
+        f"Codex session record crosses the {max_record_bytes}-byte safety limit",
+    )
+
+
+def _codex_session_tail_is_sufficient(data: bytes) -> bool:
+    saw_final = False
+    latest_final_has_context = False
+    saw_turn_context = False
+    for raw_line in _complete_text_lines_from_bytes(data, keep_last_partial=True):
+        try:
+            row = json.loads(raw_line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, Mapping):
+            continue
+        payload = row.get("payload", {})
+        if not isinstance(payload, Mapping):
+            payload = {}
+        row_type = str(row.get("type") or payload.get("type") or "").strip()
+        if row_type == "turn_context":
+            saw_turn_context = True
+        if _assistant_text_from_codex_payload(payload):
+            saw_final = True
+            latest_final_has_context = saw_turn_context
+    return not saw_final or latest_final_has_context
 
 
 def _complete_text_lines_from_bytes(data: bytes, *, keep_last_partial: bool) -> Iterator[str]:

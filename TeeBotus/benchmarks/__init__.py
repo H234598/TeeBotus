@@ -8,6 +8,7 @@ from TeeBotus.benchmarks.bibliothekar import (
     benchmark_retrieval_embedding_reranker_matrix,
 )
 from TeeBotus.benchmarks.codex_history import (
+    benchmark_codex_history_large_session_reader,
     benchmark_codex_history_session_importer,
     benchmark_codex_history_watcher_poll_loop,
 )
@@ -41,6 +42,7 @@ from TeeBotus.benchmarks.llm_routing import (
 )
 from TeeBotus.benchmarks.mcp import benchmark_mcp_readonly_bibliothekar_and_memory_search
 from TeeBotus.benchmarks.memory import benchmark_memory_jsonl_to_sqlite_migration, memory_results
+from TeeBotus.benchmarks.ollama import benchmark_ollama_live, calculate_ollama_costs
 from TeeBotus.benchmarks.pydantic_ai import benchmark_decision_fake_model, benchmark_pydantic_structured_decisions
 from TeeBotus.benchmarks.proactive import benchmark_proactive_tool_plan_due_dispatch_gates
 from TeeBotus.benchmarks.qdrant import (
@@ -93,6 +95,7 @@ __all__ = [
     "benchmark_llm_router",
     "benchmark_mcp_readonly_bibliothekar_and_memory_search",
     "benchmark_memory_jsonl_to_sqlite_migration",
+    "benchmark_ollama_live",
     "benchmark_pydantic_structured_decisions",
     "benchmark_proactive_tool_plan_due_dispatch_gates",
     "benchmark_qdrant_health_live",
@@ -104,11 +107,13 @@ __all__ = [
     "benchmark_database_fallback_policy",
     "benchmark_status_doctor",
     "build_regression_report",
+    "calculate_ollama_costs",
     "dependency_context",
     "render_markdown",
     "benchmark_retrieval_embedding_reranker_matrix",
     "benchmark_source_harvester_promote_index_flow",
     "benchmark_source_harvester_quality_gate",
+    "benchmark_codex_history_large_session_reader",
     "benchmark_codex_history_session_importer",
     "benchmark_codex_history_watcher_poll_loop",
     "benchmark_youtube_local_job_queue",

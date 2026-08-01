@@ -27,6 +27,7 @@ from TeeBotus.benchmarks.core import (
 )
 from TeeBotus.benchmarks.codex_history import (
     benchmark_codex_history_collector_timer_render as _benchmark_codex_history_collector_timer_render,
+    benchmark_codex_history_large_session_reader as _benchmark_codex_history_large_session_reader,
     benchmark_codex_history_session_importer as _benchmark_codex_history_session_importer,
     benchmark_codex_history_watcher_poll_loop as _benchmark_codex_history_watcher_poll_loop,
 )
@@ -55,6 +56,13 @@ from TeeBotus.benchmarks.memory import (
     benchmark_postgres_backend,
     benchmark_sqlite_row_encrypted_projection,
     memory_results as benchmark_memory_results,
+)
+from TeeBotus.benchmarks.ollama import (
+    DEFAULT_ELECTRICITY_EUR_PER_KWH,
+    DEFAULT_FIXED_EUR_PER_HOUR,
+    DEFAULT_OLLAMA_BASE_URL,
+    benchmark_ollama_live as _benchmark_ollama_live,
+    safe_ollama_target,
 )
 from TeeBotus.benchmarks.proactive import benchmark_proactive_tool_plan_due_dispatch_gates as _benchmark_proactive
 from TeeBotus.benchmarks.pydantic_ai import (
@@ -109,6 +117,12 @@ def run_benchmarks(
     include_live: bool = False,
     live_hf: bool = False,
     live_qdrant: bool = False,
+    live_ollama: bool = False,
+    ollama_model: str = "",
+    ollama_base_url: str = DEFAULT_OLLAMA_BASE_URL,
+    ollama_power_watts: float = 0.0,
+    ollama_electricity_eur_per_kwh: float = DEFAULT_ELECTRICITY_EUR_PER_KWH,
+    ollama_fixed_eur_per_hour: float = DEFAULT_FIXED_EUR_PER_HOUR,
     live_llm: bool = False,
     live_llm_max_calls: int = 3,
     profile: str = "",
@@ -135,6 +149,17 @@ def run_benchmarks(
     results.append(_benchmark_qdrant_health_quick(iterations=iterations))
     if live_qdrant:
         results.append(_benchmark_qdrant_health_live())
+    live_ollama_enabled = bool(live_ollama and not quick)
+    if live_ollama_enabled:
+        results.append(
+            _benchmark_ollama_live(
+                model=ollama_model,
+                base_url=ollama_base_url,
+                power_watts=ollama_power_watts,
+                electricity_eur_per_kwh=ollama_electricity_eur_per_kwh,
+                fixed_eur_per_hour=ollama_fixed_eur_per_hour,
+            )
+        )
     if live_llm:
         results.append(benchmark_live_llm_message_latency_paths(iterations=iterations, max_calls=live_llm_max_calls))
     results.append(_benchmark_qdrant_memory_index_quick(iterations=iterations))
@@ -157,11 +182,12 @@ def run_benchmarks(
     results.append(_benchmark_langgraph_source_harvester_workflow(iterations=iterations))
     results.append(_benchmark_mcp_tools(iterations=iterations))
     results.append(_benchmark_codex_history_collector_timer_render(iterations=iterations))
+    results.append(_benchmark_codex_history_large_session_reader(iterations=iterations))
     results.append(_benchmark_codex_history_session_importer(iterations=iterations))
     results.append(_benchmark_codex_history_watcher_poll_loop(iterations=iterations))
     comparisons = _build_comparisons(results)
     regression = _build_regression_report(results, baseline_json=baseline_json)
-    live_requested = bool(include_live or live_hf or live_qdrant or live_llm)
+    live_requested = bool(include_live or live_hf or live_qdrant or live_ollama_enabled or live_llm)
     quality_gate = _build_quality_gate(results, comparisons=comparisons, quick=quick, include_live=live_requested)
     return {
         "schema_version": 1,
@@ -170,6 +196,14 @@ def run_benchmarks(
         "include_live": live_requested,
         "live_hf": bool(live_hf),
         "live_qdrant": bool(live_qdrant),
+        "live_ollama": live_ollama_enabled,
+        "ollama": {
+            "model": str(ollama_model or ""),
+            "target": safe_ollama_target(ollama_base_url),
+            "power_watts": float(ollama_power_watts),
+            "electricity_eur_per_kwh": float(ollama_electricity_eur_per_kwh),
+            "fixed_eur_per_hour": float(ollama_fixed_eur_per_hour),
+        },
         "live_llm": bool(live_llm),
         "profile": str(profile or ""),
         "ok": all(result.get("ok", False) or result.get("skipped", False) for result in results) and quality_gate["ok"] and not regression["failed"],
@@ -261,6 +295,7 @@ __all__ = [
     "_benchmark_langgraph_source_harvester_workflow",
     "_benchmark_mcp_tools",
     "_benchmark_memory_jsonl_to_sqlite_migration",
+    "_benchmark_ollama_live",
     "_benchmark_proactive",
     "_benchmark_pydantic_structured_decisions",
     "_benchmark_qdrant_health_live",
@@ -277,6 +312,7 @@ __all__ = [
     "_benchmark_youtube_local_pipeline_cache",
     "_benchmark_youtube_parser",
     "_benchmark_codex_history_collector_timer_render",
+    "_benchmark_codex_history_large_session_reader",
     "_benchmark_codex_history_session_importer",
     "_benchmark_codex_history_watcher_poll_loop",
     "_build_comparisons",

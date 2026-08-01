@@ -14,6 +14,11 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from TeeBotus.benchmarks.reporting import render_markdown  # noqa: E402
+from TeeBotus.benchmarks.ollama import (  # noqa: E402
+    DEFAULT_ELECTRICITY_EUR_PER_KWH,
+    DEFAULT_FIXED_EUR_PER_HOUR,
+    DEFAULT_OLLAMA_BASE_URL,
+)
 from TeeBotus.artifact_outputs import obsidian_incoming_path  # noqa: E402
 from TeeBotus.runtime.dotenv import load_dotenv_defaults  # noqa: E402
 from TeeBotus.benchmarks.suite import (  # noqa: E402,F401
@@ -39,11 +44,13 @@ from TeeBotus.benchmarks.suite import (  # noqa: E402,F401
     _benchmark_langgraph_linear_flow,
     _benchmark_langgraph_source_harvester_workflow,
     _benchmark_codex_history_collector_timer_render,
+    _benchmark_codex_history_large_session_reader,
     _benchmark_codex_history_session_importer,
     _benchmark_codex_history_watcher_poll_loop,
     _benchmark_mcp_tools,
     benchmark_jsonl_backend,
     _benchmark_memory_jsonl_to_sqlite_migration,
+    _benchmark_ollama_live,
     benchmark_postgres_backend,
     _benchmark_proactive,
     _benchmark_pydantic_structured_decisions,
@@ -103,6 +110,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--include-live", action="store_true", help="Allow explicitly configured live benchmarks such as PostgreSQL.")
     parser.add_argument("--live-hf", action="store_true", help="Run one explicit live hf_pool target check when configured.")
     parser.add_argument("--live-qdrant", action="store_true", help="Run one explicit live Qdrant health check against the configured/default URL.")
+    parser.add_argument("--live-ollama", action="store_true", help="Run one explicit local Ollama generation and cost benchmark.")
+    parser.add_argument("--ollama-model", default="", help="Exact local Ollama model for --live-ollama.")
+    parser.add_argument("--ollama-base-url", default=DEFAULT_OLLAMA_BASE_URL, help="Loopback Ollama base URL.")
+    parser.add_argument("--ollama-power-watts", type=float, default=0.0, help="Measured system power in watts; required for Ollama cost calculation.")
+    parser.add_argument(
+        "--ollama-electricity-eur-per-kwh",
+        type=float,
+        default=DEFAULT_ELECTRICITY_EUR_PER_KWH,
+        help="Electricity price in EUR/kWh for Ollama cost calculation.",
+    )
+    parser.add_argument(
+        "--ollama-fixed-eur-per-hour",
+        type=float,
+        default=DEFAULT_FIXED_EUR_PER_HOUR,
+        help="Additional fixed hourly cost in EUR for Ollama cost calculation.",
+    )
     parser.add_argument(
         "--emergency-live-llm",
         action="store_true",
@@ -118,6 +141,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--entries must be >= 1")
     if args.iterations < 1:
         parser.error("--iterations must be >= 1")
+    if args.quick and args.live_ollama:
+        parser.error("--quick and --live-ollama are mutually exclusive")
+    if args.ollama_electricity_eur_per_kwh < 0:
+        parser.error("--ollama-electricity-eur-per-kwh must be >= 0")
+    if args.ollama_fixed_eur_per_hour < 0:
+        parser.error("--ollama-fixed-eur-per-hour must be >= 0")
     if args.notify_admins and args.no_admin_notify:
         parser.error("--notify-admins and --no-admin-notify are mutually exclusive")
 
@@ -129,6 +158,12 @@ def main(argv: list[str] | None = None) -> int:
         include_live=bool(args.include_live),
         live_hf=bool(args.live_hf),
         live_qdrant=bool(args.live_qdrant),
+        live_ollama=bool(args.live_ollama),
+        ollama_model=str(args.ollama_model or ""),
+        ollama_base_url=str(args.ollama_base_url or DEFAULT_OLLAMA_BASE_URL),
+        ollama_power_watts=float(args.ollama_power_watts),
+        ollama_electricity_eur_per_kwh=float(args.ollama_electricity_eur_per_kwh),
+        ollama_fixed_eur_per_hour=float(args.ollama_fixed_eur_per_hour),
         live_llm=bool(args.emergency_live_llm),
         live_llm_max_calls=max(1, int(args.emergency_live_llm_max_calls or 1)),
         profile=str(args.profile or ""),
