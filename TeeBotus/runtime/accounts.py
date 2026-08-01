@@ -72,6 +72,10 @@ PROACTIVE_DISPATCH_RESULTS_FILENAME = "Proactive_Dispatch_Results.jsonl"
 PROACTIVE_OUTBOX_COLLECTION = "proactive_outbox"
 PROACTIVE_AUDIT_COLLECTION = "proactive_audit"
 PROACTIVE_DISPATCH_RESULTS_COLLECTION = "proactive_dispatch_results"
+CRISIS_LOCATION_OUTBOX_FILENAME = "Crisis_Location_Outbox.jsonl"
+CRISIS_LOCATION_DISPATCH_RESULTS_FILENAME = "Crisis_Location_Dispatch_Results.jsonl"
+CRISIS_LOCATION_OUTBOX_COLLECTION = "crisis_location_outbox"
+CRISIS_LOCATION_DISPATCH_RESULTS_COLLECTION = "crisis_location_dispatch_results"
 STATUS_AUTH_STATE_FILENAME = "Status_Auth.json"
 STATUS_OUTBOX_FILENAME = "Status_Outbox.jsonl"
 STATUS_DISPATCH_RESULTS_FILENAME = "Status_Dispatch_Results.jsonl"
@@ -1859,6 +1863,8 @@ class AccountStore:
             PROACTIVE_OUTBOX_FILENAME,
             PROACTIVE_AUDIT_FILENAME,
             PROACTIVE_DISPATCH_RESULTS_FILENAME,
+            CRISIS_LOCATION_OUTBOX_FILENAME,
+            CRISIS_LOCATION_DISPATCH_RESULTS_FILENAME,
         )
         for account_dir in _stable_child_directories(self.accounts_dir, label="memory secret account directories"):
             for filename in filenames:
@@ -2541,6 +2547,8 @@ class AccountStore:
             PROACTIVE_OUTBOX_FILENAME,
             PROACTIVE_AUDIT_FILENAME,
             PROACTIVE_DISPATCH_RESULTS_FILENAME,
+            CRISIS_LOCATION_OUTBOX_FILENAME,
+            CRISIS_LOCATION_DISPATCH_RESULTS_FILENAME,
             STATUS_OUTBOX_FILENAME,
             STATUS_DISPATCH_RESULTS_FILENAME,
             CODEX_HISTORY_OUTBOX_FILENAME,
@@ -2570,6 +2578,12 @@ class AccountStore:
             (PROACTIVE_OUTBOX_COLLECTION, self.read_proactive_outbox, self.write_proactive_outbox),
             (PROACTIVE_AUDIT_COLLECTION, self.read_proactive_audit, self.write_proactive_audit),
             (PROACTIVE_DISPATCH_RESULTS_COLLECTION, self.read_proactive_dispatch_results, self.write_proactive_dispatch_results),
+            (CRISIS_LOCATION_OUTBOX_COLLECTION, self.read_crisis_location_outbox, self.write_crisis_location_outbox),
+            (
+                CRISIS_LOCATION_DISPATCH_RESULTS_COLLECTION,
+                self.read_crisis_location_dispatch_results,
+                self.write_crisis_location_dispatch_results,
+            ),
             (STATUS_OUTBOX_COLLECTION, self.read_status_outbox, self.write_status_outbox),
             (STATUS_DISPATCH_RESULTS_COLLECTION, self.read_status_dispatch_results, self.write_status_dispatch_results),
             (CODEX_HISTORY_OUTBOX_COLLECTION, self.read_codex_history_outbox, self.write_codex_history_outbox),
@@ -4237,6 +4251,44 @@ class AccountStore:
     def write_proactive_outbox(self, account_id: str, rows: list[dict[str, Any]]) -> None:
         account_id = validate_sha512_token(account_id, field_name="account_id")
         self._write_account_jsonl_collection(account_id, PROACTIVE_OUTBOX_FILENAME, PROACTIVE_OUTBOX_COLLECTION, list(rows))
+
+    @_serialize_account_memory
+    def read_crisis_location_outbox(self, account_id: str) -> list[dict[str, Any]]:
+        account_id = validate_sha512_token(account_id, field_name="account_id")
+        return self._read_account_jsonl_collection(
+            account_id,
+            CRISIS_LOCATION_OUTBOX_FILENAME,
+            CRISIS_LOCATION_OUTBOX_COLLECTION,
+        )
+
+    @_serialize_account_memory
+    def write_crisis_location_outbox(self, account_id: str, rows: list[dict[str, Any]]) -> None:
+        account_id = validate_sha512_token(account_id, field_name="account_id")
+        self._write_account_jsonl_collection(
+            account_id,
+            CRISIS_LOCATION_OUTBOX_FILENAME,
+            CRISIS_LOCATION_OUTBOX_COLLECTION,
+            list(rows),
+        )
+
+    @_serialize_account_memory
+    def read_crisis_location_dispatch_results(self, account_id: str) -> list[dict[str, Any]]:
+        account_id = validate_sha512_token(account_id, field_name="account_id")
+        return self._read_account_jsonl_collection(
+            account_id,
+            CRISIS_LOCATION_DISPATCH_RESULTS_FILENAME,
+            CRISIS_LOCATION_DISPATCH_RESULTS_COLLECTION,
+        )
+
+    @_serialize_account_memory
+    def write_crisis_location_dispatch_results(self, account_id: str, rows: list[dict[str, Any]]) -> None:
+        account_id = validate_sha512_token(account_id, field_name="account_id")
+        self._write_account_jsonl_collection(
+            account_id,
+            CRISIS_LOCATION_DISPATCH_RESULTS_FILENAME,
+            CRISIS_LOCATION_DISPATCH_RESULTS_COLLECTION,
+            list(rows),
+        )
 
     def append_proactive_outbox_item(self, account_id: str, item: dict[str, Any]) -> str:
         account_id = validate_sha512_token(account_id, field_name="account_id")

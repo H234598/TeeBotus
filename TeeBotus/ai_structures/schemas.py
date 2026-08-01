@@ -75,6 +75,20 @@ class ResidenceDecision(BaseModel):
         return str(value or "").strip()
 
 
+class CrisisLocationDecision(BaseModel):
+    """Classify crisis context without selecting a recipient or action."""
+
+    context: Literal["crisis", "ordinary", "unclear"]
+    confidence: float = Field(ge=0.0, le=1.0)
+    reason_short: str = Field(default="", max_length=240)
+    source: Literal["model", "fallback"] = "model"
+
+    @field_validator("reason_short")
+    @classmethod
+    def _strip_crisis_location_text(cls, value: str) -> str:
+        return str(value or "").strip()
+
+
 class ExecutiveOccupationDecision(BaseModel):
     """Identify an explicit current executive occupation without persisting it."""
 

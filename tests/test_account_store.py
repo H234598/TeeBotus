@@ -4077,6 +4077,8 @@ def test_sql_account_collection_merge_rolls_back_target_after_late_write_failure
         "proactive_outbox",
         "proactive_audit",
         "proactive_dispatch_results",
+        "crisis_location_outbox",
+        "crisis_location_dispatch_results",
         STATUS_OUTBOX_COLLECTION,
         "status_dispatch_results",
         "codex_history_outbox",

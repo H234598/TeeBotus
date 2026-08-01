@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 from subprocess import TimeoutExpired
 from typing import Any, Callable, Iterable, Sequence
+import uuid
 
 from pydantic import ValidationError
 
@@ -33,7 +34,7 @@ from TeeBotus.core.export import ExportError, SUPPORTED_EXPORT_FORMATS, export_a
 from TeeBotus.core.registration import RegistrationAction, parse_registration_intent, redact_registration_secrets
 from TeeBotus.core.program_history import build_program_history_reply, build_program_history_reply_html
 from TeeBotus.core.status import STATUS_COMMAND_ALIASES, build_status_reply, build_status_reply_html
-from TeeBotus.decisions import decide_executive_occupation, decide_intent, is_executive_occupation_candidate
+from TeeBotus.decisions import decide_crisis_location_context, decide_executive_occupation, decide_intent, is_executive_occupation_candidate
 from TeeBotus.handlers import ADMIN_FORBIDDEN_TEXT, build_reply, is_admin_help_request, is_program_history_candidate, is_program_history_request
 from TeeBotus.instructions import BotInstructions, render_template
 from TeeBotus.llm.capabilities import LLMCapabilities
@@ -46,6 +47,7 @@ from TeeBotus.runtime.admin_accounts import is_runtime_admin_account
 from TeeBotus.runtime.action_buttons import (
     ACCOUNT_EDIT_BUTTONS,
     ACCOUNT_UNLINK_CONFIRM_BUTTONS,
+    CRISIS_LOCATION_BUTTONS,
     EXECUTIVE_EXCLUSION_BUTTONS,
     legal_consent_buttons,
     MEMORY_RESET_BUTTONS,
@@ -64,11 +66,13 @@ from TeeBotus.runtime.accounts import (
     validate_sha512_token,
 )
 from TeeBotus.runtime.actions import DelaySeconds, ExportFile, MessageButton, NotifyLinkedIdentity, SendAttachment, SendText, SendTyping, OutgoingAction
+from TeeBotus.runtime.crisis_location import CrisisLocationTarget, crisis_location_target_from_env, queue_crisis_location_forward
 from TeeBotus.runtime.events import IncomingEvent
 from TeeBotus.runtime.file_artifacts import parse_generated_file_blocks, parse_generated_image_blocks
 from TeeBotus.runtime.jobs import YouTubeTranscriptionJobRunner
 from TeeBotus.runtime.llm_factory import build_runtime_text_llm_client
 from TeeBotus.runtime.llm_route_command import ROUTE_TO_FLOW, parse_route_to_command, resolve_route_to_target, route_to_known_targets
+from TeeBotus.runtime.location import location_from_mapping, location_from_text
 from TeeBotus.runtime.memory_search import MemorySearchConfig, MemorySearchService
 from TeeBotus.runtime.maintenance import debug_observation_warning_enabled
 from TeeBotus.runtime.qdrant import QdrantError
@@ -120,6 +124,21 @@ EXECUTIVE_EXCLUSION_BLOCKED = (
     "Bitte wende dich an eine oertliche psychiatrische oder psychotherapeutische Fachstelle."
 )
 EXECUTIVE_EXCLUSION_STATE_ERROR = "Sicherheitsstatus konnte gerade nicht gelesen oder gespeichert werden. Bitte spaeter erneut versuchen."
+CRISIS_LOCATION_FLOW = "crisis_location"
+CRISIS_LOCATION_CONFIRM = (
+    "Soll ich diesen Standort wegen der aktuellen Ausnahmesituation an Teladi weiterleiten? "
+    "Bei akuter Gefahr rufe bitte 112."
+)
+CRISIS_LOCATION_UNCLEAR = (
+    "Ich kann den Zusammenhang des Standorts nicht sicher einordnen. Soll ich ihn wegen einer "
+    "Ausnahmesituation an Teladi weiterleiten? Bei akuter Gefahr rufe bitte 112."
+)
+CRISIS_LOCATION_DECLINED = "Verstanden. Der Standort wird nicht weitergeleitet."
+CRISIS_LOCATION_QUEUED = (
+    "Der Standort ist zur Weiterleitung vorgemerkt. Das bestaetigt weder Zustellung noch menschliche Hilfe. "
+    "Bei akuter Gefahr rufe bitte 112."
+)
+CRISIS_LOCATION_STATE_ERROR = "Standortweiterleitung konnte gerade nicht sicher vorbereitet werden. Bitte spaeter erneut versuchen."
 ADMIN_AUTH_FLOW = "admin_auth"
 ADMIN_AUTH_STATE_ERROR = "Adminzugang konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
 ADMIN_AUTH_USAGE = "Nutzung: /admin yes <secret> oder /admin no."
@@ -204,6 +223,7 @@ class TeeBotusEngine:
         codex_runner: Callable[..., Any] | None = None,
         codex_session_roots: Sequence[str | Path] | None = None,
         codex_executable: str = "codex",
+        crisis_location_target: CrisisLocationTarget | None = None,
     ) -> None:
         self.account_store = account_store
         self.state = state or RuntimeState()
@@ -226,6 +246,9 @@ class TeeBotusEngine:
         self.codex_runner = codex_runner
         self.codex_session_roots = codex_session_roots
         self.codex_executable = str(codex_executable or "codex")
+        self.crisis_location_target = crisis_location_target or crisis_location_target_from_env(
+            default_chat_id=TELADI_EMERGENCY_CHAT_ID
+        )
         self._debug_observation_warning_sent: set[tuple[str, str, str]] = set()
 
     def should_ignore_without_account(self, event: IncomingEvent) -> bool:
@@ -317,6 +340,14 @@ class TeeBotusEngine:
                 return EngineResult(
                     result.account_id,
                     executive_actions,
+                    handled=True,
+                    suppress_notification_loudness_prompt=True,
+                )
+            crisis_location_actions = self._crisis_location_actions(event, result.account_id)
+            if crisis_location_actions is not None:
+                return EngineResult(
+                    result.account_id,
+                    crisis_location_actions,
                     handled=True,
                     suppress_notification_loudness_prompt=True,
                 )
@@ -2042,6 +2073,113 @@ class TeeBotusEngine:
             return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_STATE_ERROR, track=False)]
         return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_CONFIRM, buttons=EXECUTIVE_EXCLUSION_BUTTONS, track=False)]
 
+    def _crisis_location_actions(self, event: IncomingEvent, account_id: str) -> list[OutgoingAction] | None:
+        command = _command_name(event.text)
+        if event.location is None and command not in {"/crisis_location_forward", "/crisis_location_decline"}:
+            return None
+        if event.location is not None and self.crisis_location_target is None:
+            return None
+        conversation_scope = _pending_flow_conversation_scope(event)
+        try:
+            pending = self.state.get_pending_flow(
+                event.instance,
+                account_id,
+                CRISIS_LOCATION_FLOW,
+                conversation_scope=conversation_scope,
+            )
+        except Exception:  # noqa: BLE001 - consent state must fail closed before coordinates can be queued.
+            LOGGER.exception("Crisis-location pending-state lookup failed instance=%s account=%s", event.instance, account_id)
+            return [SendText(event.chat_id, CRISIS_LOCATION_STATE_ERROR, track=False)]
+        if pending is not None and _pending_flow_matches_event(pending, event):
+            if command == "/crisis_location_decline":
+                try:
+                    popped = self.state.pop_pending_flow(
+                        event.instance,
+                        account_id,
+                        CRISIS_LOCATION_FLOW,
+                        conversation_scope=conversation_scope,
+                    )
+                except Exception:  # noqa: BLE001 - decline must not claim cleanup after a state failure.
+                    LOGGER.exception("Crisis-location cancellation failed instance=%s account=%s", event.instance, account_id)
+                    return [SendText(event.chat_id, CRISIS_LOCATION_STATE_ERROR, track=False)]
+                if popped is None:
+                    return [SendText(event.chat_id, CRISIS_LOCATION_STATE_ERROR, track=False)]
+                return [SendText(event.chat_id, CRISIS_LOCATION_DECLINED, track=False)]
+            if command == "/crisis_location_forward":
+                target = self.crisis_location_target
+                location = location_from_mapping(
+                    {
+                        "latitude": pending.get("latitude"),
+                        "longitude": pending.get("longitude"),
+                        "horizontal_accuracy": pending.get("accuracy_meters"),
+                    },
+                    source="consented_crisis_location",
+                )
+                if target is None or location is None:
+                    return [SendText(event.chat_id, CRISIS_LOCATION_STATE_ERROR, track=False)]
+                try:
+                    queue_crisis_location_forward(
+                        self.account_store,
+                        account_id,
+                        location=location,
+                        target=target,
+                        instance_name=event.instance,
+                        request_id=str(pending.get("request_id") or ""),
+                    )
+                    popped = self.state.pop_pending_flow(
+                        event.instance,
+                        account_id,
+                        CRISIS_LOCATION_FLOW,
+                        conversation_scope=conversation_scope,
+                    )
+                except Exception:  # noqa: BLE001 - never claim queue persistence after storage failure.
+                    LOGGER.exception("Crisis-location queueing failed instance=%s account=%s", event.instance, account_id)
+                    return [SendText(event.chat_id, CRISIS_LOCATION_STATE_ERROR, track=False)]
+                if popped is None:
+                    return [SendText(event.chat_id, CRISIS_LOCATION_STATE_ERROR, track=False)]
+                return [SendText(event.chat_id, CRISIS_LOCATION_QUEUED, track=False)]
+            if command in {"/crisis_location_forward", "/crisis_location_decline"}:
+                return [SendText(event.chat_id, CRISIS_LOCATION_STATE_ERROR, track=False)]
+        if event.location is None or not event.is_private or command:
+            return None
+        try:
+            decision = decide_crisis_location_context(
+                _crisis_location_decision_context(event.text),
+                reply_to_text=_crisis_location_decision_context(event.reply_to_text),
+                model_runner=self.structured_decision_runner,
+            )
+        except Exception as exc:  # noqa: BLE001 - unavailable optional classifier becomes explicit clarification.
+            LOGGER.warning(
+                "Crisis-location decision unavailable instance=%s account=%s error=%s",
+                event.instance,
+                account_id,
+                type(exc).__name__,
+            )
+            decision = None
+        if decision is not None and decision.context == "ordinary":
+            return None
+        prompt = CRISIS_LOCATION_CONFIRM if decision is not None and decision.context == "crisis" else CRISIS_LOCATION_UNCLEAR
+        try:
+            self.state.set_pending_flow(
+                event.instance,
+                account_id,
+                CRISIS_LOCATION_FLOW,
+                {
+                    "channel": event.channel,
+                    "chat_id": event.chat_id,
+                    "identity_key": event.identity_key,
+                    "latitude": event.location.latitude,
+                    "longitude": event.location.longitude,
+                    "accuracy_meters": event.location.accuracy_meters,
+                    "request_id": uuid.uuid4().hex,
+                },
+                conversation_scope=conversation_scope,
+            )
+        except Exception:  # noqa: BLE001 - consent cannot be requested without matching state.
+            LOGGER.exception("Crisis-location pending-state setup failed instance=%s account=%s", event.instance, account_id)
+            return [SendText(event.chat_id, CRISIS_LOCATION_STATE_ERROR, track=False)]
+        return [SendText(event.chat_id, prompt, buttons=CRISIS_LOCATION_BUTTONS, track=False)]
+
     def _memory_reset_actions(self, event: IncomingEvent, account_id: str, instructions: BotInstructions) -> list[OutgoingAction] | None:
         def pop_memory_reset() -> bool:
             try:
@@ -3031,6 +3169,13 @@ def _pending_flow_matches_event(pending: dict[str, object], event: IncomingEvent
     if identity_key and identity_key != event.identity_key:
         return False
     return True
+
+
+def _crisis_location_decision_context(value: object) -> str:
+    text = str(value or "").strip()
+    if location_from_text(text, source="decision_redaction") is not None:
+        return "[location shared]"
+    return text
 
 
 def _event_to_handler_message(event: IncomingEvent) -> dict[str, object]:

@@ -22,6 +22,11 @@ EXECUTIVE_EXCLUSION_BUTTONS = (
     MessageButton("Nein", "/executive_decline"),
 )
 
+CRISIS_LOCATION_BUTTONS = (
+    MessageButton("Standort weiterleiten", "/crisis_location_forward"),
+    MessageButton("Nicht weiterleiten", "/crisis_location_decline"),
+)
+
 NOTIFICATION_LOUDNESS_BUTTONS = (
     MessageButton("Ja, ist laut", "ja, laut"),
     MessageButton("Nein", "nein"),
@@ -93,6 +98,7 @@ def text_with_button_fallback(text: str, buttons: Sequence[MessageButton] | None
 __all__ = [
     "ACCOUNT_EDIT_BUTTONS",
     "ACCOUNT_UNLINK_CONFIRM_BUTTONS",
+    "CRISIS_LOCATION_BUTTONS",
     "EXECUTIVE_EXCLUSION_BUTTONS",
     "LEGAL_CONSENT_BUTTONS",
     "legal_consent_buttons",

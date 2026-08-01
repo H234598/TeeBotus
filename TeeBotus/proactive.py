@@ -23,6 +23,7 @@ from TeeBotus.runtime.notification_loudness import queue_due_notification_loudne
 from TeeBotus.runtime.maintenance import configure_runtime_logging
 from TeeBotus.adapters.telegram_runtime import _load_runtime_config_defaults
 from TeeBotus.runtime.proactive_backends import matrix_proactive_sender, signal_proactive_sender, telegram_proactive_sender
+from TeeBotus.runtime.crisis_location import dispatch_due_crisis_location_items
 from TeeBotus.runtime.proactive_agent import (
     ProactiveSender,
     dispatch_due_proactive_outbox_items,
@@ -617,6 +618,7 @@ async def run_proactive_agent_cycle(
             continue
         for account_id in account_ids:
             account_report: dict[str, Any] = {"account_id": account_id, "due_items": []}
+            senders: dict[str, Any] = {}
             try:
                 effective_llm_plan, effective_tool_plan = _effective_model_planners(
                     instance_dir,
@@ -626,6 +628,7 @@ async def run_proactive_agent_cycle(
                     planner_resolver=planner_resolver,
                 )
                 if dispatch:
+                    senders = dict((sender_factory or _missing_sender_factory)(instance_dir.name, store))
                     try:
                         recovered_dispatch_result_ids = _recover_proactive_dispatch_results(
                             store,
@@ -640,6 +643,27 @@ async def run_proactive_agent_cycle(
                     notification_prompt_ids = queue_due_notification_loudness_prompts(store, account_id, now=resolved_now)
                     if notification_prompt_ids:
                         account_report["notification_loudness_prompt_ids"] = list(notification_prompt_ids)
+                    try:
+                        crisis_location_results = await dispatch_due_crisis_location_items(
+                            store,
+                            account_id,
+                            senders=senders,
+                            now=resolved_now,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - crisis queue failure must not block other account jobs.
+                        account_report["crisis_location_dispatch_error"] = f"{type(exc).__name__}: {exc}"
+                    else:
+                        if crisis_location_results:
+                            account_report["crisis_location_dispatch_results"] = [
+                                {
+                                    "item_id": result.item_id,
+                                    "status": result.status,
+                                    "reason": result.reason,
+                                    "channel": result.channel,
+                                    "message_ref": result.message_ref,
+                                }
+                                for result in crisis_location_results
+                            ]
                 if plan:
                     planning = run_proactive_reflection_planner(store, account_id, now=resolved_now)
                     account_report["planning"] = {
@@ -737,7 +761,6 @@ async def run_proactive_agent_cycle(
                     )
                 account_report["due_items"] = items
                 if dispatch:
-                    senders = dict((sender_factory or _missing_sender_factory)(instance_dir.name, store))
                     tracker = _message_tracker_for_instance(instance_dir, instance_dir.name, message_tracker_factory)
                     results = await dispatch_due_proactive_outbox_items(
                         store,

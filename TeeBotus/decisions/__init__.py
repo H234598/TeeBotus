@@ -3,6 +3,7 @@ from __future__ import annotations
 from TeeBotus.decisions.schemas import (
     AgentTaskDecision,
     BibliothekarQueryDecision,
+    CrisisLocationDecision,
     ExecutiveOccupationDecision,
     IntentDecision,
     MemoryCandidate,
@@ -17,6 +18,7 @@ from TeeBotus.decisions.schemas import (
 __all__ = [
     "AgentTaskDecision",
     "BibliothekarQueryDecision",
+    "CrisisLocationDecision",
     "ExecutiveOccupationDecision",
     "FakeDecisionModel",
     "IntentDecision",
@@ -32,6 +34,7 @@ __all__ = [
     "build_pydantic_ai_model_runner",
     "build_router_pydantic_ai_model_runner",
     "decide_bibliothekar_query",
+    "decide_crisis_location_context",
     "decide_executive_occupation",
     "decide_intent",
     "decide_residence",
@@ -67,6 +70,10 @@ def __getattr__(name: str):
         from TeeBotus.decisions import bibliothekar
 
         return getattr(bibliothekar, name)
+    if name == "decide_crisis_location_context":
+        from TeeBotus.decisions import crisis_location
+
+        return getattr(crisis_location, name)
     if name in {"decide_executive_occupation", "is_executive_occupation_candidate"}:
         from TeeBotus.decisions import executive
 

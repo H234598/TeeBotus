@@ -19,6 +19,8 @@ from TeeBotus.proactive import (
 )
 from TeeBotus.runtime.actions import SendAttachment, SendText
 from TeeBotus.runtime.accounts import AccountStore, AccountStoreError, StaticSecretProvider, signal_identity_key
+from TeeBotus.runtime.crisis_location import CrisisLocationTarget, queue_crisis_location_forward
+from TeeBotus.runtime.events import IncomingLocation
 from TeeBotus.runtime.proactive_agent import (
     claim_proactive_worker_job,
     enable_proactive_agent,
@@ -140,6 +142,41 @@ def test_proactive_cycle_contains_llm_planner_exception_and_continues_dispatch(t
     assert account["dispatch_results"][0]["status"] == "sent"
     assert account_store.read_proactive_outbox(account_id)[0]["status"] == "sent"
     assert queued.reason.startswith("queued:")
+
+
+def test_proactive_cycle_dispatches_consented_crisis_location(tmp_path) -> None:
+    instance_dir = tmp_path / "instances" / "Depressionsbot"
+    account_store = store_for(instance_dir)
+    account_id = account_store.resolve_or_create_account(signal_identity_key(source_uuid="signal-user"))
+    queue_crisis_location_forward(
+        account_store,
+        account_id,
+        location=IncomingLocation(52.520008, 13.404954, 8.5, "signal_text"),
+        target=CrisisLocationTarget(channel="telegram", adapter_slot=1, chat_id="395935293"),
+        instance_name="Depressionsbot",
+        now=datetime(2026, 6, 15, 11, 55, tzinfo=timezone.utc),
+    )
+    sent: list[SendText] = []
+
+    def sender(_route, action, _item):
+        sent.append(action)
+        return "sent-ref"
+
+    report = asyncio.run(
+        run_proactive_agent_cycle(
+            instances_dir=tmp_path / "instances",
+            selected_instances=("Depressionsbot",),
+            env={"TEEBOTUS_PROACTIVE_AGENT_INSTANCES": "Depressionsbot"},
+            store_factory=lambda _root, _instance: account_store,
+            now=datetime(2026, 6, 15, 12, tzinfo=timezone.utc),
+            dispatch=True,
+            sender_factory=lambda _instance, _store: {"telegram": sender},
+        )
+    )
+
+    account = report["instances"][0]["accounts"][0]
+    assert account["crisis_location_dispatch_results"][0]["status"] == "sent"
+    assert "52.520008, 13.404954" in sent[0].text
 
 
 def test_proactive_dry_run_reports_due_items_for_enabled_instance(tmp_path) -> None:
