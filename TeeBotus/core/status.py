@@ -1725,7 +1725,7 @@ def _proactive_agent_status_lines(
             "- Review pending: unbekannt",
             "- Outbox dispatching: unbekannt",
             f"- Scheduler enabled: {'ja' if scheduler_enabled else 'nein'}",
-            f"- Model planner: {planner}",
+            _proactive_model_planner_line(planner),
         ]
     try:
         state = account_store.read_agent_state(account_id)
@@ -1739,7 +1739,7 @@ def _proactive_agent_status_lines(
             "- Review pending: Fehler beim Lesen",
             "- Outbox dispatching: Fehler beim Lesen",
             f"- Scheduler enabled: {'ja' if scheduler_enabled else 'nein'}",
-            f"- Model planner: {planner}",
+            _proactive_model_planner_line(planner),
         ]
     except Exception:  # noqa: BLE001 - unexpected health backend failures must not abort /status.
         LOGGER.exception("Unexpected failure while reading proactive agent status.")
@@ -1750,7 +1750,7 @@ def _proactive_agent_status_lines(
             "- Review pending: Fehler beim Lesen",
             "- Outbox dispatching: Fehler beim Lesen",
             f"- Scheduler enabled: {'ja' if scheduler_enabled else 'nein'}",
-            f"- Model planner: {planner}",
+            _proactive_model_planner_line(planner),
         ]
     proactive = state.get("proactive") if isinstance(state, dict) else {}
     if not isinstance(proactive, dict):
@@ -1768,7 +1768,7 @@ def _proactive_agent_status_lines(
         f"- Review pending: {review_pending}",
         f"- Outbox dispatching: {dispatching}",
         f"- Scheduler enabled: {'ja' if scheduler_enabled else 'nein'}",
-        f"- Model planner: {planner}",
+        _proactive_model_planner_line(planner),
     ]
 
 
@@ -1777,6 +1777,10 @@ def _proactive_model_planner_status(value: str) -> str:
     if planner in {"tool", "llm", "none"}:
         return planner
     return "unbekannt"
+
+
+def _proactive_model_planner_line(planner: str) -> str:
+    return f"- Model planner: /planer ({planner})"
 
 
 def _status_bool(value: object, *, default: bool) -> bool:

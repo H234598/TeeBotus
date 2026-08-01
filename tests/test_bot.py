@@ -1463,7 +1463,7 @@ class BotTests(unittest.TestCase):
             self.assertIn("- Review pending: 1", reply)
             self.assertIn("- Outbox dispatching: 1", reply)
             self.assertIn("- Scheduler enabled: ja", reply)
-            self.assertIn("- Model planner: tool", reply)
+            self.assertIn("- Model planner: /planer (tool)", reply)
 
     def test_legacy_status_shows_admin_details_to_runtime_admin(self) -> None:
         from TeeBotus.adapters.telegram_runtime import _build_status_reply

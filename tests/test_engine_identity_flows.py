@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from TeeBotus import __version__
+from TeeBotus.adapters.telegram import telegram_message_to_event
 from TeeBotus.core import status as status_core
 from TeeBotus.core.status import _account_memory_dir_from_store, _proactive_agent_status_lines, build_status_reply
 from TeeBotus.core.youtube import _has_youtube_transcript_intent
@@ -1882,7 +1883,8 @@ def test_engine_status_uses_core_status_before_configured_commands(tmp_path, mon
     assert "- Review pending: 1" in actions[0].text
     assert "- Outbox dispatching: 1" in actions[0].text
     assert "- Scheduler enabled: ja" in actions[0].text
-    assert "- Model planner: tool" in actions[0].text
+    assert "- Model planner: /planer (tool)" in actions[0].text
+    assert any(button.label == "Model planner" and button.text == "/planer" for button in actions[0].buttons)
     assert "[Aktive LLMs]" in actions[0].text
     assert "- Chat/Text: aktiv - litellm / gemini/gemini-3.5-flash service_tier=flex" in actions[0].text
     assert (
@@ -1895,6 +1897,68 @@ def test_engine_status_uses_core_status_before_configured_commands(tmp_path, mon
     assert "[Projekt-History]" not in actions[0].text
     assert "MCP Tools" not in actions[0].text
     assert "Configured status." not in actions[0].text
+
+
+def test_engine_planer_command_sends_current_model_planner_markdown(tmp_path):
+    def fail_runner(_prompt, _schema):
+        raise AssertionError("exact planner command must not call model")
+
+    engine = TeeBotusEngine(
+        account_store=store(tmp_path),
+        instructions=BotInstructions(proactive_model_planner="llm"),
+        structured_decision_runner=fail_runner,
+    )
+
+    actions = engine.process(event(telegram_identity_key(1), "/planer"))
+
+    assert len(actions) == 1
+    assert isinstance(actions[0], SendAttachment)
+    assert actions[0].filename == "TeeBotus_Model_Planner.md"
+    assert actions[0].content_type == "text/markdown"
+    markdown = actions[0].data.decode("utf-8")
+    assert "Konfigurierter Modus: `llm`" in markdown
+    assert "`tool`" in markdown
+    assert "`none`" in markdown
+    assert "def _effective_model_planners" in markdown
+    assert "def should_run_proactive_model_planner" in markdown
+
+
+def test_engine_planner_alias_sends_same_markdown(tmp_path):
+    engine = TeeBotusEngine(account_store=store(tmp_path))
+
+    actions = engine.process(event(telegram_identity_key(1), "/planner"))
+
+    assert len(actions) == 1
+    assert isinstance(actions[0], SendAttachment)
+    assert b"Konfigurierter Modus: `tool`" in actions[0].data
+
+
+def test_engine_status_planner_button_round_trips_through_telegram_callback(tmp_path):
+    engine = TeeBotusEngine(account_store=store(tmp_path))
+    status_actions = engine.process(event(telegram_identity_key(1), "/status"))
+    planner_button = next(button for button in status_actions[0].buttons if button.text == "/planer")
+    callback_event = telegram_message_to_event(
+        update={
+            "callback_query": {
+                "id": "planner-callback",
+                "from": {"id": 1, "first_name": "Ada"},
+                "data": planner_button.text,
+                "message": {
+                    "message_id": 99,
+                    "chat": {"id": 123, "type": "private"},
+                    "text": status_actions[0].text,
+                },
+            }
+        },
+        instance="Depressionsbot",
+        adapter_slot=1,
+    )
+
+    assert callback_event is not None
+    planner_actions = engine.process(callback_event)
+    assert len(planner_actions) == 1
+    assert isinstance(planner_actions[0], SendAttachment)
+    assert planner_actions[0].filename == "TeeBotus_Model_Planner.md"
 
 
 def test_status_reports_codex_history_queue_and_failures(tmp_path):

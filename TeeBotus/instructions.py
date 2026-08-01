@@ -34,6 +34,7 @@ DEFAULT_HELP_LINES = (
     "/providerfehler - Provider machen keine Fehler.",
     "/status - Bot-Status, Version, Memory-Groesse und Userfile-Verschluesselung anzeigen",
     f"/history - Release Log {DEFAULT_RELEASE_LOG_URL} und Commits anzeigen",
+    "/planer - aktiven Proactive Model-Planner und seine Laufzeitlogik als Markdown anzeigen",
     "/account - TeeBotus-Account und verknuepfte Kommunikationswege anzeigen",
     "/register - Account-Secret erzeugen und anzeigen",
     "/login <account_id> <secret> - diesen Kommunikationsweg mit einem Account verbinden",

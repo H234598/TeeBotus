@@ -28,6 +28,7 @@ from TeeBotus.core.youtube import (
 from TeeBotus.core.call_a_teladi import build_teladi_header, build_teladi_message
 from TeeBotus.embedding.config import EmbeddingConfig, build_account_memory_embedding_provider
 from TeeBotus.core.local_transcription import LocalTranscriptionError, transcribe_local_audio
+from TeeBotus.core.model_planner import MODEL_PLANNER_COMMAND, MODEL_PLANNER_COMMANDS, build_model_planner_markdown
 from TeeBotus.core.export import ExportError, SUPPORTED_EXPORT_FORMATS, export_account_data_from_store
 from TeeBotus.core.registration import RegistrationAction, parse_registration_intent, redact_registration_secrets
 from TeeBotus.core.program_history import build_program_history_reply, build_program_history_reply_html
@@ -455,6 +456,21 @@ class TeeBotusEngine:
                 )
             if actions is not None:
                 return EngineResult(result.account_id, list(actions), handled=True)
+        if command in MODEL_PLANNER_COMMANDS:
+            planner_markdown = build_model_planner_markdown(instructions.proactive_model_planner)
+            return EngineResult(
+                result.account_id,
+                [
+                    SendAttachment(
+                        event.chat_id,
+                        planner_markdown.encode("utf-8"),
+                        "TeeBotus_Model_Planner.md",
+                        "text/markdown",
+                        caption=f"Model planner: {instructions.proactive_model_planner}",
+                    )
+                ],
+                handled=True,
+            )
         if _is_privacy_confirmation(event.text):
             try:
                 age_over_16, terms_accepted = _privacy_consent_flags(event.text)
@@ -524,6 +540,7 @@ class TeeBotusEngine:
                         status_text,
                         text_mode="html",
                         formatted_text=formatted_status,
+                        buttons=(MessageButton(label="Model planner", text=MODEL_PLANNER_COMMAND),),
                     )
                 ],
                 handled=True,
