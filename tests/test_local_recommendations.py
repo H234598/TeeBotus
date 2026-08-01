@@ -421,6 +421,36 @@ def test_salon_research_validation_requires_cited_contact_and_independent_qualit
     assert result.salons[0].quality_source_url == citations[1].url
 
 
+def test_salon_research_validation_rejects_www_alias_as_independent_source() -> None:
+    contact_url = "https://salon.example/kontakt"
+    quality_url = "https://www.salon.example/bewertungen"
+    result = validate_salon_research_payload(
+        {
+            "salons": [
+                {
+                    "name": "Salon Ruhe",
+                    "city": "Berlin",
+                    "address": "Ruhestrasse 1, 10115 Berlin",
+                    "phone": "+49 30 1234567",
+                    "email": "termin@salon.example",
+                    "quality_summary": "Der Salon bewertet seine eigene Behandlung.",
+                    "contact_source_url": contact_url,
+                    "quality_source_url": quality_url,
+                }
+            ]
+        },
+        city="Berlin",
+        citations=(
+            SalonResearchCitation(contact_url, "Kontakt"),
+            SalonResearchCitation(quality_url, "Eigenbewertung"),
+        ),
+        provider="test",
+        now=NOW,
+    )
+
+    assert result.salons == ()
+
+
 def test_openai_salon_provider_forces_user_triggered_web_search_without_conversation_state() -> None:
     class Client:
         def __init__(self) -> None:

@@ -337,7 +337,7 @@ def _https_url(value: object) -> str:
 
 def _url_host(url: str) -> str:
     try:
-        return str(urlsplit(url).hostname or "").casefold()
+        return str(urlsplit(url).hostname or "").casefold().removeprefix("www.")
     except ValueError:
         return ""
 
