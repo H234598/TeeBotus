@@ -3,7 +3,7 @@
 !.env.example
 Gesprachsanalyse.md
 Bot_Rüstzeug.md
-instances/
+/instances/
 data/
 __pycache__/
 **/__pycache__/

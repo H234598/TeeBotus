@@ -119,7 +119,7 @@ requirements:
 | 7 | Atomare Account-State-Mutation | `complete-local-root-reviewed` | Replaycommits `248d5412` und `96ffbbd7`; 433 geforderte Tests plus expliziter Primary-Bytevertragstest; Code-Spec und Qualität im Rootreview ohne offene Findings. |
 | 8 | Fotoaction, Kommandos, Callback-Idempotenz | `complete-local-root-reviewed` | Replayquelle `ab276fcc`; aktuelle Integrationsmatrix: 392 passed, 17 subtests; Code-Spec und Qualität im Rootreview ohne Produktcode-Findings. |
 | 9 | Generischer RuntimeFeature-Hook | `complete-local-root-reviewed` | Replayquelle `f54db8b8`; aktuelle Integrationsmatrix: 749 passed, 17 subtests; T9-FEATURE-01 bis T9-FEATURE-04 sowie Code, Security und Lifecycle im Rootreview ohne Produktcode-Findings. |
-| 10 | Config, State, Models, Copy, Beispielinstanz | `pending` | Keine Produktimplementation vorhanden. |
+| 10 | Config, State, Models, Copy, Beispielinstanz | `replayed-local-validation-pending` | Replayquelle `e580bc45` integriert; funktionale `.git`-Härtung und aktuelle Pflichtmatrix ausstehend. |
 | 11 | Sicherer Generatorclient | `pending` | Cross-Repo-Vertrag/Fixtures mit Generatortrack synchronisieren. |
 | 12 | Verschlüsselter JobStore/Worker | `pending` | Auf bestehendem Vault/Lock aufbauen. |
 | 13 | Rebuildbarer Release-only-Katalog | `pending` | Alte Git-PNG-Annahme vollständig verworfen. |
@@ -273,12 +273,12 @@ Fixture-Invarianten:
 
 ### Block E – Task 10: Config/State/Copy
 
-- [ ] RED: Defaults, Instanz-/Kanalgate, Wertebereiche, Pfad-/URL-Sicherheit.
-- [ ] RED: State-Migration/future-schema-fail-closed und fremde Keys.
-- [ ] RED: beobachtbares Menü-/Hilfsverhalten nutzt zentrale Copy.
-- [ ] GREEN: Models, Config, State, Copy und secretfreie Beispielinstanz.
-- [ ] `.env.example` dokumentiert aktuelle Generator-/Hub-/Manifestwerte ohne Secret.
-- [ ] Tests, Ruff, mypy; kleiner Commit.
+- [x] RED: Defaults, Instanzgate, Wertebereiche, Pfad-/URL-Sicherheit; Kanalgate bleibt in der Feature-Fabrik von Task 14.
+- [x] RED: State-Migration/future-schema-fail-closed, fremde Keys und read-only Fast-Path.
+- [x] RED: beobachtbares Menü-/Hilfsverhalten nutzt zentrale Copy.
+- [x] GREEN: Models, Config, State, Copy und secretfreie Beispielinstanz.
+- [x] `.env.example` dokumentiert Generatorrepo, Hub und alle aktuellen Operatorwerte ohne Secret; Archivlinks bleiben kataloggeführt.
+- [x] Fokussierte/Nachbartests und zieldateibezogenes Ruff grün; mypy gemäß Gateentscheidung nicht installiert; kleiner Task-10-Commit.
 
 ### Block F – Tasks 11–13: Client, Worker, Release-only-Katalog
 
@@ -339,6 +339,10 @@ Fixture-Invarianten:
 | 2026-08-01 | Task 9 Security-Review | Log-Capture für Process/Start/Stop | Secretähnliche Exceptiontexte fehlen in Antwort und Logs; kein `exc_info` | nur Phase, Feature-/Fehlerklasse; Startfehler sanitisiert |
 | 2026-08-01 | Task 9 Regression | RuntimeFeature, EngineIdentity, Bot und TelegramRunner | 518 passed, 17 subtests | leere Featureliste sowie Signal/Matrix stabil |
 | 2026-08-01 | Task 9 Ruff | Featurepaket sowie alle geänderten Runtime-/Testdateien | Exit 0 | keine neue Ruff-Schuld |
+| 2026-08-01 | Task 10 RED | Config-/State-/Copytests vor Implementation | erwartete Collectionfehler: `TeeBotus.features.wirtelprimpf` fehlt | RED bestätigt |
+| 2026-08-01 | Task 10 GREEN | `pytest tests/test_wirtelprimpf_config.py tests/test_wirtelprimpf_state.py -q` | 87 passed | Defaults, Grenzen, Pfade, URLs, Copy, Migration und No-op-Read |
+| 2026-08-01 | Task 10 Regression | AccountStore und Instructions | 349 passed | Verschlüsselungs-/Instruktionsnachbarn stabil |
+| 2026-08-01 | Task 10 Ruff | Wirtelprimpf-Paket und beide Task-10-Testdateien | Exit 0 | keine neue Ruff-Schuld |
 | 2026-08-03 | Integrationsbasis | Fetch, Branch-/Worktree- und Divergenzprüfung | Basis `9c7971c8`; `origin/main@75917fa9` liegt 197 Commits zurück | Worktree `/home/teladi/codex_worktrees/TeeBotus-wirtelprimpf-integration`; Branch `agent/wirtelprimpf-bot-current-main` |
 | 2026-08-03 | Aktuelle Baseline | `.venv/bin/python -m pytest -q -p no:cacheprovider` | Exit 0; 5032 passed, 3 skipped, 17 subtests; 478.18 s | netzisoliert; TeeBotus-Metadaten `1.10.0` |
 | 2026-08-03 | Task 7 Replay | Cherry-pick `12d3e2b3`, danach `c84d6c60` | konfliktfrei; stabiler Task-7-Patch-ID unverändert | `248d5412`, `96ffbbd7` |

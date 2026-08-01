@@ -1,0 +1,25 @@
+# WirtelprimpfBot – secretfreie Instanzvorlage
+
+Kopiere diese Datei nach `instances/WirtelprimpfBot/Bot_Verhalten.md` und setze Laufzeitwerte ausschließlich über die Deployment-Umgebung. `/start` und `/help` kommen deterministisch aus `TeeBotus/features/wirtelprimpf/copy.py`; sie werden hier nicht dupliziert.
+
+## Einstellungen
+
+- echo: nein
+
+## LLM
+
+- enabled: nein
+- structured_decision_enabled: nein
+
+## OpenAI
+
+- enabled: nein
+- image_enabled: nein
+
+## Codex
+
+- enabled: nein
+
+## Systemprompt
+
+Du bist die neutrale TeeBotus-Basis für das optionale Wirtelprimpf-Feature. Die fachlichen Antworten, Menüs und Grenzen liefert ausschließlich das Feature deterministisch.

@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from TeeBotus.features.wirtelprimpf.models import WirtelprimpfAccountState, WirtelprimpfStateError
+from TeeBotus.features.wirtelprimpf.state import WirtelprimpfAccountStateStore
 from TeeBotus.runtime.accounts import (
     ACCOUNT_MEMORY_KEY_PURPOSE,
     AGENT_STATE_FILENAME,
@@ -158,3 +160,187 @@ def test_mutate_agent_state_uses_sqlite_collection_backend(tmp_path: Path) -> No
 
     assert result == 7
     assert store.read_agent_state(account_id)["backend"] == "sqlite"
+
+
+def test_account_state_defaults_are_normalized_and_persisted(tmp_path: Path) -> None:
+    account_store = _store(tmp_path / "accounts")
+    account_id = account_store.resolve_or_create_account(telegram_identity_key(50))
+
+    state = WirtelprimpfAccountStateStore(account_store).read(account_id)
+
+    assert state.schema_version == 1
+    assert state.timezone == "Europe/Berlin"
+    assert state.subscription["enabled"] is False
+    assert state.subscription["local_time"] == "08:00"
+    assert state.subscription["last_completed_local_date"] is None
+    assert state.story_quota["reservations"] == []
+    assert state.secret_agent["active_reservation"] is None
+    assert state.callback_tokens == {}
+    assert account_store.read_agent_state(account_id)["wirtelprimpf"] == state.to_mapping()
+
+
+def test_canonical_account_state_read_does_not_rewrite_encrypted_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    account_store = _store(tmp_path / "accounts")
+    account_id = account_store.resolve_or_create_account(telegram_identity_key(58))
+    canonical = WirtelprimpfAccountState().to_mapping()
+    account_store.write_agent_state(account_id, {"other": {"keep": True}, "wirtelprimpf": canonical})
+
+    def unexpected_mutation(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("canonical read must not mutate encrypted state")
+
+    monkeypatch.setattr(account_store, "mutate_agent_state", unexpected_mutation)
+
+    state = WirtelprimpfAccountStateStore(account_store).read(account_id)
+
+    assert state.to_mapping() == canonical
+
+
+def test_migration_rechecks_current_state_and_preserves_concurrent_future_schema(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    account_store = _store(tmp_path / "accounts")
+    account_id = account_store.resolve_or_create_account(telegram_identity_key(59))
+    account_store.write_agent_state(account_id, {"other": {"keep": True}})
+    original_mutate = account_store.mutate_agent_state
+    future = {"other": {"keep": True}, "wirtelprimpf": {"schema_version": 2, "opaque": "keep"}}
+
+    def concurrent_mutation(account: str, mutator: object) -> object:
+        account_store.write_agent_state(account, future)
+        return original_mutate(account, mutator)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(account_store, "mutate_agent_state", concurrent_mutation)
+
+    with pytest.raises(WirtelprimpfStateError, match="unsupported schema_version"):
+        WirtelprimpfAccountStateStore(account_store).read(account_id)
+
+    assert account_store.read_agent_state(account_id) == future
+
+
+def test_account_state_migration_preserves_unrelated_agent_keys(tmp_path: Path) -> None:
+    account_store = _store(tmp_path / "accounts")
+    account_id = account_store.resolve_or_create_account(telegram_identity_key(51))
+    account_store.write_agent_state(account_id, {"schema_version": 1, "other": {"x": 1}})
+
+    state = WirtelprimpfAccountStateStore(account_store).read(account_id)
+
+    assert state.schema_version == 1
+    persisted = account_store.read_agent_state(account_id)
+    assert persisted["schema_version"] == 1
+    assert persisted["other"] == {"x": 1}
+    assert persisted["wirtelprimpf"]["schema_version"] == 1
+
+
+def test_schema_zero_migration_preserves_known_and_unknown_feature_keys(tmp_path: Path) -> None:
+    account_store = _store(tmp_path / "accounts")
+    account_id = account_store.resolve_or_create_account(telegram_identity_key(52))
+    account_store.write_agent_state(
+        account_id,
+        {
+            "other": {"keep": True},
+            "wirtelprimpf": {
+                "schema_version": 0,
+                "timezone": "Europe/Vienna",
+                "subscription": {"enabled": True, "local_time": "09:15", "custom": "keep"},
+                "extension": {"future": "keep"},
+            },
+        },
+    )
+
+    state = WirtelprimpfAccountStateStore(account_store).read(account_id)
+
+    assert state.schema_version == 1
+    assert state.timezone == "Europe/Vienna"
+    assert state.subscription["enabled"] is True
+    assert state.subscription["local_time"] == "09:15"
+    persisted = account_store.read_agent_state(account_id)
+    assert persisted["other"] == {"keep": True}
+    assert persisted["wirtelprimpf"]["subscription"]["custom"] == "keep"
+    assert persisted["wirtelprimpf"]["extension"] == {"future": "keep"}
+
+
+def test_future_account_state_schema_fails_closed_without_overwrite(tmp_path: Path) -> None:
+    account_store = _store(tmp_path / "accounts")
+    account_id = account_store.resolve_or_create_account(telegram_identity_key(53))
+    original = {
+        "other": {"keep": True},
+        "wirtelprimpf": {"schema_version": 99, "future": {"opaque": True}},
+    }
+    account_store.write_agent_state(account_id, original)
+
+    with pytest.raises(WirtelprimpfStateError, match="unsupported schema_version"):
+        WirtelprimpfAccountStateStore(account_store).read(account_id)
+
+    assert account_store.read_agent_state(account_id) == original
+
+
+@pytest.mark.parametrize(
+    "invalid_feature_state",
+    [
+        "not-an-object",
+        {"schema_version": "1"},
+        {"schema_version": 1, "subscription": []},
+        {"schema_version": 1, "callback_tokens": []},
+        {"schema_version": 1, "story_quota": {"reservations": {}}},
+    ],
+)
+def test_invalid_account_state_fails_closed_without_empty_overwrite(
+    tmp_path: Path,
+    invalid_feature_state: object,
+) -> None:
+    account_store = _store(tmp_path / "accounts")
+    account_id = account_store.resolve_or_create_account(telegram_identity_key(54))
+    original = {"other": {"keep": True}, "wirtelprimpf": invalid_feature_state}
+    account_store.write_agent_state(account_id, original)
+
+    with pytest.raises(WirtelprimpfStateError):
+        WirtelprimpfAccountStateStore(account_store).read(account_id)
+
+    assert account_store.read_agent_state(account_id) == original
+
+
+def test_account_state_write_changes_only_wirtelprimpf_subschema(tmp_path: Path) -> None:
+    account_store = _store(tmp_path / "accounts")
+    account_id = account_store.resolve_or_create_account(telegram_identity_key(55))
+    account_store.write_agent_state(account_id, {"other": {"keep": True}})
+    state = WirtelprimpfAccountState.from_mapping(
+        {"schema_version": 1, "timezone": "Europe/Zurich"}
+    )
+
+    WirtelprimpfAccountStateStore(account_store).write(account_id, state)
+
+    persisted = account_store.read_agent_state(account_id)
+    assert persisted["other"] == {"keep": True}
+    assert persisted["wirtelprimpf"]["timezone"] == "Europe/Zurich"
+
+
+def test_account_state_write_rejects_invalid_constructed_state_without_overwrite(tmp_path: Path) -> None:
+    account_store = _store(tmp_path / "accounts")
+    account_id = account_store.resolve_or_create_account(telegram_identity_key(57))
+    original = {"other": {"keep": True}}
+    account_store.write_agent_state(account_id, original)
+    invalid = WirtelprimpfAccountState(subscription={"enabled": "yes"})  # type: ignore[arg-type]
+
+    with pytest.raises(WirtelprimpfStateError, match="subscription.enabled"):
+        WirtelprimpfAccountStateStore(account_store).write(account_id, invalid)
+
+    assert account_store.read_agent_state(account_id) == original
+
+
+def test_account_state_mutation_returns_domain_value_and_isolated_copy(tmp_path: Path) -> None:
+    account_store = _store(tmp_path / "accounts")
+    account_id = account_store.resolve_or_create_account(telegram_identity_key(56))
+    feature_store = WirtelprimpfAccountStateStore(account_store)
+
+    def enable_digest(state: WirtelprimpfAccountState) -> tuple[WirtelprimpfAccountState, str]:
+        mapping = state.to_mapping()
+        mapping["subscription"]["enabled"] = True
+        return WirtelprimpfAccountState.from_mapping(mapping), "enabled"
+
+    result = feature_store.mutate(account_id, enable_digest)
+
+    assert result == "enabled"
+    assert feature_store.read(account_id).subscription["enabled"] is True

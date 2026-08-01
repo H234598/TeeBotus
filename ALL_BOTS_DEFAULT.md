@@ -173,3 +173,8 @@ Deployment-Werte aus Shell, systemd, Docker oder `.env` haben Vorrang.
 - TELEGRAM_BOT_USER_MEMORY_KEY_BACKEND: keyring
 - TELEGRAM_BOT_USER_MEMORY_PASSPHRASE: leer
 - TELEGRAM_BOT_USER_MEMORY_PASSPHRASE_FILE: leer
+- TEEBOTUS_WIRTELPRIMPF_ENABLED_WIRTELPRIMPFBOT: false
+
+Das optionale Wirtelprimpf-Feature bleibt zentral deaktiviert. Es wird nur für
+die eigene Telegram-Instanz `WirtelprimpfBot` mit separatem BotFather-Token und
+vollständig validierter Generatorlaufzeit aktiviert.

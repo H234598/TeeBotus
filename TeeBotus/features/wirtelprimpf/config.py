@@ -1,0 +1,266 @@
+from __future__ import annotations
+
+import math
+import os
+import stat
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping
+from urllib.parse import unquote, urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+WIRTELPRIMPF_INSTANCE_NAME = "WirtelprimpfBot"
+GENERATOR_REPO_NAME = "Wirtelprimpf-generator"
+GENERATOR_REPO_URL = "https://github.com/H234598/Wirtelprimpf-generator"
+HUB_URL = "https://wirtelprimpf.telacore.org/"
+
+_ENV_PREFIX = "TEEBOTUS_WIRTELPRIMPF_"
+_ENV_SUFFIX = "_WIRTELPRIMPFBOT"
+
+
+def _env_key(name: str) -> str:
+    return f"{_ENV_PREFIX}{name}{_ENV_SUFFIX}"
+
+
+@dataclass(frozen=True)
+class WirtelprimpfConfig:
+    enabled: bool = False
+    generator_python: Path | None = None
+    generator_script: Path | None = None
+    generator_env_file: Path | None = None
+    repo_path: Path | None = None
+    repo_url: str = GENERATOR_REPO_URL
+    website_url: str | None = HUB_URL
+    timezone: str = "Europe/Berlin"
+    max_per_hour: int = 6
+    rate_window_seconds: int = 3600
+    secret_agent_max_per_day: int = 1
+    generator_concurrency: int = 1
+    queue_capacity: int = 12
+    generator_timeout_seconds: int = 1200
+    worker_lease_seconds: int = 1800
+    digest_catchup_hours: int = 36
+    petting_probability: float = 0.05
+    petting_cooldown_days: int = 7
+    delete_after_seconds: int = 60
+    delete_max_age_seconds: int = 172800
+    max_photo_bytes: int = 9_500_000
+    max_export_bytes: int = 45_000_000
+
+    @classmethod
+    def from_env(cls, instance_name: str, env: Mapping[str, str]) -> WirtelprimpfConfig:
+        enabled = _parse_bool(env, "ENABLED", False)
+        if not enabled:
+            return cls()
+        if instance_name != WIRTELPRIMPF_INSTANCE_NAME:
+            raise ValueError("Wirtelprimpf is only supported for WirtelprimpfBot")
+
+        repo_url = _generator_repo_url(env.get(_env_key("REPO_URL"), GENERATOR_REPO_URL))
+        website_key = _env_key("WEBSITE_URL")
+        website_url = HUB_URL if website_key not in env else _optional_https_url(env[website_key], "WEBSITE_URL")
+        timezone = str(env.get(_env_key("TIMEZONE"), "Europe/Berlin")).strip()
+        try:
+            ZoneInfo(timezone)
+        except (ValueError, ZoneInfoNotFoundError) as exc:
+            raise ValueError(f"{_env_key('TIMEZONE')} is not a known timezone") from exc
+
+        generator_timeout_seconds = _parse_int(env, "GENERATOR_TIMEOUT_SECONDS", 1200, 60, 3600)
+        worker_lease_seconds = _parse_int(env, "WORKER_LEASE_SECONDS", 1800, 1, None)
+        if worker_lease_seconds <= generator_timeout_seconds + 60:
+            raise ValueError(
+                f"{_env_key('WORKER_LEASE_SECONDS')} must exceed GENERATOR_TIMEOUT_SECONDS by more than 60 seconds"
+            )
+
+        return cls(
+            enabled=enabled,
+            generator_python=_optional_path(env.get(_env_key("GENERATOR_PYTHON"))),
+            generator_script=_optional_path(env.get(_env_key("GENERATOR_SCRIPT"))),
+            generator_env_file=_optional_path(env.get(_env_key("GENERATOR_ENV_FILE"))),
+            repo_path=_optional_path(env.get(_env_key("REPO_PATH"))),
+            repo_url=repo_url,
+            website_url=website_url,
+            timezone=timezone,
+            max_per_hour=_parse_int(env, "MAX_PER_HOUR", 6, 1, 24),
+            rate_window_seconds=_parse_int(env, "RATE_WINDOW_SECONDS", 3600, 60, 86400),
+            secret_agent_max_per_day=_parse_int(env, "SECRET_AGENT_MAX_PER_DAY", 1, 1, 10),
+            generator_concurrency=_parse_int(env, "GENERATOR_CONCURRENCY", 1, 1, 1),
+            queue_capacity=_parse_int(env, "QUEUE_CAPACITY", 12, 1, 100),
+            generator_timeout_seconds=generator_timeout_seconds,
+            worker_lease_seconds=worker_lease_seconds,
+            digest_catchup_hours=_parse_int(env, "DIGEST_CATCHUP_HOURS", 36, 1, 168),
+            petting_probability=_parse_float(env, "PETTING_PROBABILITY", 0.05, 0.0, 1.0),
+            petting_cooldown_days=_parse_int(env, "PETTING_COOLDOWN_DAYS", 7, 1, 365),
+            delete_after_seconds=_parse_int(env, "DELETE_AFTER_SECONDS", 60, 60, 600),
+            delete_max_age_seconds=_parse_int(env, "DELETE_MAX_AGE_SECONDS", 172800, 60, 172800),
+            max_photo_bytes=_parse_int(env, "MAX_PHOTO_BYTES", 9_500_000, 100_000, 10_000_000),
+            max_export_bytes=_parse_int(env, "MAX_EXPORT_BYTES", 45_000_000, 1_000_000, 50_000_000),
+        )
+
+    def validate_runtime_paths(self) -> None:
+        if not self.enabled:
+            return
+        generator_python = _required_path(self.generator_python, "GENERATOR_PYTHON")
+        generator_script = _required_path(self.generator_script, "GENERATOR_SCRIPT")
+        generator_env_file = _required_path(self.generator_env_file, "GENERATOR_ENV_FILE")
+        repo_path = _required_path(self.repo_path, "REPO_PATH")
+
+        _validate_directory(repo_path, "REPO_PATH")
+        if repo_path.name != GENERATOR_REPO_NAME:
+            raise ValueError(f"{_env_key('REPO_PATH')} must point to {GENERATOR_REPO_NAME}")
+        git_marker = repo_path / ".git"
+        _reject_symlink_components(git_marker, "REPO_PATH")
+        if not git_marker.exists() or not (git_marker.is_dir() or git_marker.is_file()):
+            raise ValueError(f"{_env_key('REPO_PATH')} must be a Git worktree")
+
+        _validate_regular_file(generator_python, "GENERATOR_PYTHON")
+        if not os.access(generator_python, os.X_OK):
+            raise ValueError(f"{_env_key('GENERATOR_PYTHON')} must be executable")
+        _reject_group_or_other_write(generator_python, "GENERATOR_PYTHON")
+
+        _validate_regular_file(generator_script, "GENERATOR_SCRIPT")
+        _reject_group_or_other_write(generator_script, "GENERATOR_SCRIPT")
+        try:
+            generator_script.resolve(strict=True).relative_to(repo_path.resolve(strict=True))
+        except (OSError, ValueError) as exc:
+            raise ValueError(
+                f"{_env_key('GENERATOR_SCRIPT')} must be inside {GENERATOR_REPO_NAME}"
+            ) from exc
+
+        _validate_regular_file(generator_env_file, "GENERATOR_ENV_FILE")
+        env_mode = stat.S_IMODE(generator_env_file.stat(follow_symlinks=False).st_mode)
+        if not env_mode & stat.S_IRUSR or env_mode & ~0o600:
+            raise ValueError(f"{_env_key('GENERATOR_ENV_FILE')} permissions must be at most 0600")
+
+
+def _parse_bool(env: Mapping[str, str], name: str, default: bool) -> bool:
+    key = _env_key(name)
+    if key not in env:
+        return default
+    value = str(env[key]).strip().casefold()
+    if value in {"1", "true", "yes", "ja", "on"}:
+        return True
+    if value in {"0", "false", "no", "nein", "off"}:
+        return False
+    raise ValueError(f"{key} must be a boolean")
+
+
+def _parse_int(
+    env: Mapping[str, str],
+    name: str,
+    default: int,
+    minimum: int,
+    maximum: int | None,
+) -> int:
+    key = _env_key(name)
+    raw = env.get(key, str(default))
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{key} must be an integer") from exc
+    if value < minimum or (maximum is not None and value > maximum):
+        maximum_text = "unbounded" if maximum is None else str(maximum)
+        raise ValueError(f"{key} must be in range {minimum}..{maximum_text}")
+    return value
+
+
+def _parse_float(
+    env: Mapping[str, str],
+    name: str,
+    default: float,
+    minimum: float,
+    maximum: float,
+) -> float:
+    key = _env_key(name)
+    raw = env.get(key, str(default))
+    try:
+        value = float(str(raw).strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{key} must be a number") from exc
+    if not math.isfinite(value) or not minimum <= value <= maximum:
+        raise ValueError(f"{key} must be in range {minimum}..{maximum}")
+    return value
+
+
+def _optional_path(value: str | None) -> Path | None:
+    if value is None or not str(value).strip():
+        return None
+    return Path(str(value).strip())
+
+
+def _required_path(value: Path | None, name: str) -> Path:
+    if value is None:
+        raise ValueError(f"{_env_key(name)} is required when the feature is enabled")
+    if not value.is_absolute():
+        raise ValueError(f"{_env_key(name)} must be absolute")
+    return value
+
+
+def _validate_regular_file(path: Path, name: str) -> None:
+    _reject_symlink_components(path, name)
+    try:
+        file_stat = path.stat(follow_symlinks=False)
+    except OSError as exc:
+        raise ValueError(f"{_env_key(name)} must be an existing regular file") from exc
+    if not stat.S_ISREG(file_stat.st_mode):
+        raise ValueError(f"{_env_key(name)} must be an existing regular file")
+
+
+def _validate_directory(path: Path, name: str) -> None:
+    _reject_symlink_components(path, name)
+    try:
+        directory_stat = path.stat(follow_symlinks=False)
+    except OSError as exc:
+        raise ValueError(f"{_env_key(name)} must be an existing directory") from exc
+    if not stat.S_ISDIR(directory_stat.st_mode):
+        raise ValueError(f"{_env_key(name)} must be an existing directory")
+    _reject_group_or_other_write(path, name)
+
+
+def _reject_symlink_components(path: Path, name: str) -> None:
+    current = Path(path.anchor)
+    for part in path.parts[1:]:
+        current /= part
+        if current.is_symlink():
+            raise ValueError(f"{_env_key(name)} must not contain a symlink")
+
+
+def _reject_group_or_other_write(path: Path, name: str) -> None:
+    mode = stat.S_IMODE(path.stat(follow_symlinks=False).st_mode)
+    if mode & 0o022:
+        raise ValueError(f"{_env_key(name)} has untrusted permissions")
+
+
+def _generator_repo_url(value: str) -> str:
+    raw = str(value)
+    _reject_unsafe_url_text(raw, "REPO_URL")
+    normalized = raw.strip().rstrip("/")
+    if normalized != GENERATOR_REPO_URL:
+        raise ValueError(f"{_env_key('REPO_URL')} must be {GENERATOR_REPO_URL}")
+    return GENERATOR_REPO_URL
+
+
+def _optional_https_url(value: str, name: str) -> str | None:
+    raw = str(value)
+    if not raw.strip():
+        return None
+    _reject_unsafe_url_text(raw, name)
+    normalized = raw.strip()
+    parsed = urlsplit(normalized)
+    try:
+        _port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"{_env_key(name)} is not a valid HTTPS URL") from exc
+    if (
+        parsed.scheme.casefold() != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise ValueError(f"{_env_key(name)} must be an HTTPS URL without credentials")
+    return normalized
+
+
+def _reject_unsafe_url_text(value: str, name: str) -> None:
+    decoded = unquote(value)
+    if any(ord(char) < 32 or ord(char) == 127 or char.isspace() for char in value + decoded):
+        raise ValueError(f"{_env_key(name)} contains whitespace or control characters")
