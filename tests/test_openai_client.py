@@ -15,6 +15,7 @@ from TeeBotus.openai_client import (
     build_speech_payload,
     build_transcription_fields,
     extract_image_bytes,
+    extract_output_citations,
     extract_output_text,
     extract_transcription_text,
     _openai_usage_log_path,
@@ -176,6 +177,73 @@ class OpenAIClientTests(unittest.TestCase):
         }
 
         self.assertEqual(extract_output_text(payload), "Hallo\nWelt")
+
+    def test_extract_output_citations_deduplicates_url_annotations(self) -> None:
+        payload = {
+            "output": [
+                {
+                    "content": [
+                        {
+                            "type": "output_text",
+                            "text": "Salon A.",
+                            "annotations": [
+                                {
+                                    "type": "url_citation",
+                                    "url": "https://example.com/salon-a",
+                                    "title": "Salon A",
+                                    "start_index": 0,
+                                    "end_index": 7,
+                                },
+                                {
+                                    "type": "url_citation",
+                                    "url": "https://example.com/salon-a",
+                                    "title": "Duplikat",
+                                    "start_index": 0,
+                                    "end_index": 7,
+                                },
+                                {"type": "file_citation", "filename": "ignored.pdf"},
+                            ],
+                        }
+                    ]
+                }
+            ]
+        }
+
+        citations = extract_output_citations(payload)
+
+        self.assertEqual(len(citations), 1)
+        self.assertEqual(citations[0].url, "https://example.com/salon-a")
+        self.assertEqual(citations[0].title, "Salon A")
+        self.assertEqual(citations[0].start_index, 0)
+        self.assertEqual(citations[0].end_index, 7)
+
+    def test_extract_output_citations_rejects_non_https_and_invalid_indices(self) -> None:
+        payload = {
+            "output": [
+                {
+                    "content": [
+                        {
+                            "annotations": [
+                                {"type": "url_citation", "url": "http://example.com"},
+                                {
+                                    "type": "url_citation",
+                                    "url": "https://example.com/valid",
+                                    "start_index": -1,
+                                    "end_index": "bad",
+                                },
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+
+        citations = extract_output_citations(payload)
+
+        self.assertEqual(len(citations), 1)
+        self.assertEqual(citations[0].url, "https://example.com/valid")
+        self.assertIsNone(citations[0].start_index)
+        self.assertIsNone(citations[0].end_index)
 
     def test_extract_refusal_as_text(self) -> None:
         payload = {"output": [{"content": [{"type": "refusal", "refusal": "Nein."}]}]}

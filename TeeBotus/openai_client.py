@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import base64
@@ -31,10 +32,19 @@ class OpenAIAPIError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class OpenAICitation:
+    url: str
+    title: str = ""
+    start_index: int | None = None
+    end_index: int | None = None
+
+
+@dataclass(frozen=True)
 class OpenAIResponse:
     text: str
     response_id: str | None
     service_tier: str | None
+    citations: tuple[OpenAICitation, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -132,6 +142,7 @@ class OpenAIClient:
             text=text,
             response_id=response_payload.get("id"),
             service_tier=service_tier if isinstance(service_tier, str) else None,
+            citations=extract_output_citations(response_payload),
         )
 
     def generate_image(self, prompt: str, instructions: BotInstructions, *, filename: str = "bild.png") -> OpenAIImage:
@@ -586,6 +597,56 @@ def extract_output_text(response_payload: dict[str, Any]) -> str:
                     parts.append(refusal)
 
     return "\n".join(part.strip() for part in parts if part.strip())
+
+
+def extract_output_citations(response_payload: dict[str, Any]) -> tuple[OpenAICitation, ...]:
+    citations: list[OpenAICitation] = []
+    seen_urls: set[str] = set()
+    output = response_payload.get("output")
+    if not isinstance(output, list):
+        return ()
+    for output_item in output:
+        if not isinstance(output_item, dict):
+            continue
+        content = output_item.get("content")
+        if not isinstance(content, list):
+            continue
+        for content_item in content:
+            if not isinstance(content_item, dict):
+                continue
+            annotations = content_item.get("annotations")
+            if not isinstance(annotations, list):
+                continue
+            for annotation in annotations:
+                if not isinstance(annotation, dict) or annotation.get("type") != "url_citation":
+                    continue
+                raw_url = annotation.get("url")
+                if not isinstance(raw_url, str):
+                    continue
+                url = raw_url.strip()
+                parsed = urllib.parse.urlsplit(url)
+                if parsed.scheme != "https" or not parsed.hostname or url in seen_urls:
+                    continue
+                seen_urls.add(url)
+                title = annotation.get("title")
+                start_index = _non_negative_int(annotation.get("start_index"))
+                end_index = _non_negative_int(annotation.get("end_index"))
+                if start_index is not None and end_index is not None and end_index < start_index:
+                    start_index = None
+                    end_index = None
+                citations.append(
+                    OpenAICitation(
+                        url=url,
+                        title=str(title or "").strip()[:300],
+                        start_index=start_index,
+                        end_index=end_index,
+                    )
+                )
+    return tuple(citations)
+
+
+def _non_negative_int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
 def extract_image_bytes(response_payload: dict[str, Any]) -> bytes:
