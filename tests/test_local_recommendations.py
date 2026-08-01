@@ -6,6 +6,7 @@ import pytest
 
 from TeeBotus.instructions import BotInstructions
 from TeeBotus.decisions.proactive import parse_proactive_tool_call_decision
+from TeeBotus.openai_client import OpenAICitation, OpenAIResponse
 from TeeBotus.runtime.accounts import ACCOUNT_MEMORY_KEY_PURPOSE, AccountStore, StaticSecretProvider, telegram_identity_key
 from TeeBotus.runtime.engine import TeeBotusEngine
 from TeeBotus.runtime.events import IncomingEvent
@@ -13,6 +14,12 @@ from TeeBotus.runtime.local_recommendations import (
     massage_interest_context,
     massage_interest_prompt_eligibility,
     record_massage_interest,
+)
+from TeeBotus.runtime.local_recommendation_research import (
+    OpenAISalonResearchProvider,
+    SalonResearchCitation,
+    SalonResearchResult,
+    validate_salon_research_payload,
 )
 from TeeBotus.runtime.proactive_agent import (
     _proactive_item_action,
@@ -330,3 +337,137 @@ def test_tool_agent_can_queue_allowlisted_massage_interest_interaction(tmp_path)
     assert result.errors == ()
     assert len(result.queued_item_ids) == 1
     assert store.read_proactive_outbox(account_id)[0]["interaction"] == "massage_interest"
+
+
+def test_salon_research_validation_requires_cited_contact_and_independent_quality_sources() -> None:
+    citations = (
+        SalonResearchCitation("https://salon.example/kontakt", "Salon Kontakt"),
+        SalonResearchCitation("https://reviews.example/salon", "Unabhaengige Bewertung"),
+    )
+    payload = {
+        "salons": [
+            {
+                "name": "Salon Ruhe",
+                "city": "Berlin",
+                "address": "Ruhestrasse 1, 10115 Berlin",
+                "phone": "+49 30 1234567",
+                "email": "termin@salon.example",
+                "quality_summary": "Mehrere aktuelle Bewertungen loben die ruhige Behandlung.",
+                "contact_source_url": "https://salon.example/kontakt",
+                "quality_source_url": "https://reviews.example/salon",
+            },
+            {
+                "name": "Unbelegt",
+                "city": "Berlin",
+                "address": "Irgendwo 2, Berlin",
+                "phone": "+49 30 7654321",
+                "email": "mail@unbelegt.example",
+                "quality_summary": "Angeblich gut.",
+                "contact_source_url": "https://unbelegt.example",
+                "quality_source_url": "https://unbelegt.example",
+            },
+        ]
+    }
+
+    result = validate_salon_research_payload(payload, city="Berlin", citations=citations, provider="test", now=NOW)
+
+    assert len(result.salons) == 1
+    assert result.salons[0].name == "Salon Ruhe"
+    assert result.salons[0].contact_source_url == citations[0].url
+    assert result.salons[0].quality_source_url == citations[1].url
+
+
+def test_openai_salon_provider_forces_user_triggered_web_search_without_conversation_state() -> None:
+    class Client:
+        def __init__(self) -> None:
+            self.calls = []
+
+        def create_reply(self, prompt, instructions, previous_response_id=None):
+            self.calls.append((prompt, instructions, previous_response_id))
+            return OpenAIResponse(
+                text=(
+                    '{"salons":[{"name":"Salon Ruhe","city":"Berlin",'
+                    '"address":"Ruhestrasse 1, 10115 Berlin","phone":"+49 30 1234567",'
+                    '"email":"termin@salon.example","quality_summary":"Aktuelle Bewertungen sind positiv.",'
+                    '"contact_source_url":"https://salon.example/kontakt",'
+                    '"quality_source_url":"https://reviews.example/salon"}]}'
+                ),
+                response_id="resp-research",
+                service_tier=None,
+                citations=(
+                    OpenAICitation("https://salon.example/kontakt", "Kontakt"),
+                    OpenAICitation("https://reviews.example/salon", "Bewertungen"),
+                ),
+            )
+
+    client = Client()
+    provider = OpenAISalonResearchProvider(client, BotInstructions(openai_web_search=False))
+
+    result = provider.research("Berlin")
+
+    assert len(result.salons) == 1
+    assert client.calls[0][1].openai_web_search is True
+    assert client.calls[0][1].openai_web_search_required is True
+    assert client.calls[0][2] is None
+
+
+def test_engine_offers_and_runs_salon_research_only_after_explicit_interest(tmp_path) -> None:
+    store, account_id = _store(tmp_path)
+    _set_city(store, account_id, "Berlin")
+
+    class Provider:
+        def __init__(self) -> None:
+            self.cities = []
+
+        def research(self, city):
+            self.cities.append(city)
+            return SalonResearchResult(
+                city=city,
+                provider="test",
+                checked_at=NOW,
+                salons=(
+                    validate_salon_research_payload(
+                        {
+                            "salons": [
+                                {
+                                    "name": "Salon Ruhe",
+                                    "city": city,
+                                    "address": "Ruhestrasse 1, 10115 Berlin",
+                                    "phone": "+49 30 1234567",
+                                    "email": "termin@salon.example",
+                                    "quality_summary": "Aktuelle Bewertungen sind positiv.",
+                                    "contact_source_url": "https://salon.example/kontakt",
+                                    "quality_source_url": "https://reviews.example/salon",
+                                }
+                            ]
+                        },
+                        city=city,
+                        citations=(
+                            SalonResearchCitation("https://salon.example/kontakt", "Kontakt"),
+                            SalonResearchCitation("https://reviews.example/salon", "Bewertungen"),
+                        ),
+                        provider="test",
+                        now=NOW,
+                    ).salons[0],
+                ),
+            )
+
+    provider = Provider()
+    engine = TeeBotusEngine(
+        account_store=store,
+        instructions=BotInstructions(),
+        salon_research_provider=provider,
+    )
+
+    denied = engine.process(_event("/massage_salon_search", event_id="telegram:search-before"))
+    accepted = engine.process(_event("/massage_interest_yes", event_id="telegram:interest"))
+    result = engine.process(_event("/massage_salon_search", event_id="telegram:search-after"))
+
+    assert provider.cities == ["Berlin"]
+    assert "zuerst" in denied[0].text
+    assert [button.text for button in accepted[0].buttons] == ["/massage_salon_search", "/massage_salon_not_now"]
+    assert "Salon Ruhe" in result[0].text
+    assert "+49 30 1234567" in result[0].text
+    assert "termin@salon.example" in result[0].text
+    assert "https://salon.example/kontakt" in result[0].text
+    assert "Reisezeit: nicht berechnet" in result[0].text

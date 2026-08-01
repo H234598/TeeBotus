@@ -1,0 +1,256 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+import json
+from typing import Any, Iterable, Mapping, Protocol
+from urllib.parse import urlsplit
+
+from TeeBotus.instructions import BotInstructions
+
+
+class SalonResearchError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class SalonResearchCitation:
+    url: str
+    title: str = ""
+
+
+@dataclass(frozen=True)
+class SalonCandidate:
+    name: str
+    city: str
+    address: str
+    phone: str
+    email: str
+    quality_summary: str
+    contact_source_url: str
+    quality_source_url: str
+
+
+@dataclass(frozen=True)
+class SalonResearchResult:
+    city: str
+    provider: str
+    checked_at: datetime
+    salons: tuple[SalonCandidate, ...]
+
+
+class SalonResearchProvider(Protocol):
+    def research(self, city: str) -> SalonResearchResult: ...
+
+
+class OpenAISalonResearchProvider:
+    def __init__(self, client: object, instructions: BotInstructions) -> None:
+        create_reply = getattr(client, "create_reply", None)
+        if not callable(create_reply):
+            raise ValueError("OpenAI salon research requires create_reply")
+        self.client = client
+        self.instructions = instructions
+
+    def research(self, city: str) -> SalonResearchResult:
+        normalized_city = _bounded_text(city, 80)
+        if not normalized_city:
+            raise SalonResearchError("missing residence city")
+        instructions = replace(
+            self.instructions,
+            openai_web_search=True,
+            openai_web_search_required=True,
+            openai_web_search_context_size="medium",
+            openai_max_output_tokens=max(self.instructions.openai_max_output_tokens or 0, 1800),
+        )
+        response = self.client.create_reply(
+            _salon_research_prompt(normalized_city),
+            instructions,
+            previous_response_id=None,
+        )
+        text = str(getattr(response, "text", "") or "").strip()
+        if not text:
+            raise SalonResearchError("empty salon research response")
+        payload = _json_object(text)
+        citations = tuple(
+            SalonResearchCitation(
+                url=str(getattr(citation, "url", "") or ""),
+                title=str(getattr(citation, "title", "") or ""),
+            )
+            for citation in (getattr(response, "citations", ()) or ())
+        )
+        return validate_salon_research_payload(
+            payload,
+            city=normalized_city,
+            citations=citations,
+            provider="openai_web_search",
+        )
+
+
+def validate_salon_research_payload(
+    payload: Mapping[str, Any],
+    *,
+    city: str,
+    citations: Iterable[SalonResearchCitation],
+    provider: str,
+    now: datetime | None = None,
+) -> SalonResearchResult:
+    normalized_city = _bounded_text(city, 80)
+    citation_urls = {
+        normalized
+        for citation in citations
+        if (normalized := _https_url(citation.url))
+    }
+    rows = payload.get("salons")
+    if not isinstance(rows, list):
+        rows = []
+    salons: list[SalonCandidate] = []
+    seen: set[tuple[str, str]] = set()
+    for row in rows[:20]:
+        if not isinstance(row, Mapping):
+            continue
+        name = _bounded_text(row.get("name"), 160)
+        candidate_city = _bounded_text(row.get("city"), 80)
+        address = _bounded_text(row.get("address"), 300)
+        phone = _bounded_text(row.get("phone"), 80)
+        email = _bounded_text(row.get("email"), 160)
+        quality_summary = _bounded_text(row.get("quality_summary"), 500)
+        contact_source_url = _https_url(row.get("contact_source_url"))
+        quality_source_url = _https_url(row.get("quality_source_url"))
+        if not all((name, candidate_city, address, phone, email, quality_summary)):
+            continue
+        if candidate_city.casefold() != normalized_city.casefold():
+            continue
+        if not _valid_phone(phone) or not _valid_email(email):
+            continue
+        if contact_source_url not in citation_urls or quality_source_url not in citation_urls:
+            continue
+        if _url_host(contact_source_url) == _url_host(quality_source_url):
+            continue
+        identity = (name.casefold(), address.casefold())
+        if identity in seen:
+            continue
+        seen.add(identity)
+        salons.append(
+            SalonCandidate(
+                name=name,
+                city=candidate_city,
+                address=address,
+                phone=phone,
+                email=email,
+                quality_summary=quality_summary,
+                contact_source_url=contact_source_url,
+                quality_source_url=quality_source_url,
+            )
+        )
+        if len(salons) == 3:
+            break
+    return SalonResearchResult(
+        city=normalized_city,
+        provider=_bounded_text(provider, 80),
+        checked_at=_utc_now(now),
+        salons=tuple(salons),
+    )
+
+
+def format_salon_research_result(result: SalonResearchResult) -> str:
+    if not result.salons:
+        return f"Ich habe fuer {result.city} keinen vollstaendig belegten Massagesalon gefunden."
+    lines = [f"Massagesalons in {result.city}"]
+    for index, salon in enumerate(result.salons, start=1):
+        lines.extend(
+            [
+                "",
+                f"{index}. {salon.name}",
+                f"Anschrift: {salon.address}",
+                f"Telefon: {salon.phone}",
+                f"E-Mail: {salon.email}",
+                f"Warum ausgewaehlt: {salon.quality_summary}",
+                "Reisezeit: nicht berechnet; Startpunkt, Verkehrsmittel oder Routingdaten fehlen.",
+                f"Kontaktquelle: {salon.contact_source_url}",
+                f"Qualitaetsquelle: {salon.quality_source_url}",
+            ]
+        )
+    lines.extend(["", f"Recherche: {result.checked_at.isoformat(timespec='minutes')} ({result.provider})"])
+    return "\n".join(lines)
+
+
+def _salon_research_prompt(city: str) -> str:
+    return "\n".join(
+        [
+            f"Recherchiere bis zu drei gute Massagesalons in {city}.",
+            "Nutze fuer Kontaktdaten bevorzugt die offizielle Salonseite und fuer die Qualitaetseinschaetzung eine unabhaengige aktuelle Quelle.",
+            "Erfinde keine Angaben. Lass unvollstaendige Kandidaten weg.",
+            "Antworte ausschliesslich als JSON-Objekt ohne Markdown.",
+            'Schema: {"salons":[{"name":"...","city":"...","address":"...","phone":"...","email":"...","quality_summary":"...","contact_source_url":"https://...","quality_source_url":"https://..."}]}',
+        ]
+    )
+
+
+def _json_object(text: str) -> Mapping[str, Any]:
+    normalized = text.strip()
+    if normalized.startswith("```"):
+        lines = normalized.splitlines()
+        if lines and lines[-1].strip() == "```":
+            normalized = "\n".join(lines[1:-1]).strip()
+    try:
+        payload = json.loads(normalized)
+    except json.JSONDecodeError as exc:
+        raise SalonResearchError("salon research did not return valid JSON") from exc
+    if not isinstance(payload, Mapping):
+        raise SalonResearchError("salon research JSON must be an object")
+    return payload
+
+
+def _valid_phone(value: str) -> bool:
+    if not 7 <= sum(character.isdigit() for character in value) <= 20:
+        return False
+    return all(character.isdigit() or character in "+ -()./" for character in value)
+
+
+def _valid_email(value: str) -> bool:
+    if value.count("@") != 1 or any(character.isspace() for character in value):
+        return False
+    local, domain = value.rsplit("@", 1)
+    return bool(local and "." in domain and not domain.startswith(".") and not domain.endswith("."))
+
+
+def _https_url(value: object) -> str:
+    url = str(value or "").strip()
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return ""
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        return ""
+    return url[:2000]
+
+
+def _url_host(url: str) -> str:
+    try:
+        return str(urlsplit(url).hostname or "").casefold()
+    except ValueError:
+        return ""
+
+
+def _bounded_text(value: object, limit: int) -> str:
+    return " ".join(str(value or "").split())[:limit]
+
+
+def _utc_now(value: datetime | None) -> datetime:
+    if value is None:
+        return datetime.now(timezone.utc)
+    if value.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    return value.astimezone(timezone.utc)
+
+
+__all__ = [
+    "OpenAISalonResearchProvider",
+    "SalonCandidate",
+    "SalonResearchCitation",
+    "SalonResearchError",
+    "SalonResearchProvider",
+    "SalonResearchResult",
+    "format_salon_research_result",
+    "validate_salon_research_payload",
+]

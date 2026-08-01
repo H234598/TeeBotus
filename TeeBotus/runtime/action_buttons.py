@@ -33,6 +33,11 @@ MASSAGE_INTEREST_BUTTONS = (
     MessageButton("Spaeter", "/massage_interest_later"),
 )
 
+MASSAGE_SALON_OFFER_BUTTONS = (
+    MessageButton("Salon suchen", "/massage_salon_search"),
+    MessageButton("Nicht jetzt", "/massage_salon_not_now"),
+)
+
 NOTIFICATION_LOUDNESS_BUTTONS = (
     MessageButton("Ja, ist laut", "ja, laut"),
     MessageButton("Nein", "nein"),
@@ -109,6 +114,7 @@ __all__ = [
     "LEGAL_CONSENT_BUTTONS",
     "legal_consent_buttons",
     "MASSAGE_INTEREST_BUTTONS",
+    "MASSAGE_SALON_OFFER_BUTTONS",
     "MEMORY_RESET_BUTTONS",
     "NOTIFICATION_LOUDNESS_BUTTONS",
     "TERMS_DOCUMENT_URL",

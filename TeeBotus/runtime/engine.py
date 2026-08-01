@@ -50,6 +50,8 @@ from TeeBotus.runtime.action_buttons import (
     CRISIS_LOCATION_BUTTONS,
     EXECUTIVE_EXCLUSION_BUTTONS,
     legal_consent_buttons,
+    MASSAGE_INTEREST_BUTTONS,
+    MASSAGE_SALON_OFFER_BUTTONS,
     MEMORY_RESET_BUTTONS,
     YOUTUBE_LOCAL_OPTIONS_BUTTONS,
 )
@@ -73,7 +75,16 @@ from TeeBotus.runtime.jobs import YouTubeTranscriptionJobRunner
 from TeeBotus.runtime.llm_factory import build_runtime_text_llm_client
 from TeeBotus.runtime.llm_route_command import ROUTE_TO_FLOW, parse_route_to_command, resolve_route_to_target, route_to_known_targets
 from TeeBotus.runtime.location import location_from_mapping, location_from_text
-from TeeBotus.runtime.local_recommendations import massage_interest_choice_from_command, record_massage_interest
+from TeeBotus.runtime.local_recommendation_research import (
+    OpenAISalonResearchProvider,
+    SalonResearchProvider,
+    format_salon_research_result,
+)
+from TeeBotus.runtime.local_recommendations import (
+    massage_interest_choice_from_command,
+    massage_interest_context,
+    record_massage_interest,
+)
 from TeeBotus.runtime.memory_search import MemorySearchConfig, MemorySearchService
 from TeeBotus.runtime.maintenance import debug_observation_warning_enabled
 from TeeBotus.runtime.qdrant import QdrantError
@@ -225,6 +236,7 @@ class TeeBotusEngine:
         codex_session_roots: Sequence[str | Path] | None = None,
         codex_executable: str = "codex",
         crisis_location_target: CrisisLocationTarget | None = None,
+        salon_research_provider: SalonResearchProvider | None = None,
     ) -> None:
         self.account_store = account_store
         self.state = state or RuntimeState()
@@ -250,6 +262,7 @@ class TeeBotusEngine:
         self.crisis_location_target = crisis_location_target or crisis_location_target_from_env(
             default_chat_id=TELADI_EMERGENCY_CHAT_ID
         )
+        self.salon_research_provider = salon_research_provider
         self._debug_observation_warning_sent: set[tuple[str, str, str]] = set()
 
     def should_ignore_without_account(self, event: IncomingEvent) -> bool:
@@ -2190,11 +2203,62 @@ class TeeBotusEngine:
         return [SendText(event.chat_id, prompt, buttons=CRISIS_LOCATION_BUTTONS, track=False)]
 
     def _local_recommendation_actions(self, event: IncomingEvent, account_id: str) -> list[OutgoingAction] | None:
-        choice = massage_interest_choice_from_command(_command_name(event.text))
-        if choice is None:
+        command = _command_name(event.text)
+        choice = massage_interest_choice_from_command(command)
+        if choice is None and command not in {"/massage_salon_search", "/massage_salon_not_now"}:
             return None
         if not event.is_private:
             return [SendText(event.chat_id, "Diese Auswahl ist nur im privaten Chat moeglich.", track=False)]
+        if command == "/massage_salon_not_now":
+            return [SendText(event.chat_id, "Okay. Ich suche jetzt keinen Salon.", track=False)]
+        if command == "/massage_salon_search":
+            context = massage_interest_context(self.account_store, account_id)
+            if context.interest != "yes":
+                return [
+                    SendText(
+                        event.chat_id,
+                        "Bitte sag zuerst, ob Massagen fuer dich grundsaetzlich interessant sind.",
+                        buttons=MASSAGE_INTEREST_BUTTONS,
+                        track=False,
+                    )
+                ]
+            if not context.city:
+                return [SendText(event.chat_id, "Mir fehlt noch dein gespeicherter Wohnort.", track=False)]
+            provider = self.salon_research_provider
+            if provider is None:
+                try:
+                    instructions = self._current_instructions()
+                except Exception:  # noqa: BLE001 - optional research config must not escape command handling.
+                    LOGGER.exception("Salon research instructions unavailable instance=%s", event.instance)
+                    instructions = None
+                if (
+                    instructions is not None
+                    and instructions.openai_web_search
+                    and self.openai_client is not None
+                    and callable(getattr(self.openai_client, "create_reply", None))
+                ):
+                    provider = OpenAISalonResearchProvider(self.openai_client, instructions)
+            if provider is None:
+                return [
+                    SendText(
+                        event.chat_id,
+                        "Salonrecherche ist fuer diese Botinstanz nicht aktiviert.",
+                        track=False,
+                    )
+                ]
+            try:
+                research = provider.research(context.city)
+            except Exception as exc:  # noqa: BLE001 - provider details stay in logs, not user output.
+                LOGGER.warning(
+                    "Salon research failed instance=%s account=%s error=%s",
+                    event.instance,
+                    account_id,
+                    type(exc).__name__,
+                )
+                return [SendText(event.chat_id, "Die Salonrecherche ist gerade fehlgeschlagen.", track=False)]
+            return [SendText(event.chat_id, format_salon_research_result(research), track=False)]
+        if choice is None:
+            return None
         source = {
             "event_id": event.event_id,
             "channel": event.channel,
@@ -2212,7 +2276,8 @@ class TeeBotusEngine:
             "no": "Verstanden. Ich werde dir keine Massagesalon-Empfehlungen anbieten.",
             "later": "Verstanden. Ich frage fruehestens in 30 Tagen noch einmal.",
         }
-        return [SendText(event.chat_id, replies[choice], track=False)]
+        buttons = MASSAGE_SALON_OFFER_BUTTONS if choice == "yes" else ()
+        return [SendText(event.chat_id, replies[choice], buttons=buttons, track=False)]
 
     def _memory_reset_actions(self, event: IncomingEvent, account_id: str, instructions: BotInstructions) -> list[OutgoingAction] | None:
         def pop_memory_reset() -> bool:
