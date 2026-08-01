@@ -1545,6 +1545,57 @@ def test_engine_handles_providerfehler_builtin_reply_after_identity_flows(tmp_pa
     assert actions[0].text == "Provider machen keine Fehler."
 
 
+def test_engine_witz_selects_fixed_joke_once_from_preference_memory(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEEBOTUS_ACCOUNT_MEMORY_BACKEND", "sqlite")
+    monkeypatch.setenv("TEEBOTUS_ACCOUNT_MEMORY_SQLITE_PATH", str(tmp_path / "memory.sqlite3"))
+    monkeypatch.setenv("TEEBOTUS_ACCOUNT_MEMORY_SQLITE_FALLBACK_PATH", str(tmp_path / "memory-backup.sqlite3"))
+    account_store = store(tmp_path)
+    identity = telegram_identity_key(1)
+    calls = []
+
+    def runner(prompt, schema):
+        calls.append((prompt, schema))
+        return {
+            "joke_id": "books_tension",
+            "personalized": True,
+            "safe_to_send": True,
+            "confidence": 0.95,
+            "reason_short": "Positive reading preference",
+        }
+
+    engine = TeeBotusEngine(account_store=account_store, structured_decision_runner=runner)
+    engine.process(event(identity, "/ping"))
+    account_id = account_store.get_account_for_identity(identity)
+    account_store.append_structured_memory_entry(
+        account_id,
+        {
+            "id": "pref-books",
+            "kind": "preference",
+            "memory_type": "semantic",
+            "user_text": "Ich lese gern Romane.",
+            "structured_decision": {"sensitivity": "low"},
+        },
+    )
+
+    actions = engine.process(event(identity, "/Witz"))
+
+    assert [action.text for action in actions if isinstance(action, SendText)] == [
+        "Warum war das Buch im Fitnessstudio? Es wollte mehr Spannung aufbauen."
+    ]
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("command", ["/joke", "/scherz"])
+def test_engine_witz_supports_exact_aliases_without_llm(tmp_path, command):
+    engine = TeeBotusEngine(account_store=store(tmp_path), structured_decision_runner=None)
+
+    actions = engine.process(event(telegram_identity_key(1), command))
+
+    assert len(actions) == 1
+    assert isinstance(actions[0], SendText)
+    assert "Diesen Befehl kenne ich nicht" not in actions[0].text
+
+
 def test_engine_call_a_teladi_prompts_and_forwards_text_message(tmp_path):
     account_store = store(tmp_path)
     instructions = BotInstructions()

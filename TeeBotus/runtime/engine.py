@@ -92,6 +92,7 @@ from TeeBotus.runtime.memory_search import MemorySearchConfig, MemorySearchServi
 from TeeBotus.runtime.maintenance import debug_observation_warning_enabled
 from TeeBotus.runtime.qdrant import QdrantError
 from TeeBotus.runtime.qdrant_memory import QdrantMemoryIndex
+from TeeBotus.runtime.safe_jokes import SAFE_JOKE_COMMANDS, build_safe_joke_reply
 from TeeBotus.runtime.state import RuntimeState, pending_flow_scope
 from TeeBotus.runtime.status_auth import (
     authorize_status_recipient,
@@ -448,6 +449,14 @@ class TeeBotusEngine:
             return EngineResult(result.account_id, self._start_teladi_emergency_actions(event, result.account_id, instructions), handled=True)
         if command == "/ping":
             return EngineResult(result.account_id, _ping_actions(event.chat_id), handled=True)
+        if command in SAFE_JOKE_COMMANDS:
+            joke = build_safe_joke_reply(
+                self.account_store,
+                result.account_id,
+                model_runner=self.structured_decision_runner,
+                seed=f"{result.account_id}:{event.event_id}:{event.message_ref}",
+            )
+            return EngineResult(result.account_id, [SendText(event.chat_id, joke)], handled=True)
         if command == "/codex" and instructions.codex_enabled:
             return EngineResult(result.account_id, self._codex_actions(event, result.account_id, instructions), handled=True)
         route_to_command = parse_route_to_command(text)

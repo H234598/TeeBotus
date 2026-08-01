@@ -31,6 +31,7 @@ DEFAULT_HELP_LINES = (
     "/start - Bot starten",
     "/help - Hilfe anzeigen",
     "/ping - 10x Pong im Abstand von einer Sekunde senden",
+    "/witz - sicheren Witz erzaehlen; bei geeigneter Vorliebe thematisch personalisiert",
     "/providerfehler - Provider machen keine Fehler.",
     "/status - Bot-Status, Version, Memory-Groesse und Userfile-Verschluesselung anzeigen",
     f"/history - Release Log {DEFAULT_RELEASE_LOG_URL} und Commits anzeigen",
