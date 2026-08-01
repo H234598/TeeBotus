@@ -2887,6 +2887,9 @@ class AccountStore:
         self._raise_if_account_memory_entries_unreadable("cannot reset structured memory")
         previous_index = self.read_memory_index(account_id)
         self._raise_if_account_memory_index_unreadable("cannot reset structured memory")
+        previous_agent_state = self.read_agent_state(account_id)
+        reset_agent_state = dict(previous_agent_state)
+        reset_agent_state.pop("local_recommendations", None)
         previous_metadata = self._snapshot_identity_metadata((account_id,))
         reset_index = self._normalized_memory_index(
             account_id,
@@ -2900,11 +2903,14 @@ class AccountStore:
             self.write_memory_index(account_id, reset_index)
             self.clear_privacy_confirmation(account_id)
             self.clear_executive_exclusion(account_id)
+            if reset_agent_state != previous_agent_state:
+                self.write_agent_state(account_id, reset_agent_state)
         except Exception:  # noqa: BLE001 - restore memory and profile state before surfacing reset failure.
             rollback_errors: list[Exception] = []
             for restore in (
                 lambda: self.write_memory_entries(account_id, previous_rows),
                 lambda: self.write_memory_index(account_id, previous_index),
+                lambda: self.write_agent_state(account_id, previous_agent_state),
                 lambda: self._restore_identity_metadata(previous_metadata, operation="account memory reset"),
             ):
                 try:

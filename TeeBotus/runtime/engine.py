@@ -73,6 +73,7 @@ from TeeBotus.runtime.jobs import YouTubeTranscriptionJobRunner
 from TeeBotus.runtime.llm_factory import build_runtime_text_llm_client
 from TeeBotus.runtime.llm_route_command import ROUTE_TO_FLOW, parse_route_to_command, resolve_route_to_target, route_to_known_targets
 from TeeBotus.runtime.location import location_from_mapping, location_from_text
+from TeeBotus.runtime.local_recommendations import massage_interest_choice_from_command, record_massage_interest
 from TeeBotus.runtime.memory_search import MemorySearchConfig, MemorySearchService
 from TeeBotus.runtime.maintenance import debug_observation_warning_enabled
 from TeeBotus.runtime.qdrant import QdrantError
@@ -348,6 +349,14 @@ class TeeBotusEngine:
                 return EngineResult(
                     result.account_id,
                     crisis_location_actions,
+                    handled=True,
+                    suppress_notification_loudness_prompt=True,
+                )
+            local_recommendation_actions = self._local_recommendation_actions(event, result.account_id)
+            if local_recommendation_actions is not None:
+                return EngineResult(
+                    result.account_id,
+                    local_recommendation_actions,
                     handled=True,
                     suppress_notification_loudness_prompt=True,
                 )
@@ -2179,6 +2188,31 @@ class TeeBotusEngine:
             LOGGER.exception("Crisis-location pending-state setup failed instance=%s account=%s", event.instance, account_id)
             return [SendText(event.chat_id, CRISIS_LOCATION_STATE_ERROR, track=False)]
         return [SendText(event.chat_id, prompt, buttons=CRISIS_LOCATION_BUTTONS, track=False)]
+
+    def _local_recommendation_actions(self, event: IncomingEvent, account_id: str) -> list[OutgoingAction] | None:
+        choice = massage_interest_choice_from_command(_command_name(event.text))
+        if choice is None:
+            return None
+        if not event.is_private:
+            return [SendText(event.chat_id, "Diese Auswahl ist nur im privaten Chat moeglich.", track=False)]
+        source = {
+            "event_id": event.event_id,
+            "channel": event.channel,
+            "adapter_slot": event.adapter_slot,
+            "chat_id": event.chat_id,
+            "sender_id": event.sender_id,
+        }
+        try:
+            record_massage_interest(self.account_store, account_id, choice=choice, source=source)
+        except Exception:  # noqa: BLE001 - never claim preference persistence after a partial storage failure.
+            LOGGER.exception("Massage-interest persistence failed instance=%s account=%s", event.instance, account_id)
+            return [SendText(event.chat_id, "Die Auswahl konnte gerade nicht gespeichert werden.", track=False)]
+        replies = {
+            "yes": "Verstanden. Ich merke mir, dass du Massagen magst.",
+            "no": "Verstanden. Ich werde dir keine Massagesalon-Empfehlungen anbieten.",
+            "later": "Verstanden. Ich frage fruehestens in 30 Tagen noch einmal.",
+        }
+        return [SendText(event.chat_id, replies[choice], track=False)]
 
     def _memory_reset_actions(self, event: IncomingEvent, account_id: str, instructions: BotInstructions) -> list[OutgoingAction] | None:
         def pop_memory_reset() -> bool:
