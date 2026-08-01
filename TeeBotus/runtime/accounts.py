@@ -332,6 +332,13 @@ class AccountMemoryIndexHealth:
     errors: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class LegalConsentState:
+    privacy_confirmed: bool = False
+    age_over_16_confirmed: bool = False
+    terms_accepted: bool = False
+
+
 class InstanceSecretProvider(Protocol):
     """Provider for per-instance secrets used by account authentication/storage."""
 
@@ -2896,6 +2903,20 @@ class AccountStore:
         if not isinstance(privacy, dict):
             return False
         return bool(privacy.get("confirmed"))
+
+    @_serialize_identity_map
+    def legal_consent_state(self, account_id: str) -> LegalConsentState:
+        account_id = validate_sha512_token(account_id, field_name="account_id")
+        self._ensure_account_resolvable(account_id)
+        profile = self._read_account_profile(account_id)
+        privacy = profile.get("privacy")
+        if not isinstance(privacy, dict):
+            return LegalConsentState()
+        return LegalConsentState(
+            privacy_confirmed=bool(privacy.get("confirmed")),
+            age_over_16_confirmed=bool(privacy.get("age_over_16_confirmed")),
+            terms_accepted=bool(privacy.get("terms_accepted")),
+        )
 
     @_serialize_identity_map
     def confirm_privacy(

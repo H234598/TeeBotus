@@ -39,10 +39,34 @@ YOUTUBE_LOCAL_OPTIONS_BUTTONS = (
     MessageButton("Live an, LLM an", "live ja, llm ja"),
 )
 
-LEGAL_CONSENT_BUTTONS = (
-    MessageButton("Alter 16+ bestaetigen", "Ich bin ueber 16 und akzeptiere Datenschutz und AGB."),
-    MessageButton("AGB", url=TERMS_DOCUMENT_URL),
-    MessageButton("Datenschutz bestaetigen", "Datenschutz bestaetigt"),
+LEGAL_AGE_TERMS_BUTTON = MessageButton(
+    "Alter 16+ und AGB bestaetigen",
+    "Ich bin ueber 16 und akzeptiere Datenschutz und AGB.",
+)
+LEGAL_TERMS_DOCUMENT_BUTTON = MessageButton("AGB", url=TERMS_DOCUMENT_URL)
+LEGAL_PRIVACY_BUTTON = MessageButton("Datenschutz bestaetigen", "Datenschutz bestaetigt")
+
+
+def legal_consent_buttons(
+    *,
+    privacy_confirmed: bool,
+    age_over_16_confirmed: bool,
+    terms_accepted: bool,
+) -> tuple[MessageButton, ...]:
+    buttons: list[MessageButton] = []
+    if not age_over_16_confirmed or not terms_accepted:
+        buttons.append(LEGAL_AGE_TERMS_BUTTON)
+    if not terms_accepted:
+        buttons.append(LEGAL_TERMS_DOCUMENT_BUTTON)
+    if not privacy_confirmed:
+        buttons.append(LEGAL_PRIVACY_BUTTON)
+    return tuple(buttons)
+
+
+LEGAL_CONSENT_BUTTONS = legal_consent_buttons(
+    privacy_confirmed=False,
+    age_over_16_confirmed=False,
+    terms_accepted=False,
 )
 
 
@@ -65,6 +89,7 @@ __all__ = [
     "ACCOUNT_EDIT_BUTTONS",
     "ACCOUNT_UNLINK_CONFIRM_BUTTONS",
     "LEGAL_CONSENT_BUTTONS",
+    "legal_consent_buttons",
     "MEMORY_RESET_BUTTONS",
     "NOTIFICATION_LOUDNESS_BUTTONS",
     "TERMS_DOCUMENT_URL",

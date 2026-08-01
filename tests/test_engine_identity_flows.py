@@ -4970,6 +4970,38 @@ def test_engine_privacy_confirmation_is_persistent_until_memory_reset(tmp_path):
     assert account_store.has_privacy_confirmation(account_id) is False
 
 
+def test_engine_start_after_privacy_only_shows_only_missing_age_and_terms(tmp_path):
+    account_store = store(tmp_path)
+    identity = signal_identity_key(source_uuid="privacy-partial")
+    engine = TeeBotusEngine(account_store=account_store, instructions=BotInstructions(user_memory_enabled=True))
+
+    engine.process(event(identity, "Datenschutz bestätigt", channel="signal"))
+    restarted_engine = TeeBotusEngine(account_store=account_store, instructions=BotInstructions(user_memory_enabled=True))
+    actions = restarted_engine.process(event(identity, "/start", channel="signal"))
+
+    labels = {button.label for button in actions[0].buttons}
+    assert "Datenschutz bestaetigen" not in labels
+    assert "Alter 16+ und AGB bestaetigen" in labels
+    assert "AGB" in labels
+
+
+def test_engine_complete_legal_consent_survives_restart_and_linked_identity(tmp_path):
+    account_store = store(tmp_path)
+    telegram_identity = telegram_identity_key(987654)
+    signal_identity = signal_identity_key(source_uuid="privacy-linked")
+    engine = TeeBotusEngine(account_store=account_store, instructions=BotInstructions(user_memory_enabled=True))
+
+    engine.process(event(telegram_identity, "Ich bin ueber 16 und akzeptiere Datenschutz und AGB."))
+    account_id = account_store.get_account_for_identity(telegram_identity)
+    assert account_id is not None
+    account_store.link_identity_to_account(signal_identity, account_id, display_label="Signal")
+
+    restarted_engine = TeeBotusEngine(account_store=account_store, instructions=BotInstructions(user_memory_enabled=True))
+    actions = restarted_engine.process(event(signal_identity, "/start", channel="signal"))
+
+    assert actions[0].buttons == ()
+
+
 def test_engine_privacy_confirmation_storage_failure_is_explicit(tmp_path, monkeypatch):
     account_store = store(tmp_path)
     identity = signal_identity_key(source_uuid="privacy-storage-error")
@@ -5063,7 +5095,7 @@ def test_engine_start_survives_privacy_button_state_failure(tmp_path, monkeypatc
     identity = signal_identity_key(source_uuid="start-privacy-state-error")
     engine = TeeBotusEngine(account_store=account_store, instructions=BotInstructions(user_memory_enabled=True))
 
-    monkeypatch.setattr(account_store, "has_privacy_confirmation", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("profile unavailable")))
+    monkeypatch.setattr(account_store, "legal_consent_state", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("profile unavailable")))
 
     actions = engine.process(event(identity, "/start", channel="signal"))
 
@@ -5120,7 +5152,7 @@ def test_engine_start_adds_legal_consent_buttons_until_privacy_is_confirmed(tmp_
 
     assert account_id is not None
     assert [button.label for button in start_actions[0].buttons] == [
-        "Alter 16+ bestaetigen",
+        "Alter 16+ und AGB bestaetigen",
         "AGB",
         "Datenschutz bestaetigen",
     ]

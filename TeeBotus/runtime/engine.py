@@ -46,7 +46,7 @@ from TeeBotus.runtime.admin_accounts import is_runtime_admin_account
 from TeeBotus.runtime.action_buttons import (
     ACCOUNT_EDIT_BUTTONS,
     ACCOUNT_UNLINK_CONFIRM_BUTTONS,
-    LEGAL_CONSENT_BUTTONS,
+    legal_consent_buttons,
     MEMORY_RESET_BUTTONS,
     YOUTUBE_LOCAL_OPTIONS_BUTTONS,
 )
@@ -658,14 +658,17 @@ class TeeBotusEngine:
         if command != "/start" or not account_id or not instructions.user_memory_enabled:
             return ()
         try:
-            if self.account_store.has_privacy_confirmation(account_id):
-                return ()
+            consent = self.account_store.legal_consent_state(account_id)
         except (AccountStoreError, OSError, ValueError):
             return ()
         except Exception:  # noqa: BLE001 - optional consent buttons must not block /start.
             LOGGER.exception("Privacy button state lookup failed account=%s", account_id)
             return ()
-        return LEGAL_CONSENT_BUTTONS
+        return legal_consent_buttons(
+            privacy_confirmed=consent.privacy_confirmed,
+            age_over_16_confirmed=consent.age_over_16_confirmed,
+            terms_accepted=consent.terms_accepted,
+        )
 
     def _admin_membership_actions(self, event: IncomingEvent, account_id: str) -> list[OutgoingAction] | None:
         text = str(event.text or "").strip()

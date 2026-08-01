@@ -53,7 +53,7 @@ from TeeBotus.instructions import BotInstructions, InstructionStore, format_help
 from TeeBotus.llm.base import LLMAPIError
 from TeeBotus.openai_client import OpenAIAPIError, OpenAIClient
 from TeeBotus.runtime.accounts import AccountStore, AccountStoreError, InstanceSecretProvider, runtime_secret_provider, telegram_identity_key
-from TeeBotus.runtime.action_buttons import LEGAL_CONSENT_BUTTONS, MEMORY_RESET_BUTTONS, YOUTUBE_LOCAL_OPTIONS_BUTTONS
+from TeeBotus.runtime.action_buttons import MEMORY_RESET_BUTTONS, YOUTUBE_LOCAL_OPTIONS_BUTTONS, legal_consent_buttons
 from TeeBotus.runtime.actions import DeleteTrackedMessages, ExportFile, MessageButton, NotifyLinkedIdentity, SendAttachment, SendEdit, SendPoll, SendText
 from TeeBotus.runtime.admin_accounts import is_runtime_admin_account
 from TeeBotus.runtime.engine import EngineResult, TeeBotusEngine, account_bot_address_names
@@ -3464,11 +3464,20 @@ def _legal_consent_buttons_for_message(
         return ()
     try:
         account_id = user_memory_store.get_account_for_identity(identity_key)
-        if account_id and user_memory_store.has_privacy_confirmation(account_id):
-            return ()
+        if account_id:
+            consent = user_memory_store.legal_consent_state(account_id)
+            return legal_consent_buttons(
+                privacy_confirmed=consent.privacy_confirmed,
+                age_over_16_confirmed=consent.age_over_16_confirmed,
+                terms_accepted=consent.terms_accepted,
+            )
     except (AccountStoreError, OSError, AttributeError):
         return ()
-    return LEGAL_CONSENT_BUTTONS
+    return legal_consent_buttons(
+        privacy_confirmed=False,
+        age_over_16_confirmed=False,
+        terms_accepted=False,
+    )
 
 
 def _should_process_for_bot(

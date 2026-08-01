@@ -3990,6 +3990,31 @@ class BotTests(unittest.TestCase):
 
             self.assertEqual(api.sent_messages[-1], (123, "Ich bin Depressionsbot.\n\nAI: Nochmal"))
 
+    def test_legacy_start_buttons_keep_missing_age_and_terms_after_privacy_confirmation(self) -> None:
+        from TeeBotus.adapters.telegram_runtime import _legal_consent_buttons_for_message
+        from TeeBotus.instructions import BotInstructions
+
+        with tempfile.TemporaryDirectory() as directory:
+            memory_store = account_memory_store(directory)
+            identity = "telegram:user:456"
+            account_id = memory_store.resolve_or_create_account(identity)
+            memory_store.confirm_privacy(account_id, source="telegram")
+
+            buttons = _legal_consent_buttons_for_message(
+                memory_store,
+                BotInstructions(user_memory_enabled=True),
+                {
+                    "chat": {"id": 123, "type": "private"},
+                    "from": {"id": 456, "first_name": "Ada"},
+                    "text": "/start",
+                },
+            )
+
+            self.assertEqual(
+                [button.label for button in buttons],
+                ["Alter 16+ und AGB bestaetigen", "AGB"],
+            )
+
     def test_command_targeting_other_bot_is_ignored(self) -> None:
         from TeeBotus.instructions import BotInstructions
 

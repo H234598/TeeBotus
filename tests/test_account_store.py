@@ -1246,6 +1246,32 @@ def test_privacy_confirmation_is_persisted_in_profile_and_reset_by_memory_reset(
     store.reset_structured_memory(account_id)
 
     assert store.has_privacy_confirmation(account_id) is False
+    reset_state = store.legal_consent_state(account_id)
+    assert reset_state.privacy_confirmed is False
+    assert reset_state.age_over_16_confirmed is False
+    assert reset_state.terms_accepted is False
+
+
+def test_legal_consent_state_keeps_privacy_age_and_terms_separate(tmp_path):
+    store = AccountStore(tmp_path / "accounts", "Depressionsbot", provider())
+    account_id = store.resolve_or_create_account(telegram_identity_key(395935293), display_label="Teladi")
+
+    initial = store.legal_consent_state(account_id)
+    assert initial.privacy_confirmed is False
+    assert initial.age_over_16_confirmed is False
+    assert initial.terms_accepted is False
+
+    store.confirm_privacy(account_id, source="telegram")
+    privacy_only = store.legal_consent_state(account_id)
+    assert privacy_only.privacy_confirmed is True
+    assert privacy_only.age_over_16_confirmed is False
+    assert privacy_only.terms_accepted is False
+
+    store.confirm_privacy(account_id, source="telegram", age_over_16=True, terms_accepted=True)
+    complete = store.legal_consent_state(account_id)
+    assert complete.privacy_confirmed is True
+    assert complete.age_over_16_confirmed is True
+    assert complete.terms_accepted is True
 
 
 def test_confirm_privacy_rolls_back_profile_when_index_write_fails(tmp_path):
