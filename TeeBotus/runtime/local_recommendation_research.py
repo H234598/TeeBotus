@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from typing import Any, Iterable, Mapping, Protocol
 from urllib.parse import urlsplit
@@ -199,6 +199,64 @@ def salon_research_markdown(result: SalonResearchResult) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def salon_research_result_payload(result: SalonResearchResult) -> dict[str, Any]:
+    return {
+        "city": result.city,
+        "provider": result.provider,
+        "checked_at": result.checked_at.isoformat(timespec="seconds"),
+        "salons": [
+            {
+                "name": salon.name,
+                "city": salon.city,
+                "address": salon.address,
+                "phone": salon.phone,
+                "email": salon.email,
+                "quality_summary": salon.quality_summary,
+                "contact_source_url": salon.contact_source_url,
+                "quality_source_url": salon.quality_source_url,
+            }
+            for salon in result.salons[:3]
+        ],
+    }
+
+
+def salon_research_result_from_cache(
+    payload: object,
+    *,
+    city: str,
+    now: datetime | None = None,
+    max_age: timedelta = timedelta(days=7),
+) -> SalonResearchResult | None:
+    if not isinstance(payload, Mapping):
+        return None
+    normalized_city = _bounded_text(city, 80)
+    if _bounded_text(payload.get("city"), 80).casefold() != normalized_city.casefold():
+        return None
+    checked_at = _parsed_datetime(payload.get("checked_at"))
+    resolved_now = _utc_now(now)
+    if checked_at is None or checked_at > resolved_now + timedelta(minutes=5) or resolved_now - checked_at > max_age:
+        return None
+    rows = payload.get("salons")
+    if not isinstance(rows, list):
+        return None
+    salons: list[SalonCandidate] = []
+    for row in rows[:3]:
+        if not isinstance(row, Mapping):
+            return None
+        candidate = _cached_salon_candidate(row, normalized_city)
+        if candidate is None:
+            return None
+        salons.append(candidate)
+    if not salons:
+        return None
+    return SalonResearchResult(
+        city=normalized_city,
+        provider=_bounded_text(payload.get("provider"), 80),
+        checked_at=checked_at,
+        salons=tuple(salons),
+    )
+
+
 def _salon_research_prompt(city: str) -> str:
     return "\n".join(
         [
@@ -239,6 +297,33 @@ def _valid_email(value: str) -> bool:
     return bool(local and "." in domain and not domain.startswith(".") and not domain.endswith("."))
 
 
+def _cached_salon_candidate(row: Mapping[str, Any], city: str) -> SalonCandidate | None:
+    name = _bounded_text(row.get("name"), 160)
+    candidate_city = _bounded_text(row.get("city"), 80)
+    address = _bounded_text(row.get("address"), 300)
+    phone = _bounded_text(row.get("phone"), 80)
+    email = _bounded_text(row.get("email"), 160)
+    quality_summary = _bounded_text(row.get("quality_summary"), 500)
+    contact_source_url = _https_url(row.get("contact_source_url"))
+    quality_source_url = _https_url(row.get("quality_source_url"))
+    if not all((name, address, phone, email, quality_summary, contact_source_url, quality_source_url)):
+        return None
+    if candidate_city.casefold() != city.casefold() or not _valid_phone(phone) or not _valid_email(email):
+        return None
+    if _url_host(contact_source_url) == _url_host(quality_source_url):
+        return None
+    return SalonCandidate(
+        name=name,
+        city=candidate_city,
+        address=address,
+        phone=phone,
+        email=email,
+        quality_summary=quality_summary,
+        contact_source_url=contact_source_url,
+        quality_source_url=quality_source_url,
+    )
+
+
 def _https_url(value: object) -> str:
     url = str(value or "").strip()
     try:
@@ -269,6 +354,16 @@ def _utc_now(value: datetime | None) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def _parsed_datetime(value: object) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value or "").strip())
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
 __all__ = [
     "OpenAISalonResearchProvider",
     "SalonCandidate",
@@ -278,5 +373,7 @@ __all__ = [
     "SalonResearchResult",
     "format_salon_research_result",
     "salon_research_markdown",
+    "salon_research_result_from_cache",
+    "salon_research_result_payload",
     "validate_salon_research_payload",
 ]

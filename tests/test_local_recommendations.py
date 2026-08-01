@@ -468,7 +468,7 @@ def test_engine_offers_and_runs_salon_research_only_after_explicit_interest(tmp_
             return SalonResearchResult(
                 city=city,
                 provider="test",
-                checked_at=NOW,
+                checked_at=datetime.now(timezone.utc),
                 salons=(
                     validate_salon_research_payload(
                         {
@@ -506,6 +506,7 @@ def test_engine_offers_and_runs_salon_research_only_after_explicit_interest(tmp_
     denied = engine.process(_event("/massage_salon_search", event_id="telegram:search-before"))
     accepted = engine.process(_event("/massage_interest_yes", event_id="telegram:interest"))
     result = engine.process(_event("/massage_salon_search", event_id="telegram:search-after"))
+    cached = engine.process(_event("/massage_salon_search", event_id="telegram:search-cached"))
 
     assert provider.cities == ["Berlin"]
     assert "zuerst" in denied[0].text
@@ -515,6 +516,7 @@ def test_engine_offers_and_runs_salon_research_only_after_explicit_interest(tmp_
     assert "termin@salon.example" in result[0].text
     assert "https://salon.example/kontakt" in result[0].text
     assert "Reisezeit: nicht berechnet" in result[0].text
+    assert cached[0].text == result[0].text
 
 
 def test_salon_research_artifact_is_harvested_and_indexed_by_bibliothekar(tmp_path) -> None:

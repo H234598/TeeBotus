@@ -84,7 +84,9 @@ from TeeBotus.runtime.local_recommendation_research import (
 from TeeBotus.runtime.local_recommendations import (
     massage_interest_choice_from_command,
     massage_interest_context,
+    read_cached_salon_research,
     record_massage_interest,
+    write_cached_salon_research,
 )
 from TeeBotus.runtime.memory_search import MemorySearchConfig, MemorySearchService
 from TeeBotus.runtime.maintenance import debug_observation_warning_enabled
@@ -2225,38 +2227,48 @@ class TeeBotusEngine:
                 ]
             if not context.city:
                 return [SendText(event.chat_id, "Mir fehlt noch dein gespeicherter Wohnort.", track=False)]
-            provider = self.salon_research_provider
-            if provider is None:
-                try:
-                    instructions = self._current_instructions()
-                except Exception:  # noqa: BLE001 - optional research config must not escape command handling.
-                    LOGGER.exception("Salon research instructions unavailable instance=%s", event.instance)
-                    instructions = None
-                if (
-                    instructions is not None
-                    and instructions.openai_web_search
-                    and self.openai_client is not None
-                    and callable(getattr(self.openai_client, "create_reply", None))
-                ):
-                    provider = OpenAISalonResearchProvider(self.openai_client, instructions)
-            if provider is None:
-                return [
-                    SendText(
-                        event.chat_id,
-                        "Salonrecherche ist fuer diese Botinstanz nicht aktiviert.",
-                        track=False,
-                    )
-                ]
             try:
-                research = provider.research(context.city)
-            except Exception as exc:  # noqa: BLE001 - provider details stay in logs, not user output.
-                LOGGER.warning(
-                    "Salon research failed instance=%s account=%s error=%s",
-                    event.instance,
-                    account_id,
-                    type(exc).__name__,
-                )
-                return [SendText(event.chat_id, "Die Salonrecherche ist gerade fehlgeschlagen.", track=False)]
+                research = read_cached_salon_research(self.account_store, account_id, city=context.city)
+            except Exception:  # noqa: BLE001 - cache damage must fall back to fresh user-triggered research.
+                LOGGER.exception("Salon research cache read failed instance=%s account=%s", event.instance, account_id)
+                research = None
+            if research is None:
+                provider = self.salon_research_provider
+                if provider is None:
+                    try:
+                        instructions = self._current_instructions()
+                    except Exception:  # noqa: BLE001 - optional research config must not escape command handling.
+                        LOGGER.exception("Salon research instructions unavailable instance=%s", event.instance)
+                        instructions = None
+                    if (
+                        instructions is not None
+                        and instructions.openai_web_search
+                        and self.openai_client is not None
+                        and callable(getattr(self.openai_client, "create_reply", None))
+                    ):
+                        provider = OpenAISalonResearchProvider(self.openai_client, instructions)
+                if provider is None:
+                    return [
+                        SendText(
+                            event.chat_id,
+                            "Salonrecherche ist fuer diese Botinstanz nicht aktiviert.",
+                            track=False,
+                        )
+                    ]
+                try:
+                    research = provider.research(context.city)
+                except Exception as exc:  # noqa: BLE001 - provider details stay in logs, not user output.
+                    LOGGER.warning(
+                        "Salon research failed instance=%s account=%s error=%s",
+                        event.instance,
+                        account_id,
+                        type(exc).__name__,
+                    )
+                    return [SendText(event.chat_id, "Die Salonrecherche ist gerade fehlgeschlagen.", track=False)]
+                try:
+                    write_cached_salon_research(self.account_store, account_id, research)
+                except Exception:  # noqa: BLE001 - cache failure must not discard a valid foreground answer.
+                    LOGGER.exception("Salon research cache write failed instance=%s account=%s", event.instance, account_id)
             ingest_artifact = getattr(self.bibliothekar_store, "ingest_markdown_artifact", None)
             if research.salons and callable(ingest_artifact):
                 try:

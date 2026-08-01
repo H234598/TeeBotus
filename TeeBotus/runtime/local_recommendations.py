@@ -6,6 +6,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Mapping
 
 from TeeBotus.runtime.accounts import AccountStore
+from TeeBotus.runtime.local_recommendation_research import (
+    SalonResearchResult,
+    salon_research_result_from_cache,
+    salon_research_result_payload,
+)
 
 
 MASSAGE_INTEREST_INTERACTION = "massage_interest"
@@ -15,6 +20,7 @@ MASSAGE_INTEREST_COMMANDS: dict[str, Literal["yes", "no", "later"]] = {
     "/massage_interest_later": "later",
 }
 MASSAGE_INTEREST_SNOOZE = timedelta(days=30)
+SALON_RESEARCH_CACHE_TTL = timedelta(days=7)
 _ACTIVE_OUTBOX_STATUSES = frozenset({"queued", "review_pending", "dispatching", "sent"})
 
 
@@ -194,6 +200,35 @@ def massage_interest_choice_from_command(command: str) -> Literal["yes", "no", "
     return MASSAGE_INTEREST_COMMANDS.get(str(command or "").strip().casefold())
 
 
+def read_cached_salon_research(
+    account_store: AccountStore,
+    account_id: str,
+    *,
+    city: str,
+    now: datetime | None = None,
+) -> SalonResearchResult | None:
+    state = account_store.read_agent_state(account_id)
+    recommendations = state.get("local_recommendations")
+    massage = recommendations.get("massage") if isinstance(recommendations, Mapping) else None
+    cache = massage.get("research_cache") if isinstance(massage, Mapping) else None
+    return salon_research_result_from_cache(cache, city=city, now=now, max_age=SALON_RESEARCH_CACHE_TTL)
+
+
+def write_cached_salon_research(
+    account_store: AccountStore,
+    account_id: str,
+    result: SalonResearchResult,
+) -> None:
+    with account_store.account_memory_lock(account_id):
+        state = account_store.read_agent_state(account_id)
+        recommendations = _mapping_copy(state.get("local_recommendations"))
+        massage = _mapping_copy(recommendations.get("massage"))
+        massage["research_cache"] = salon_research_result_payload(result)
+        recommendations["massage"] = massage
+        state["local_recommendations"] = recommendations
+        account_store.write_agent_state(account_id, state)
+
+
 def _memory_source(source: Mapping[str, Any]) -> dict[str, Any]:
     allowed = ("event_id", "channel", "adapter_slot", "chat_id", "sender_id")
     return {field: source[field] for field in allowed if field in source}
@@ -236,5 +271,7 @@ __all__ = [
     "massage_interest_choice_from_command",
     "massage_interest_context",
     "massage_interest_prompt_eligibility",
+    "read_cached_salon_research",
     "record_massage_interest",
+    "write_cached_salon_research",
 ]
