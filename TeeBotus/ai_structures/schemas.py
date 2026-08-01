@@ -18,6 +18,7 @@ IntentName = Literal[
     "youtube_transcript",
     "bibliothekar_query",
     "source_harvest",
+    "program_history",
     "tool_request",
     "unknown",
 ]

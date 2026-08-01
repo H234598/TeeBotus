@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 
-from TeeBotus.handlers import HELP_TEXT, build_reply, is_program_history_request
+from TeeBotus.handlers import HELP_TEXT, build_reply, is_program_history_candidate, is_program_history_request
 from TeeBotus.instructions import BotInstructions
 
 
@@ -94,55 +94,40 @@ class HandlerTests(unittest.TestCase):
         self.assertIn("- Repo: https://github.com/H234598/TeeBotus", reply)
         self.assertNotEqual(reply, "Configured history.")
 
-    def test_program_history_natural_language_request_is_hardwired(self) -> None:
+    def test_program_history_natural_language_request_waits_for_typed_router(self) -> None:
         instructions = BotInstructions(openai_enabled=True)
 
         reply = build_reply({"text": "Was ist neu?"}, instructions, include_fallback=False, project_root=Path("/does/not/exist"))
 
-        self.assertIsNotNone(reply)
-        assert reply is not None
-        self.assertIn("- Commits: https://github.com/H234598/TeeBotus/commits/main", reply)
+        self.assertIsNone(reply)
 
-    def test_program_history_detection_avoids_generic_commit_request(self) -> None:
-        self.assertTrue(is_program_history_request("Zeig mir bitte die Commit Historie"))
-        self.assertTrue(is_program_history_request("Zeig mir bitte die Commit-Historie"))
-        self.assertTrue(is_program_history_request("Zeig mir bitte die Commit History"))
-        self.assertTrue(is_program_history_request("Zeig mir die GitHub Historie"))
-        self.assertTrue(is_program_history_request("GitHub history bitte"))
-        self.assertTrue(is_program_history_request("Welche Programmänderungen gab es?"))
-        self.assertTrue(is_program_history_request("Welche Programm-Änderungen gab es?"))
-        self.assertTrue(is_program_history_request("Welche Programmänderung gab es?"))
-        self.assertTrue(is_program_history_request("Welche Programm-Änderung gab es?"))
-        self.assertTrue(is_program_history_request("Zeig mir die Programhistorie"))
-        self.assertTrue(is_program_history_request("Zeig mir die Programm/Historie"))
-        self.assertTrue(is_program_history_request("Zeig mir die Programm-History"))
-        self.assertTrue(is_program_history_request("Zeig mir die Program History"))
-        self.assertTrue(is_program_history_request("Was ist mit neuen Features?"))
-        self.assertTrue(is_program_history_request("Was ist mit neuem Feature?"))
-        self.assertTrue(is_program_history_request("Gibt es eine neue Funktion?"))
-        self.assertTrue(is_program_history_request("Welche Github Comitts gab es?"))
-        self.assertTrue(is_program_history_request("Welche Commits gab es?"))
-        self.assertTrue(is_program_history_request("Zeig mir die letzten Comitts"))
-        self.assertTrue(is_program_history_request("Gibt es Release-Notes?"))
-        self.assertTrue(is_program_history_request("Release Log bitte"))
-        self.assertTrue(is_program_history_request("Zeig mir den Release-Log"))
-        self.assertTrue(is_program_history_request("Zeig mir das ReleaseLog"))
-        self.assertTrue(is_program_history_request("Welche Releases gab es?"))
-        self.assertTrue(is_program_history_request("Zeig mir die letzten Releases"))
+    def test_program_history_detection_is_exact_command_only(self) -> None:
+        for command in ("/history", "/programmhistorie", "/commits", "/changelog", "/neuigkeiten"):
+            self.assertTrue(is_program_history_request(command), command)
+        self.assertTrue(is_program_history_request("/history@TeeBotus"))
+        self.assertFalse(is_program_history_request("Zeig mir bitte die Commit Historie"))
+
+    def test_program_history_candidate_uses_small_concept_gate(self) -> None:
+        for example in (
+            "Zeig mir bitte die Commit-Historie",
+            "Welche Github Comitts gab es?",
+            "Gibt es Release-Notes?",
+            "Zeig mir die Programmänderungen",
+            "Changelog bitte",
+        ):
+            self.assertTrue(is_program_history_candidate(example), example)
+
         self.assertFalse(is_program_history_request("commit bitte"))
-        self.assertFalse(is_program_history_request("Was sind Commits?"))
-        self.assertFalse(is_program_history_request("Kannst du Commits erklären?"))
-        self.assertFalse(is_program_history_request("Was sind Releases?"))
-        self.assertFalse(is_program_history_request("Kannst du Releases erklären?"))
-        self.assertFalse(is_program_history_request("Was ist neutral formuliert?"))
-        self.assertFalse(is_program_history_request("What changed?"))
+        self.assertFalse(is_program_history_candidate("Wie schreibe ich eine neue Funktion in Python?"))
+        self.assertFalse(is_program_history_candidate("Was ist neu in Python 3.14?"))
+        self.assertFalse(is_program_history_candidate("Was ist neutral formuliert?"))
+        self.assertFalse(is_program_history_candidate("x" * 1_000_000))
 
     def test_readme_history_examples_match_detection(self) -> None:
         readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
 
         self.assertNotIn("`Commits`", readme)
         for example in (
-            "Was ist neu?",
             "Programmhistorie",
             "Welche Commits gab es?",
             "Release Log",
@@ -150,7 +135,8 @@ class HandlerTests(unittest.TestCase):
             "Programmänderungen",
         ):
             self.assertIn(f"`{example}`", readme)
-            self.assertTrue(is_program_history_request(example), example)
+            self.assertTrue(is_program_history_candidate(example), example)
+        self.assertNotIn("`Was ist neu?`", readme)
 
     def test_uses_exact_text_reply_before_echo(self) -> None:
         instructions = BotInstructions(text_replies={"hallo": "Hallo zurueck."})

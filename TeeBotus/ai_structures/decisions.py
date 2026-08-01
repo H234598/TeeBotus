@@ -188,7 +188,9 @@ def _coerce_model_payload(payload: object, schema: type[Any]) -> Any:
 def _intent_prompt(text: str) -> str:
     return (
         "Klassifiziere die Nutzerabsicht fuer TeeBotus. Antworte nur als JSON fuer IntentDecision. "
-        "Slash-Commands werden klassisch verarbeitet; diese Anfrage ist natuerliche Sprache.\n\n"
+        "Slash-Commands werden klassisch verarbeitet; diese Anfrage ist natuerliche Sprache. "
+        "Nutze program_history nur fuer Fragen nach Aenderungen, Commits, Releases oder Historie von TeeBotus bzw. seinem Repository. "
+        "Allgemeine Fragen zu Software-Neuigkeiten, Funktionen oder der Bedeutung von Commits/Releases sind chat; Arbeitsauftraege zum Committen sind keine Historienfrage.\n\n"
         f"Nachricht:\n{text.strip()}"
     )
 

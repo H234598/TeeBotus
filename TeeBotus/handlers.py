@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +9,8 @@ from .instructions import BotInstructions, render_template
 DEFAULT_INSTRUCTIONS = BotInstructions()
 HELP_TEXT = DEFAULT_INSTRUCTIONS.help_text()
 ADMIN_FORBIDDEN_TEXT = "Verboten."
+HISTORY_PREFILTER_MAX_CHARS = 4096
+HISTORY_COMMAND_MAX_CHARS = 64
 ADMIN_HELP_COMMANDS = frozenset(
     {
         "/admin-befehle",
@@ -76,78 +77,29 @@ def should_use_openai(message: dict[str, Any], instructions: BotInstructions | N
 
 
 def is_program_history_request(text: str) -> bool:
-    command = _normalize_command(text)
-    if command in {"/history", "/programmhistorie", "/commits", "/changelog", "/neuigkeiten"}:
+    command = _normalize_command(str(text or "")[:HISTORY_COMMAND_MAX_CHARS])
+    return command in {"/history", "/programmhistorie", "/commits", "/changelog", "/neuigkeiten"}
+
+
+def is_program_history_candidate(text: str) -> bool:
+    """Cheap topic gate. Semantic routing remains one typed model decision."""
+    if is_program_history_request(text):
+        return False
+    tokens = _history_tokens(text)
+    if any(token.startswith(("commit", "comitt", "release", "changelog", "releaselog")) for token in tokens):
         return True
-    normalized = _normalize_history_text(text)
-    needles = (
-        "programmhistorie",
-        "programhistorie",
-        "programm historie",
-        "program historie",
-        "programm history",
-        "program history",
-        "programmaenderungen",
-        "programaenderungen",
-        "programmanderungen",
-        "programanderungen",
-        "programmaenderung",
-        "programaenderung",
-        "programmanderung",
-        "programanderung",
-        "programm anderungen",
-        "programm aenderungen",
-        "program anderungen",
-        "program aenderungen",
-        "programm anderung",
-        "programm aenderung",
-        "program anderung",
-        "program aenderung",
-        "neue features",
-        "neuen features",
-        "neues feature",
-        "neuem feature",
-        "neue funktionen",
-        "neuen funktionen",
-        "neue funktion",
-        "neuen funktion",
-        "neuer funktion",
-        "was ist neu",
-        "was wurde geaendert",
-        "was wurde geandert",
-        "aenderungen am bot",
-        "anderungen am bot",
-        "welche commits gab",
-        "welche comitts gab",
-        "letzte commits",
-        "letzten commits",
-        "letzte comitts",
-        "letzten comitts",
-        "zeig mir commits",
-        "zeig mir comitts",
-        "zeige mir commits",
-        "zeige mir comitts",
-        "github commits",
-        "github comitts",
-        "commit historie",
-        "comitt historie",
-        "commit history",
-        "comitt history",
-        "commithistorie",
-        "comitthistorie",
-        "github historie",
-        "github history",
-        "release log",
-        "releaselog",
-        "release notes",
-        "welche releases gab",
-        "letzte releases",
-        "letzten releases",
-        "zeig mir releases",
-        "zeige mir releases",
-        "changelog",
+    if any(token.startswith(("programmhistor", "programhistor")) for token in tokens):
+        return True
+
+    product_topic = any(token in {"bot", "teebotus", "github", "repo", "repository", "programm", "program"} for token in tokens)
+    change_topic = any(token.startswith(("neu", "feature", "funktion", "aender", "ander", "histor", "update")) for token in tokens)
+    if product_topic and change_topic:
+        return True
+    return any(
+        token.startswith(("programm", "program"))
+        and any(fragment in token for fragment in ("aender", "ander", "histor", "update"))
+        for token in tokens
     )
-    return any(_contains_history_phrase(normalized, needle) for needle in needles)
 
 
 def _normalize_command(text: str) -> str:
@@ -163,19 +115,13 @@ def is_admin_help_request(text: str) -> bool:
     return _normalize_command(str(text or "").strip()) in ADMIN_HELP_COMMANDS
 
 
-def _normalize_history_text(text: str) -> str:
+def _history_tokens(text: str) -> tuple[str, ...]:
     normalized = (
-        text.casefold()
+        str(text or "")[:HISTORY_PREFILTER_MAX_CHARS]
+        .casefold()
         .replace("ä", "ae")
         .replace("ö", "oe")
         .replace("ü", "ue")
         .replace("ß", "ss")
     )
-    spaced = re.sub(r"[^0-9a-z]+", " ", normalized).strip()
-    spaced = re.sub(r"\s+", " ", spaced)
-    return spaced
-
-
-def _contains_history_phrase(text: str, phrase: str) -> bool:
-    pattern = rf"(?:^| ){re.escape(phrase)}(?: |$)"
-    return re.search(pattern, text) is not None
+    return tuple("".join(char if char.isalnum() else " " for char in normalized).split())

@@ -8,7 +8,7 @@ TeeBotus ist ein kleiner Python-Bot mit additiven Runtime-Slots fuer Telegram, S
 - `/help` zeigt die verfuegbaren Befehle
 - `/ping` antwortet mit `pong`
 - `/status` zeigt Laufstatus, TeeBotus-Version, GitHub-Commithistorie, Memory-Groesse und Userfile-Verschluesselung des anfragenden Nutzers
-- `/history` zeigt GitHub-Repo, Commits und lokale Release-Tags. Fragen wie `Was ist neu?`, `Programmhistorie`, `Welche Commits gab es?`, `Release Log`, `Changelog` oder `Programmänderungen` nutzen denselben Offline-Pfad.
+- `/history` zeigt GitHub-Repo, Commits und lokale Release-Tags. Eindeutige Themenfragen wie `Programmhistorie`, `Welche Commits gab es?`, `Release Log`, `Changelog` oder `Programmänderungen` werden einmal typisiert eingeordnet und nutzen dann denselben Offline-Pfad. Mehrdeutige Fragen wie "Was ist neu?" bleiben im normalen Chat.
 - `/chatid` zeigt die aktuelle Chat-ID
 - `/reset` loescht den Text-LLM-Kontext fuer den aktuellen Chat
 - `/reset_memorys` fragt nach und loescht danach nur die eigenen User-Memory-Eintraege

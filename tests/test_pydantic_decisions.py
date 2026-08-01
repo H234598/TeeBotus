@@ -97,6 +97,21 @@ def test_low_confidence_model_intent_falls_back_to_unknown() -> None:
     assert decision.source == "fallback"
 
 
+def test_model_can_route_program_history_as_typed_intent() -> None:
+    decision = decide_intent(
+        "Welche Commits gab es?",
+        model_runner=lambda _prompt, _schema: {
+            "intent": "program_history",
+            "confidence": 0.94,
+            "reason_short": "asks for TeeBotus history",
+            "source": "model",
+        },
+    )
+
+    assert decision.intent == "program_history"
+    assert decision.source == "model"
+
+
 def test_model_decision_source_is_orchestrator_provenance() -> None:
     def runner(_prompt, schema):
         if schema is IntentDecision:

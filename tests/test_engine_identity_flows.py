@@ -15,6 +15,7 @@ from TeeBotus.core import status as status_core
 from TeeBotus.core.status import _account_memory_dir_from_store, _proactive_agent_status_lines, build_status_reply
 from TeeBotus.core.youtube import _has_youtube_transcript_intent
 from TeeBotus.instructions import BotInstructions
+from TeeBotus.decisions import IntentDecision
 from TeeBotus.llm.base import LLMResponse
 from TeeBotus.llm.capabilities import GEMINI_INTERACTIONS_CAPABILITIES, LITELLM_TEXT_CAPABILITIES
 from TeeBotus.openai_client import OpenAIAPIError, OpenAIResponse
@@ -2619,6 +2620,67 @@ def test_engine_does_not_send_slash_commands_to_structured_decision_runner(tmp_p
 
     assert actions
     assert "Status" in actions[0].text
+
+
+def test_engine_history_command_uses_project_root_without_decision_call(tmp_path):
+    def fail_runner(_prompt, _schema):
+        raise AssertionError("exact history command must not call model")
+
+    engine = TeeBotusEngine(account_store=store(tmp_path), project_root=tmp_path, structured_decision_runner=fail_runner)
+
+    actions = engine.process(event(telegram_identity_key(1), "/history"))
+
+    assert actions
+    assert "GitHub" in actions[0].text
+    assert "Keine lokalen Git-Daten gefunden" in actions[0].text
+
+
+def test_engine_routes_history_candidate_through_one_typed_decision(tmp_path):
+    calls = []
+
+    def decision_runner(prompt, schema):
+        calls.append((prompt, schema))
+        return {
+            "intent": "program_history",
+            "confidence": 0.94,
+            "reason_short": "asks for TeeBotus history",
+            "source": "model",
+        }
+
+    engine = TeeBotusEngine(account_store=store(tmp_path), project_root=tmp_path, structured_decision_runner=decision_runner)
+
+    actions = engine.process(event(telegram_identity_key(1), "Welche Commits gab es?"))
+
+    assert actions
+    assert "GitHub" in actions[0].text
+    assert len(calls) == 1
+    assert calls[0][1] is IntentDecision
+
+
+def test_engine_does_not_classify_unrelated_new_feature_question(tmp_path):
+    def fail_runner(_prompt, _schema):
+        raise AssertionError("unrelated topic must not enter history classifier")
+
+    engine = TeeBotusEngine(account_store=store(tmp_path), structured_decision_runner=fail_runner)
+
+    actions = engine.process(event(telegram_identity_key(1), "Wie schreibe ich eine neue Funktion in Python?"))
+
+    assert actions
+    assert "GitHub" not in actions[0].text
+    assert "Wie schreibe ich eine neue Funktion in Python?" in actions[0].text
+
+
+def test_engine_history_classifier_failure_falls_back_to_normal_chat(tmp_path):
+    def broken_runner(_prompt, _schema):
+        raise RuntimeError("classifier unavailable")
+
+    engine = TeeBotusEngine(account_store=store(tmp_path), structured_decision_runner=broken_runner)
+
+    actions = engine.process(event(telegram_identity_key(1), "Welche Commits gab es?"))
+
+    assert actions
+    assert "GitHub" not in actions[0].text
+    assert "Welche Commits gab es?" in actions[0].text
 
 
 def test_engine_proactive_command_enables_private_account_agent_when_instance_enabled(tmp_path, monkeypatch):
