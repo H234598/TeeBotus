@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
+import math
 from pathlib import Path
 import re
 from subprocess import TimeoutExpired
@@ -52,8 +53,10 @@ from TeeBotus.runtime.action_buttons import (
     legal_consent_buttons,
     MASSAGE_INTEREST_BUTTONS,
     MASSAGE_SALON_OFFER_BUTTONS,
+    MASSAGE_TRAVEL_MODE_BUTTONS,
     MEMORY_RESET_BUTTONS,
     YOUTUBE_LOCAL_OPTIONS_BUTTONS,
+    massage_salon_route_buttons,
 )
 from TeeBotus.runtime.notification_loudness import maybe_handle_notification_loudness_response, maybe_notification_loudness_prompt_action
 from TeeBotus.runtime.reminder_intent import maybe_queue_natural_reminder
@@ -87,6 +90,14 @@ from TeeBotus.runtime.local_recommendations import (
     read_cached_salon_research,
     record_massage_interest,
     write_cached_salon_research,
+)
+from TeeBotus.runtime.local_recommendation_routing import (
+    MASSAGE_TRAVEL_FLOW,
+    SalonTravelTimeError,
+    SalonTravelTimeProvider,
+    TravelMode,
+    build_default_salon_travel_time_provider,
+    format_travel_time_estimate,
 )
 from TeeBotus.runtime.memory_search import MemorySearchConfig, MemorySearchService
 from TeeBotus.runtime.maintenance import debug_observation_warning_enabled
@@ -155,6 +166,11 @@ CRISIS_LOCATION_QUEUED = (
     "Bei akuter Gefahr rufe bitte 112."
 )
 CRISIS_LOCATION_STATE_ERROR = "Standortweiterleitung konnte gerade nicht sicher vorbereitet werden. Bitte spaeter erneut versuchen."
+MASSAGE_ROUTE_MODES: dict[str, TravelMode] = {
+    "/massage_route_walking": "walking",
+    "/massage_route_cycling": "cycling",
+    "/massage_route_driving": "driving",
+}
 ADMIN_AUTH_FLOW = "admin_auth"
 ADMIN_AUTH_STATE_ERROR = "Adminzugang konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
 ADMIN_AUTH_USAGE = "Nutzung: /admin yes <secret> oder /admin no."
@@ -241,6 +257,7 @@ class TeeBotusEngine:
         codex_executable: str = "codex",
         crisis_location_target: CrisisLocationTarget | None = None,
         salon_research_provider: SalonResearchProvider | None = None,
+        salon_travel_time_provider: SalonTravelTimeProvider | None = None,
     ) -> None:
         self.account_store = account_store
         self.state = state or RuntimeState()
@@ -267,6 +284,7 @@ class TeeBotusEngine:
             default_chat_id=TELADI_EMERGENCY_CHAT_ID
         )
         self.salon_research_provider = salon_research_provider
+        self.salon_travel_time_provider = salon_travel_time_provider or build_default_salon_travel_time_provider()
         self._debug_observation_warning_sent: set[tuple[str, str, str]] = set()
 
     def should_ignore_without_account(self, event: IncomingEvent) -> bool:
@@ -358,6 +376,14 @@ class TeeBotusEngine:
                 return EngineResult(
                     result.account_id,
                     executive_actions,
+                    handled=True,
+                    suppress_notification_loudness_prompt=True,
+                )
+            route_location_actions = self._local_recommendation_route_location_actions(event, result.account_id)
+            if route_location_actions is not None:
+                return EngineResult(
+                    result.account_id,
+                    route_location_actions,
                     handled=True,
                     suppress_notification_loudness_prompt=True,
                 )
@@ -2191,6 +2217,12 @@ class TeeBotusEngine:
             )
             decision = None
         if decision is not None and decision.context == "ordinary":
+            if pending is None:
+                return self._local_recommendation_route_location_actions(
+                    event,
+                    account_id,
+                    allow_contextual_location=True,
+                )
             return None
         prompt = CRISIS_LOCATION_CONFIRM if decision is not None and decision.context == "crisis" else CRISIS_LOCATION_UNCLEAR
         try:
@@ -2216,11 +2248,102 @@ class TeeBotusEngine:
 
     def _local_recommendation_actions(self, event: IncomingEvent, account_id: str) -> list[OutgoingAction] | None:
         command = _command_name(event.text)
+        if not command:
+            return None
         choice = massage_interest_choice_from_command(command)
-        if choice is None and command not in {"/massage_salon_search", "/massage_salon_not_now"}:
+        route_index = _massage_route_index(command)
+        route_mode = _massage_route_mode(command)
+        route_command = route_index is not None or route_mode is not None or command == "/massage_route_cancel"
+        if choice is None and command not in {"/massage_salon_search", "/massage_salon_not_now"} and not route_command:
             return None
         if not event.is_private:
             return [SendText(event.chat_id, "Diese Auswahl ist nur im privaten Chat moeglich.", track=False)]
+        conversation_scope = _pending_flow_conversation_scope(event)
+        if command == "/massage_route_cancel":
+            try:
+                self.state.pop_pending_flow(
+                    event.instance,
+                    account_id,
+                    MASSAGE_TRAVEL_FLOW,
+                    conversation_scope=conversation_scope,
+                )
+            except Exception:  # noqa: BLE001 - cancellation reports controlled state failure.
+                LOGGER.exception("Salon travel cancellation failed instance=%s account=%s", event.instance, account_id)
+                return [SendText(event.chat_id, "Die Reisezeitanfrage konnte gerade nicht abgebrochen werden.", track=False)]
+            return [SendText(event.chat_id, "Reisezeitanfrage abgebrochen.", track=False)]
+        if route_index is not None:
+            if self.salon_travel_time_provider is None:
+                return [SendText(event.chat_id, "Reisezeitschaetzung ist fuer diese Botinstanz nicht aktiviert.", track=False)]
+            context = massage_interest_context(self.account_store, account_id)
+            try:
+                research = read_cached_salon_research(self.account_store, account_id, city=context.city)
+            except Exception:  # noqa: BLE001 - damaged cache cannot become a route target.
+                LOGGER.exception("Salon travel cache read failed instance=%s account=%s", event.instance, account_id)
+                research = None
+            if research is None or route_index >= len(research.salons):
+                return [SendText(event.chat_id, "Bitte starte zuerst eine aktuelle Salonrecherche.", track=False)]
+            salon = research.salons[route_index]
+            try:
+                self.state.set_pending_flow(
+                    event.instance,
+                    account_id,
+                    MASSAGE_TRAVEL_FLOW,
+                    {
+                        "channel": event.channel,
+                        "chat_id": event.chat_id,
+                        "identity_key": event.identity_key,
+                        "salon_index": route_index,
+                        "salon_name": salon.name,
+                        "city": research.city,
+                        "destination_address": salon.address,
+                    },
+                    conversation_scope=conversation_scope,
+                )
+            except Exception:  # noqa: BLE001 - route selection must not continue without scoped state.
+                LOGGER.exception("Salon travel state setup failed instance=%s account=%s", event.instance, account_id)
+                return [SendText(event.chat_id, "Die Reisezeitanfrage konnte gerade nicht gestartet werden.", track=False)]
+            return [
+                SendText(
+                    event.chat_id,
+                    f"Verkehrsmittel fuer {salon.name} auswaehlen:",
+                    buttons=MASSAGE_TRAVEL_MODE_BUTTONS,
+                    track=False,
+                )
+            ]
+        if route_mode is not None:
+            try:
+                pending = self.state.get_pending_flow(
+                    event.instance,
+                    account_id,
+                    MASSAGE_TRAVEL_FLOW,
+                    conversation_scope=conversation_scope,
+                )
+            except Exception:  # noqa: BLE001 - route consent state fails closed.
+                LOGGER.exception("Salon travel state lookup failed instance=%s account=%s", event.instance, account_id)
+                return [SendText(event.chat_id, "Die Reisezeitanfrage konnte gerade nicht geladen werden.", track=False)]
+            if pending is None or not _pending_flow_matches_event(pending, event):
+                return [SendText(event.chat_id, "Bitte waehle zuerst einen Salon aus der aktuellen Recherche.", track=False)]
+            pending["mode"] = route_mode
+            try:
+                self.state.set_pending_flow(
+                    event.instance,
+                    account_id,
+                    MASSAGE_TRAVEL_FLOW,
+                    pending,
+                    conversation_scope=conversation_scope,
+                )
+            except Exception:  # noqa: BLE001 - location must not be requested without scoped state.
+                LOGGER.exception("Salon travel mode state failed instance=%s account=%s", event.instance, account_id)
+                return [SendText(event.chat_id, "Das Verkehrsmittel konnte gerade nicht gespeichert werden.", track=False)]
+            return [
+                SendText(
+                    event.chat_id,
+                    "Sende jetzt deinen nativen Standort. Er wird nur lokal fuer diese Schaetzung verwendet, nicht gespeichert "
+                    "und nicht an den Geocoder gesendet.",
+                    buttons=(MessageButton("Abbrechen", "/massage_route_cancel"),),
+                    track=False,
+                )
+            ]
         if command == "/massage_salon_not_now":
             return [SendText(event.chat_id, "Okay. Ich suche jetzt keinen Salon.", track=False)]
         if command == "/massage_salon_search":
@@ -2296,7 +2419,8 @@ class TeeBotusEngine:
                         event.instance,
                         account_id,
                     )
-            return [SendText(event.chat_id, format_salon_research_result(research), track=False)]
+            route_buttons = massage_salon_route_buttons(len(research.salons)) if self.salon_travel_time_provider is not None else ()
+            return [SendText(event.chat_id, format_salon_research_result(research), buttons=route_buttons, track=False)]
         if choice is None:
             return None
         source = {
@@ -2318,6 +2442,99 @@ class TeeBotusEngine:
         }
         buttons = MASSAGE_SALON_OFFER_BUTTONS if choice == "yes" else ()
         return [SendText(event.chat_id, replies[choice], buttons=buttons, track=False)]
+
+    def _local_recommendation_route_location_actions(
+        self,
+        event: IncomingEvent,
+        account_id: str,
+        *,
+        allow_contextual_location: bool = False,
+    ) -> list[OutgoingAction] | None:
+        if event.location is None or not event.is_private:
+            return None
+        conversation_scope = _pending_flow_conversation_scope(event)
+        if not allow_contextual_location:
+            if str(event.reply_to_text or "").strip() or not _is_protocol_only_location(event):
+                return None
+            try:
+                crisis_pending = self.state.get_pending_flow(
+                    event.instance,
+                    account_id,
+                    CRISIS_LOCATION_FLOW,
+                    conversation_scope=conversation_scope,
+                )
+            except Exception:  # noqa: BLE001 - crisis lookup failure must fail closed into crisis handling.
+                return None
+            if crisis_pending is not None and _pending_flow_matches_event(crisis_pending, event):
+                return None
+        try:
+            pending = self.state.get_pending_flow(
+                event.instance,
+                account_id,
+                MASSAGE_TRAVEL_FLOW,
+                conversation_scope=conversation_scope,
+            )
+        except Exception:  # noqa: BLE001 - route state failure leaves location untouched for crisis handling.
+            LOGGER.exception("Salon travel location state lookup failed instance=%s account=%s", event.instance, account_id)
+            return None
+        if pending is None or not _pending_flow_matches_event(pending, event):
+            return None
+        mode = _travel_mode_from_value(pending.get("mode"))
+        salon_index = pending.get("salon_index")
+        salon_name = str(pending.get("salon_name") or "").strip()
+        city = str(pending.get("city") or "").strip()
+        destination_address = str(pending.get("destination_address") or "").strip()
+        if (
+            mode is None
+            or not isinstance(salon_index, int)
+            or not 0 <= salon_index < 3
+            or not salon_name
+            or len(salon_name) > 160
+            or not city
+            or len(city) > 80
+            or not destination_address
+            or len(destination_address) > 300
+        ):
+            return [SendText(event.chat_id, "Bitte waehle zuerst ein Verkehrsmittel.", track=False)]
+        provider = self.salon_travel_time_provider
+        if provider is None:
+            return [SendText(event.chat_id, "Reisezeitschaetzung ist fuer diese Botinstanz nicht aktiviert.", track=False)]
+        try:
+            estimate = provider.estimate(
+                event.location,
+                destination_address=destination_address,
+                city=city,
+                mode=mode,
+            )
+        except SalonTravelTimeError as exc:
+            LOGGER.warning(
+                "Salon travel estimate failed instance=%s account=%s error=%s",
+                event.instance,
+                account_id,
+                type(exc).__name__,
+            )
+            return [SendText(event.chat_id, "Die Reisezeit konnte gerade nicht geschaetzt werden. Du kannst den Standort erneut senden.", track=False)]
+        except Exception as exc:  # noqa: BLE001 - injected provider details stay out of user output.
+            LOGGER.warning(
+                "Salon travel provider failed instance=%s account=%s error=%s",
+                event.instance,
+                account_id,
+                type(exc).__name__,
+            )
+            return [SendText(event.chat_id, "Die Reisezeit konnte gerade nicht geschaetzt werden. Du kannst den Standort erneut senden.", track=False)]
+        try:
+            popped = self.state.pop_pending_flow(
+                event.instance,
+                account_id,
+                MASSAGE_TRAVEL_FLOW,
+                conversation_scope=conversation_scope,
+            )
+        except Exception:  # noqa: BLE001 - do not claim location handling after state cleanup failure.
+            LOGGER.exception("Salon travel state cleanup failed instance=%s account=%s", event.instance, account_id)
+            return [SendText(event.chat_id, "Die Reisezeitanfrage konnte gerade nicht abgeschlossen werden.", track=False)]
+        if popped is None:
+            return [SendText(event.chat_id, "Die Reisezeitanfrage ist abgelaufen. Bitte starte sie erneut.", track=False)]
+        return [SendText(event.chat_id, format_travel_time_estimate(salon_name=salon_name, estimate=estimate), track=False)]
 
     def _memory_reset_actions(self, event: IncomingEvent, account_id: str, instructions: BotInstructions) -> list[OutgoingAction] | None:
         def pop_memory_reset() -> bool:
@@ -3029,6 +3246,38 @@ def _command_name(text: str) -> str:
     if "@" in first:
         first = first.split("@", maxsplit=1)[0]
     return first
+
+
+def _massage_route_index(command: str) -> int | None:
+    prefix = "/massage_route_"
+    suffix = str(command or "").removeprefix(prefix)
+    if not str(command or "").startswith(prefix) or not suffix.isdecimal():
+        return None
+    index = int(suffix) - 1
+    return index if 0 <= index < 3 else None
+
+
+def _massage_route_mode(command: str) -> TravelMode | None:
+    return MASSAGE_ROUTE_MODES.get(str(command or ""))
+
+
+def _travel_mode_from_value(value: object) -> TravelMode | None:
+    text = str(value or "")
+    return text if text in {"walking", "cycling", "driving"} else None  # type: ignore[return-value]
+
+
+def _is_protocol_only_location(event: IncomingEvent) -> bool:
+    text = str(event.text or "").strip()
+    if not text:
+        return True
+    parsed = location_from_text(text, source="route_protocol")
+    location = event.location
+    return bool(
+        parsed is not None
+        and location is not None
+        and math.isclose(parsed.latitude, location.latitude, abs_tol=1e-7)
+        and math.isclose(parsed.longitude, location.longitude, abs_tol=1e-7)
+    )
 
 
 def _ping_actions(chat_id: str) -> list[OutgoingAction]:

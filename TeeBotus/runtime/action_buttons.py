@@ -38,6 +38,20 @@ MASSAGE_SALON_OFFER_BUTTONS = (
     MessageButton("Nicht jetzt", "/massage_salon_not_now"),
 )
 
+MASSAGE_TRAVEL_MODE_BUTTONS = (
+    MessageButton("Zu Fuss", "/massage_route_walking"),
+    MessageButton("Fahrrad", "/massage_route_cycling"),
+    MessageButton("Auto", "/massage_route_driving"),
+    MessageButton("Abbrechen", "/massage_route_cancel"),
+)
+
+
+def massage_salon_route_buttons(salon_count: int) -> tuple[MessageButton, ...]:
+    return tuple(
+        MessageButton(f"Reisezeit {index}", f"/massage_route_{index}")
+        for index in range(1, min(max(0, int(salon_count)), 3) + 1)
+    )
+
 NOTIFICATION_LOUDNESS_BUTTONS = (
     MessageButton("Ja, ist laut", "ja, laut"),
     MessageButton("Nein", "nein"),
@@ -115,6 +129,8 @@ __all__ = [
     "legal_consent_buttons",
     "MASSAGE_INTEREST_BUTTONS",
     "MASSAGE_SALON_OFFER_BUTTONS",
+    "MASSAGE_TRAVEL_MODE_BUTTONS",
+    "massage_salon_route_buttons",
     "MEMORY_RESET_BUTTONS",
     "NOTIFICATION_LOUDNESS_BUTTONS",
     "TERMS_DOCUMENT_URL",

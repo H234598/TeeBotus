@@ -9,11 +9,12 @@ from TeeBotus.decisions.proactive import parse_proactive_tool_call_decision
 from TeeBotus.openai_client import OpenAICitation, OpenAIResponse
 from TeeBotus.runtime.accounts import ACCOUNT_MEMORY_KEY_PURPOSE, AccountStore, StaticSecretProvider, telegram_identity_key
 from TeeBotus.runtime.engine import TeeBotusEngine
-from TeeBotus.runtime.events import IncomingEvent
+from TeeBotus.runtime.events import IncomingEvent, IncomingLocation
 from TeeBotus.runtime.local_recommendations import (
     massage_interest_context,
     massage_interest_prompt_eligibility,
     record_massage_interest,
+    write_cached_salon_research,
 )
 from TeeBotus.runtime.local_recommendation_research import (
     OpenAISalonResearchProvider,
@@ -22,6 +23,7 @@ from TeeBotus.runtime.local_recommendation_research import (
     salon_research_markdown,
     validate_salon_research_payload,
 )
+from TeeBotus.runtime.local_recommendation_routing import MASSAGE_TRAVEL_FLOW, SalonTravelTimeError, TravelTimeEstimate
 from TeeBotus.runtime.bibliothekar_service import BibliothekarService
 from TeeBotus.runtime.proactive_agent import (
     _proactive_item_action,
@@ -53,7 +55,13 @@ def _store(tmp_path) -> tuple[AccountStore, str]:
     return store, account_id
 
 
-def _event(text: str, *, event_id: str = "telegram:1") -> IncomingEvent:
+def _event(
+    text: str,
+    *,
+    event_id: str = "telegram:1",
+    location: IncomingLocation | None = None,
+    reply_to_text: str | None = None,
+) -> IncomingEvent:
     return IncomingEvent(
         event_id=event_id,
         instance="Depressionsbot",
@@ -65,11 +73,43 @@ def _event(text: str, *, event_id: str = "telegram:1") -> IncomingEvent:
         sender_id="1",
         text=text,
         message_ref="1",
+        location=location,
+        reply_to_text=reply_to_text,
     )
 
 
 def _set_city(store: AccountStore, account_id: str, city: str = "Berlin") -> None:
     store.write_agent_state(account_id, {"weather_context": {"city": city}})
+
+
+def _salon_research(
+    *,
+    name: str = "Salon Ruhe",
+    address: str = "Ruhestrasse 1, 10115 Berlin",
+) -> SalonResearchResult:
+    return validate_salon_research_payload(
+        {
+            "salons": [
+                {
+                    "name": name,
+                    "city": "Berlin",
+                    "address": address,
+                    "phone": "+49 30 1234567",
+                    "email": "termin@salon.example",
+                    "quality_summary": "Aktuelle Bewertungen sind positiv.",
+                    "contact_source_url": "https://salon.example/kontakt",
+                    "quality_source_url": "https://reviews.example/salon",
+                }
+            ]
+        },
+        city="Berlin",
+        citations=(
+            SalonResearchCitation("https://salon.example/kontakt", "Kontakt"),
+            SalonResearchCitation("https://reviews.example/salon", "Bewertungen"),
+        ),
+        provider="test",
+        now=datetime.now(timezone.utc),
+    )
 
 
 def test_massage_interest_prompt_requires_stored_residence(tmp_path) -> None:
@@ -577,6 +617,320 @@ def test_engine_offers_and_runs_salon_research_only_after_explicit_interest(tmp_
     assert "https://salon.example/kontakt" in result[0].text
     assert "Reisezeit: nicht berechnet" in result[0].text
     assert cached[0].text == result[0].text
+
+
+def test_engine_estimates_selected_salon_route_without_persisting_origin(tmp_path) -> None:
+    store, account_id = _store(tmp_path)
+    _set_city(store, account_id, "Berlin")
+    record_massage_interest(store, account_id, choice="yes", source={}, now=NOW)
+    write_cached_salon_research(store, account_id, _salon_research())
+
+    class TravelProvider:
+        def __init__(self) -> None:
+            self.calls = []
+
+        def estimate(self, origin, *, destination_address, city, mode):
+            self.calls.append((origin, destination_address, city, mode))
+            return TravelTimeEstimate(
+                mode=mode,
+                minimum_minutes=12,
+                maximum_minutes=18,
+                distance_km=1.4,
+            )
+
+    def reject_crisis_classifier(*_args, **_kwargs):
+        raise AssertionError("pure route locations must bypass crisis classification")
+
+    provider = TravelProvider()
+    engine = TeeBotusEngine(
+        account_store=store,
+        instructions=BotInstructions(),
+        salon_travel_time_provider=provider,
+        structured_decision_runner=reject_crisis_classifier,
+    )
+
+    search = engine.process(_event("/massage_salon_search", event_id="telegram:route-search"))
+    selected = engine.process(_event("/massage_route_1", event_id="telegram:route-select"))
+    mode = engine.process(_event("/massage_route_walking", event_id="telegram:route-mode"))
+
+    assert [button.text for button in search[0].buttons] == ["/massage_route_1"]
+    assert [button.text for button in selected[0].buttons] == [
+        "/massage_route_walking",
+        "/massage_route_cycling",
+        "/massage_route_driving",
+        "/massage_route_cancel",
+    ]
+    assert "Standort" in mode[0].text
+    pending_json = str(engine.state.pending_flows)
+    assert "52.52" not in pending_json
+    assert "13.4" not in pending_json
+
+    estimate = engine.process(
+        _event(
+            "",
+            event_id="telegram:route-location",
+            location=IncomingLocation(52.52, 13.4, 8.0, "telegram_native"),
+        )
+    )
+
+    assert "12-18 Minuten" in estimate[0].text
+    assert "grobe Schaetzung" in estimate[0].text
+    assert len(provider.calls) == 1
+    assert provider.calls[0][1:] == ("Ruhestrasse 1, 10115 Berlin", "Berlin", "walking")
+    assert not engine.state.pending_flows
+    persisted_state = str(store.read_agent_state(account_id))
+    assert "52.52" not in persisted_state
+    assert "13.4" not in persisted_state
+
+
+def test_route_location_with_message_keeps_crisis_priority(tmp_path) -> None:
+    store, account_id = _store(tmp_path)
+
+    class TravelProvider:
+        def estimate(self, *_args, **_kwargs):
+            raise AssertionError("travel provider must not receive a location with semantic text")
+
+    engine = TeeBotusEngine(
+        account_store=store,
+        instructions=BotInstructions(),
+        salon_travel_time_provider=TravelProvider(),
+        structured_decision_runner=lambda _prompt, _schema: {
+            "context": "crisis",
+            "confidence": 1.0,
+            "reason_short": "explicit danger",
+            "source": "model",
+        },
+    )
+    engine.state.set_pending_flow(
+        "Depressionsbot",
+        account_id,
+        MASSAGE_TRAVEL_FLOW,
+        {
+            "channel": "telegram",
+            "chat_id": "123",
+            "identity_key": telegram_identity_key(1),
+            "salon_index": 0,
+            "mode": "walking",
+        },
+    )
+
+    actions = engine.process(
+        _event(
+            "Ich bin akut in Gefahr.",
+            event_id="telegram:crisis-location",
+            location=IncomingLocation(52.52, 13.4, 8.0, "telegram_native"),
+        )
+    )
+
+    assert "Ausnahmesituation" in actions[0].text
+    flow_names = {key[2] for key in engine.state.pending_flows}
+    assert flow_names == {MASSAGE_TRAVEL_FLOW, "crisis_location"}
+
+
+def test_route_provider_failure_retains_coordinate_free_pending_state(tmp_path) -> None:
+    store, account_id = _store(tmp_path)
+    _set_city(store, account_id, "Berlin")
+    record_massage_interest(store, account_id, choice="yes", source={}, now=NOW)
+    write_cached_salon_research(store, account_id, _salon_research())
+
+    class FailingProvider:
+        def estimate(self, *_args, **_kwargs):
+            raise SalonTravelTimeError("offline")
+
+    engine = TeeBotusEngine(
+        account_store=store,
+        instructions=BotInstructions(),
+        salon_travel_time_provider=FailingProvider(),
+    )
+    engine.process(_event("/massage_route_1", event_id="telegram:route-select"))
+    engine.process(_event("/massage_route_cycling", event_id="telegram:route-mode"))
+
+    actions = engine.process(
+        _event(
+            "",
+            event_id="telegram:route-location",
+            location=IncomingLocation(52.52, 13.4, 8.0, "telegram_native"),
+        )
+    )
+
+    assert "erneut senden" in actions[0].text
+    pending_json = str(engine.state.pending_flows)
+    assert MASSAGE_TRAVEL_FLOW in pending_json
+    assert "52.52" not in pending_json
+    assert "13.4" not in pending_json
+
+
+def test_active_crisis_pending_takes_precedence_over_protocol_only_route_location(tmp_path) -> None:
+    store, account_id = _store(tmp_path)
+
+    class TravelProvider:
+        def estimate(self, *_args, **_kwargs):
+            raise AssertionError("active crisis flow must win")
+
+    engine = TeeBotusEngine(
+        account_store=store,
+        instructions=BotInstructions(),
+        salon_travel_time_provider=TravelProvider(),
+        structured_decision_runner=lambda _prompt, _schema: {
+            "context": "crisis",
+            "confidence": 1.0,
+            "reason_short": "active crisis",
+            "source": "model",
+        },
+    )
+    route_state = {
+        "channel": "telegram",
+        "chat_id": "123",
+        "identity_key": telegram_identity_key(1),
+        "salon_index": 0,
+        "mode": "walking",
+    }
+    engine.state.set_pending_flow("Depressionsbot", account_id, MASSAGE_TRAVEL_FLOW, route_state)
+    engine.state.set_pending_flow(
+        "Depressionsbot",
+        account_id,
+        "crisis_location",
+        {
+            "channel": "telegram",
+            "chat_id": "123",
+            "identity_key": telegram_identity_key(1),
+            "latitude": 52.0,
+            "longitude": 13.0,
+            "request_id": "a" * 32,
+        },
+    )
+
+    actions = engine.process(
+        _event(
+            "",
+            event_id="telegram:active-crisis-location",
+            location=IncomingLocation(52.52, 13.4, 8.0, "telegram_native"),
+        )
+    )
+
+    assert "Ausnahmesituation" in actions[0].text
+
+
+def test_route_location_reply_context_is_classified_before_travel(tmp_path) -> None:
+    store, account_id = _store(tmp_path)
+
+    class TravelProvider:
+        def estimate(self, *_args, **_kwargs):
+            raise AssertionError("reply crisis context must win")
+
+    engine = TeeBotusEngine(
+        account_store=store,
+        instructions=BotInstructions(),
+        salon_travel_time_provider=TravelProvider(),
+        structured_decision_runner=lambda _prompt, _schema: {
+            "context": "crisis",
+            "confidence": 1.0,
+            "reason_short": "reply crisis",
+            "source": "model",
+        },
+    )
+    engine.state.set_pending_flow(
+        "Depressionsbot",
+        account_id,
+        MASSAGE_TRAVEL_FLOW,
+        {
+            "channel": "telegram",
+            "chat_id": "123",
+            "identity_key": telegram_identity_key(1),
+            "salon_index": 0,
+            "salon_name": "Salon Ruhe",
+            "city": "Berlin",
+            "destination_address": "Ruhestrasse 1, 10115 Berlin",
+            "mode": "walking",
+        },
+    )
+
+    actions = engine.process(
+        _event(
+            "",
+            event_id="telegram:route-reply-location",
+            location=IncomingLocation(52.52, 13.4, 8.0, "telegram_native"),
+            reply_to_text="Ich bin akut in Gefahr.",
+        )
+    )
+
+    assert "Ausnahmesituation" in actions[0].text
+
+
+def test_route_target_stays_bound_when_research_cache_changes(tmp_path) -> None:
+    store, account_id = _store(tmp_path)
+    _set_city(store, account_id, "Berlin")
+    record_massage_interest(store, account_id, choice="yes", source={}, now=NOW)
+    write_cached_salon_research(store, account_id, _salon_research())
+
+    class TravelProvider:
+        def __init__(self) -> None:
+            self.destination = ""
+
+        def estimate(self, _origin, *, destination_address, city, mode):
+            self.destination = destination_address
+            return TravelTimeEstimate(mode=mode, minimum_minutes=5, maximum_minutes=8, distance_km=0.6)
+
+    provider = TravelProvider()
+    engine = TeeBotusEngine(account_store=store, instructions=BotInstructions(), salon_travel_time_provider=provider)
+    engine.process(_event("/massage_route_1", event_id="telegram:route-select"))
+    engine.process(_event("/massage_route_walking", event_id="telegram:route-mode"))
+    write_cached_salon_research(
+        store,
+        account_id,
+        _salon_research(name="Anderer Salon", address="Wechselweg 9, 10115 Berlin"),
+    )
+
+    engine.process(
+        _event(
+            "",
+            event_id="telegram:route-location",
+            location=IncomingLocation(52.52, 13.4, 8.0, "telegram_native"),
+        )
+    )
+
+    assert provider.destination == "Ruhestrasse 1, 10115 Berlin"
+
+
+def test_ordinary_location_caption_routes_after_typed_crisis_decision(tmp_path) -> None:
+    store, account_id = _store(tmp_path)
+    _set_city(store, account_id, "Berlin")
+    record_massage_interest(store, account_id, choice="yes", source={}, now=NOW)
+    write_cached_salon_research(store, account_id, _salon_research())
+
+    class TravelProvider:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def estimate(self, _origin, *, destination_address, city, mode):
+            self.calls += 1
+            return TravelTimeEstimate(mode=mode, minimum_minutes=5, maximum_minutes=8, distance_km=0.6)
+
+    provider = TravelProvider()
+    engine = TeeBotusEngine(
+        account_store=store,
+        instructions=BotInstructions(),
+        salon_travel_time_provider=provider,
+        structured_decision_runner=lambda _prompt, _schema: {
+            "context": "ordinary",
+            "confidence": 1.0,
+            "reason_short": "route request",
+            "source": "model",
+        },
+    )
+    engine.process(_event("/massage_route_1", event_id="telegram:route-select"))
+    engine.process(_event("/massage_route_walking", event_id="telegram:route-mode"))
+
+    actions = engine.process(
+        _event(
+            "Mein Standort fuer die Route.",
+            event_id="telegram:route-location-caption",
+            location=IncomingLocation(52.52, 13.4, 8.0, "telegram_native"),
+        )
+    )
+
+    assert provider.calls == 1
+    assert "5-8 Minuten" in actions[0].text
 
 
 def test_salon_research_artifact_is_harvested_and_indexed_by_bibliothekar(tmp_path) -> None:
