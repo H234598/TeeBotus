@@ -30,6 +30,7 @@ from TeeBotus.runtime.proactive_agent import (
     enable_proactive_agent,
     proactive_agent_tool_definitions,
     queue_proactive_message,
+    should_run_proactive_model_planner,
 )
 from TeeBotus.runtime.sqlite_memory import SQLiteAccountMemoryBackend, SQLiteMemoryConfig
 
@@ -92,6 +93,18 @@ def test_massage_interest_context_reads_residence_without_mutating_weather_state
     assert store.read_agent_state(account_id) == state
 
 
+def test_massage_interest_prompt_requires_proactive_tip_consent(tmp_path) -> None:
+    store, account_id = _store(tmp_path)
+    _set_city(store, account_id)
+
+    disabled = massage_interest_prompt_eligibility(store, account_id, now=NOW)
+    enable_proactive_agent(store, account_id, categories=("reminder",))
+    missing_tip = massage_interest_prompt_eligibility(store, account_id, now=NOW)
+
+    assert disabled.reason == "proactive_disabled"
+    assert missing_tip.reason == "tip_not_consented"
+
+
 def test_record_massage_interest_persists_state_and_structured_preference(tmp_path) -> None:
     store, account_id = _store(tmp_path)
     _set_city(store, account_id)
@@ -123,6 +136,7 @@ def test_record_massage_interest_persists_state_and_structured_preference(tmp_pa
 def test_record_massage_interest_later_sets_bounded_cooldown_without_memory(tmp_path) -> None:
     store, account_id = _store(tmp_path)
     _set_city(store, account_id)
+    enable_proactive_agent(store, account_id, categories=("tip",))
 
     result = record_massage_interest(store, account_id, choice="later", source={}, now=NOW)
 
@@ -295,6 +309,7 @@ def test_massage_interest_interaction_rejects_unknown_name_and_missing_residence
 def test_proactive_planner_receives_bounded_local_recommendation_state(tmp_path) -> None:
     store, account_id = _store(tmp_path)
     _set_city(store, account_id, "Berlin")
+    enable_proactive_agent(store, account_id, categories=("tip",))
 
     prompt = build_proactive_llm_planner_prompt(store, account_id)
 
@@ -302,6 +317,33 @@ def test_proactive_planner_receives_bounded_local_recommendation_state(tmp_path)
     assert "Wohnort: Berlin" in prompt
     assert "Interesse: unknown" in prompt
     assert "Interaktion erlaubt: ja" in prompt
+
+
+def test_eligible_local_interaction_wakes_idle_proactive_model_planner(tmp_path) -> None:
+    store, account_id = _store(tmp_path)
+    _set_city(store, account_id, "Berlin")
+    enable_proactive_agent(store, account_id, categories=("tip",))
+
+    allowed, reason = should_run_proactive_model_planner(store, account_id)
+
+    assert allowed is True
+    assert reason == "eligible_interaction:massage_interest"
+
+
+def test_eligible_local_interaction_skips_full_memory_candidate_scan(tmp_path, monkeypatch) -> None:
+    store, account_id = _store(tmp_path)
+    _set_city(store, account_id, "Berlin")
+    enable_proactive_agent(store, account_id, categories=("tip",))
+    monkeypatch.setattr(
+        store,
+        "read_memory_entries",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("full memory scan")),
+    )
+
+    allowed, reason = should_run_proactive_model_planner(store, account_id)
+
+    assert allowed is True
+    assert reason == "eligible_interaction:massage_interest"
 
 
 def test_tool_agent_can_queue_allowlisted_massage_interest_interaction(tmp_path) -> None:

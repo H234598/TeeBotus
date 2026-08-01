@@ -71,13 +71,25 @@ def massage_interest_prompt_eligibility(
     now: datetime | None = None,
 ) -> MassagePromptEligibility:
     resolved_now = _utc_now(now)
-    context = massage_interest_context(account_store, account_id, now=resolved_now)
+    state = account_store.read_agent_state(account_id)
+    context = _massage_interest_context_from_state(state)
     if not context.city:
         return MassagePromptEligibility(False, "missing_residence", context)
     if context.interest in {"yes", "no"}:
         return MassagePromptEligibility(False, "interest_known", context)
     if context.interest == "later" and context.next_prompt_at and context.next_prompt_at > resolved_now:
         return MassagePromptEligibility(False, "snoozed", context)
+    proactive = state.get("proactive")
+    if not isinstance(proactive, Mapping) or proactive.get("enabled") is not True:
+        return MassagePromptEligibility(False, "proactive_disabled", context)
+    if proactive.get("paused") is True:
+        return MassagePromptEligibility(False, "proactive_paused", context)
+    consent = state.get("consent")
+    categories = consent.get("categories") if isinstance(consent, Mapping) else None
+    if not isinstance(categories, list) or "tip" not in {
+        str(category or "").strip().casefold() for category in categories
+    }:
+        return MassagePromptEligibility(False, "tip_not_consented", context)
     for item in account_store.read_proactive_outbox(account_id):
         if not isinstance(item, Mapping):
             continue

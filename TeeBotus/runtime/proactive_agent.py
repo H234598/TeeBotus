@@ -947,6 +947,9 @@ def should_run_proactive_model_planner(account_store: AccountStore, account_id: 
     skip_reason = _proactive_planner_skip_reason(state)
     if skip_reason:
         return False, skip_reason
+    massage_interaction = massage_interest_prompt_eligibility(account_store, account_id)
+    if massage_interaction.allowed:
+        return True, f"eligible_interaction:{MASSAGE_INTEREST_INTERACTION}"
     candidates = _proactive_planner_candidates(account_store, account_id)
     if candidates:
         return True, "planner_candidates"
