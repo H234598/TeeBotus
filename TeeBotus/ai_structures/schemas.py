@@ -303,6 +303,7 @@ PROACTIVE_TOOL_ARGUMENTS: dict[str, dict[str, set[str]]] = {
             "expected_response",
             "review_signal",
             "collaboration_marker",
+            "interaction",
             "file",
         },
     },
@@ -319,6 +320,8 @@ PROACTIVE_TOOL_ARGUMENTS: dict[str, dict[str, set[str]]] = {
         "allowed": {"reason"},
     },
 }
+
+PROACTIVE_INTERACTION_NAMES = frozenset({"massage_interest"})
 
 
 class ProactiveToolCallDecision(BaseModel):
@@ -355,6 +358,11 @@ class ProactiveToolCallDecision(BaseModel):
         unknown = sorted(keys - rule["allowed"])
         if unknown:
             raise ValueError(f"unsupported arguments for {self.name}: {', '.join(unknown)}")
+        if self.name == "proactive_queue_message" and "interaction" in self.arguments:
+            interaction = str(self.arguments.get("interaction") or "").strip()
+            if interaction not in PROACTIVE_INTERACTION_NAMES:
+                raise ValueError(f"unsupported proactive interaction: {interaction}")
+            self.arguments["interaction"] = interaction
         return self
 
 

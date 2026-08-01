@@ -18,14 +18,16 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import ValidationError
 
+from TeeBotus.ai_structures.schemas import PROACTIVE_INTERACTION_NAMES
 from TeeBotus.decisions.proactive import parse_proactive_tool_call_decision
 from TeeBotus.core.registration import redact_registration_secrets
 from TeeBotus.runtime.accounts import AccountStore, AccountStoreError, utc_now
-from TeeBotus.runtime.action_buttons import NOTIFICATION_LOUDNESS_BUTTONS
+from TeeBotus.runtime.action_buttons import MASSAGE_INTEREST_BUTTONS, NOTIFICATION_LOUDNESS_BUTTONS
 from TeeBotus.runtime.actions import OutgoingAction, SendAttachment, SendText
 from TeeBotus.runtime.activity_profile import contact_timing_decision
 from TeeBotus.runtime.events import IncomingEvent
 from TeeBotus.runtime.file_artifacts import generated_file_to_outbox_payload, normalize_generated_file
+from TeeBotus.runtime.local_recommendations import MASSAGE_INTEREST_INTERACTION, massage_interest_prompt_eligibility
 from TeeBotus.runtime.message_tracking import MessageTracker, SentMessageRef
 from TeeBotus.runtime.notification_loudness import is_notification_loudness_outbox_item, notification_loudness_outbox_item_is_active
 from TeeBotus.runtime.timezone import configured_timezone, local_now, to_local
@@ -453,6 +455,7 @@ def queue_proactive_message(
     recurrence_anchor_day: int | None = None,
     recurrence_anchor_end_of_month: bool | None = None,
     user_requested: bool = False,
+    interaction: str = "",
 ) -> ProactiveDecision:
     resolved_now = _resolve_proactive_now(now)
     timestamp = resolved_now.isoformat(timespec="seconds")
@@ -464,8 +467,17 @@ def queue_proactive_message(
     raw_recurrence = str(recurrence or "").strip()
     normalized_recurrence = _normalize_recurrence_rule(raw_recurrence)
     normalized_risk_gate = _normalize_risk_gate(risk_gate)
+    normalized_interaction = str(interaction or "").strip()
     if normalized_risk_gate not in PROACTIVE_RISK_GATES:
         return ProactiveDecision(False, "invalid_risk_gate")
+    interaction_decision = _proactive_interaction_eligibility(
+        account_store,
+        account_id,
+        normalized_interaction,
+        now=resolved_now,
+    )
+    if not interaction_decision.allowed:
+        return interaction_decision
     policy_item = {"risk_gate": "none"} if normalized_risk_gate in PROACTIVE_RISK_REVIEW_GATES else {"risk_gate": normalized_risk_gate}
     is_user_requested_reminder = _normalize_bool(user_requested, default=False) and normalized_intent == "user_requested_reminder"
     if is_user_requested_reminder:
@@ -502,6 +514,8 @@ def queue_proactive_message(
     }
     if is_user_requested_reminder:
         payload["user_requested_reminder"] = True
+    if normalized_interaction:
+        payload["interaction"] = normalized_interaction
     if normalized_recurrence:
         payload["recurrence"] = normalized_recurrence
         anchor = parsed_due_at or resolved_now
@@ -524,7 +538,16 @@ def queue_proactive_message(
         if generated_file is None:
             return ProactiveDecision(False, "invalid_file")
         payload["file"] = generated_file_to_outbox_payload(generated_file)
-    with _account_proactive_outbox_lock(account_store, account_id):
+    interaction_lock = account_store.account_memory_lock(account_id) if normalized_interaction else nullcontext()
+    with _account_proactive_outbox_lock(account_store, account_id), interaction_lock:
+        interaction_decision = _proactive_interaction_eligibility(
+            account_store,
+            account_id,
+            normalized_interaction,
+            now=resolved_now,
+        )
+        if not interaction_decision.allowed:
+            return interaction_decision
         final_decision = proactive_policy_decision(
             account_store,
             account_id,
@@ -537,6 +560,23 @@ def queue_proactive_message(
         payload["route"] = final_decision.route or {}
         item_id = account_store.append_proactive_outbox_item(account_id, payload)
     return ProactiveDecision(True, f"{status}:{item_id}", final_decision.route)
+
+
+def _proactive_interaction_eligibility(
+    account_store: AccountStore,
+    account_id: str,
+    interaction: str,
+    *,
+    now: datetime,
+) -> ProactiveDecision:
+    if not interaction:
+        return ProactiveDecision(True, "no_interaction")
+    if interaction not in PROACTIVE_INTERACTION_NAMES:
+        return ProactiveDecision(False, "invalid_interaction")
+    if interaction == MASSAGE_INTEREST_INTERACTION:
+        eligibility = massage_interest_prompt_eligibility(account_store, account_id, now=now)
+        return ProactiveDecision(eligibility.allowed, f"interaction:{eligibility.reason}")
+    return ProactiveDecision(False, "invalid_interaction")
 
 
 def approve_proactive_review_item(
@@ -969,6 +1009,7 @@ def proactive_agent_tool_definitions() -> list[dict[str, Any]]:
                     "expected_response": {"type": "string"},
                     "review_signal": {"type": "string"},
                     "collaboration_marker": {"type": "string"},
+                    "interaction": {"type": "string", "enum": sorted(PROACTIVE_INTERACTION_NAMES)},
                     "file": {
                         "type": "object",
                         "additionalProperties": False,
@@ -1093,7 +1134,7 @@ def apply_proactive_agent_tool_calls(
 def build_proactive_llm_planner_prompt(account_store: AccountStore, account_id: str, *, max_memory_chars: int = 6000) -> str:
     selection = account_store.select_structured_memory(
         account_id,
-        query_text="proaktive Planung Therapie Ziel Aufgabe Follow-up Risiko Schutzfaktor",
+        query_text="proaktive Planung Therapie Ziel Aufgabe Follow-up Risiko Schutzfaktor Wohnort Interesse Freizeit lokale Empfehlung Fortbewegung",
         max_prompt_chars=max_memory_chars,
         max_entry_chars=1200,
     )
@@ -1106,7 +1147,7 @@ def build_proactive_llm_planner_prompt(account_store: AccountStore, account_id: 
             "Erlaubte memory actions:",
             '{"action":"memory","kind":"reflection|summary|next_step|follow_up|homework|treatment_plan|assessment_note|intervention_note|response_note","text":"...","source_memory_ids":["mem_..."],"importance":1}',
             "Erlaubte queue actions:",
-            '{"action":"queue","category":"reminder|task|tip|test|image|analysis|reflection","intent":"...","message_text":"...","reason_memory_ids":["mem_..."],"risk_gate":"none|needs_review|blocked","intervention_type":"...","expected_response":"...","review_signal":"...","file":{"filename":"termin.ics","content_type":"text/calendar","text":"BEGIN:VCALENDAR..."}}',
+            '{"action":"queue","category":"reminder|task|tip|test|image|analysis|reflection","intent":"...","message_text":"...","reason_memory_ids":["mem_..."],"risk_gate":"none|needs_review|blocked","interaction":"massage_interest","intervention_type":"...","expected_response":"...","review_signal":"...","file":{"filename":"termin.ics","content_type":"text/calendar","text":"BEGIN:VCALENDAR..."}}',
             "Erlaubte cancel/snooze actions fuer bestehende queued Outbox-Items:",
             '{"action":"cancel","item_id":"pro_...","reason":"..."}',
             '{"action":"snooze","item_id":"pro_...","due_at":"2026-06-16T10:00:00+00:00","reason":"..."}',
@@ -1114,12 +1155,29 @@ def build_proactive_llm_planner_prompt(account_store: AccountStore, account_id: 
             "- Keine Diagnosen behaupten.",
             "- Keine Krisen-, Suizid- oder Selbstverletzungs-Nachrichten proaktiv vorschlagen; dann action none oder risk_gate needs_review.",
             "- Queue-Vorschlaege brauchen reason_memory_ids.",
+            "- interaction nur verwenden, wenn der lokale Interaktionsstatus sie ausdruecklich erlaubt.",
             "- Cancel/Snooze duerfen nur unten gelistete queued Outbox-IDs betreffen.",
             "- Maximal 5 Entscheidungen.",
             "",
             selection.prompt_text or "Keine nutzbaren Account-Memorys vorhanden.",
             "",
+            _local_recommendation_planner_prompt_text(account_store, account_id),
+            "",
             _proactive_llm_outbox_prompt_text(account_store, account_id),
+        ]
+    )
+
+
+def _local_recommendation_planner_prompt_text(account_store: AccountStore, account_id: str) -> str:
+    eligibility = massage_interest_prompt_eligibility(account_store, account_id)
+    context = eligibility.context
+    return "\n".join(
+        [
+            "Lokaler Interaktionsstatus:",
+            f"- Wohnort: {context.city or 'nicht gespeichert'}",
+            f"- Interesse: {context.interest}",
+            f"- Interaktion erlaubt: {'ja' if eligibility.allowed else 'nein'} ({eligibility.reason})",
+            "- Erlaubte Interaktion bei ja: massage_interest",
         ]
     )
 
@@ -2520,7 +2578,10 @@ def _proactive_item_action(chat_id: str, message_text: str, item: Mapping[str, A
             caption=generated_file.caption or message_text,
             track=True,
         )
-    buttons = NOTIFICATION_LOUDNESS_BUTTONS if is_notification_loudness_outbox_item(item) else ()
+    interaction = str(item.get("interaction") or "").strip()
+    buttons = MASSAGE_INTEREST_BUTTONS if interaction == MASSAGE_INTEREST_INTERACTION else ()
+    if not buttons and is_notification_loudness_outbox_item(item):
+        buttons = NOTIFICATION_LOUDNESS_BUTTONS
     return SendText(chat_id, message_text, track=True, buttons=buttons)
 
 
@@ -3135,6 +3196,7 @@ def _apply_proactive_llm_queue_decision(
             risk_gate=risk_gate,
             planner=planner,
             file=decision.get("file") if isinstance(decision.get("file"), Mapping) else None,
+            interaction=str(decision.get("interaction") or "").strip(),
         )
     except Exception:  # noqa: BLE001 - report persistence failure to planner audit.
         LOGGER.exception("LLM proactive queue persistence failed account=%s", account_id)

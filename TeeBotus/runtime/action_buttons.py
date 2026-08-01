@@ -27,6 +27,12 @@ CRISIS_LOCATION_BUTTONS = (
     MessageButton("Nicht weiterleiten", "/crisis_location_decline"),
 )
 
+MASSAGE_INTEREST_BUTTONS = (
+    MessageButton("Ja, mag ich", "/massage_interest_yes"),
+    MessageButton("Nein", "/massage_interest_no"),
+    MessageButton("Spaeter", "/massage_interest_later"),
+)
+
 NOTIFICATION_LOUDNESS_BUTTONS = (
     MessageButton("Ja, ist laut", "ja, laut"),
     MessageButton("Nein", "nein"),
@@ -102,6 +108,7 @@ __all__ = [
     "EXECUTIVE_EXCLUSION_BUTTONS",
     "LEGAL_CONSENT_BUTTONS",
     "legal_consent_buttons",
+    "MASSAGE_INTEREST_BUTTONS",
     "MEMORY_RESET_BUTTONS",
     "NOTIFICATION_LOUDNESS_BUTTONS",
     "TERMS_DOCUMENT_URL",
