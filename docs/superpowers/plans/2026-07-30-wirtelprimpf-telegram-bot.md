@@ -104,7 +104,7 @@ requirements:
 | Callback-ID | Callback wird als synthetische Nachricht erzeugt; `event_id` verwendet derzeit die Nachrichten-ID. | Callback-Query-ID muss die Idempotenz-ID werden. |
 | Callback-Ack | Polling quittiert Callback Query bereits früh. | Verhalten charakterisieren und gegen spätere Regression schützen; nicht doppelt implementieren. |
 | Botkommandos | Kein `setMyCommands()`-Clientpfad. | Task 8 offen. |
-| Runtimefeatures | Kein generischer Featurevertrag und kein Feature-Lifecycle in `TelegramRuntimeBridge`. | Task 9 offen. |
+| Runtimefeatures | Historisch fehlten Featurevertrag und Lifecycle; aktuell liefern `RuntimeFeature` und `TelegramRuntimeBridge` den generischen Hook samt Start/Stop-Grenze. | Task 9 ist `complete-local-root-review-pending`. |
 | Wirtelprimpf-Paket | Kein `TeeBotus/features/wirtelprimpf/`. | Tasks 10–22 offen. |
 | Verschlüsselung | `EncryptedJsonVault`, accountbezogene `flock`-Locks und zweckgebundene Vaultkeys existieren. | Wiederverwenden; keinen parallelen Kryptostack bauen. |
 | Katalog | Kein Wirtelprimpf-Katalog. | Task 13 muss Release-only-Manifeste statt Git-PNGs verwenden. |
@@ -118,7 +118,7 @@ requirements:
 | 1 | Worktree/Plan/Baseline | `complete-local` | Basis `9c7971c8`; Fullsuite: 5032 passed, 3 skipped, 17 subtests, Exit 0 in 478.18 s; lokales `origin/main` liegt 197 Commits zurück. |
 | 7 | Atomare Account-State-Mutation | `complete-local-root-reviewed` | Replaycommits `248d5412` und `96ffbbd7`; 433 geforderte Tests plus expliziter Primary-Bytevertragstest; Code-Spec und Qualität im Rootreview ohne offene Findings. |
 | 8 | Fotoaction, Kommandos, Callback-Idempotenz | `complete-local-root-reviewed` | Replayquelle `ab276fcc`; aktuelle Integrationsmatrix: 392 passed, 17 subtests; Code-Spec und Qualität im Rootreview ohne Produktcode-Findings. |
-| 9 | Generischer RuntimeFeature-Hook | `pending` | Keine Produktimplementation vorhanden. |
+| 9 | Generischer RuntimeFeature-Hook | `complete-local-root-review-pending` | Replayquelle `f54db8b8`; aktuelle Integrationsmatrix: 749 passed, 17 subtests; alle 6 geänderten Pythonfiles Ruff-grün. |
 | 10 | Config, State, Models, Copy, Beispielinstanz | `pending` | Keine Produktimplementation vorhanden. |
 | 11 | Sicherer Generatorclient | `pending` | Cross-Repo-Vertrag/Fixtures mit Generatortrack synchronisieren. |
 | 12 | Verschlüsselter JobStore/Worker | `pending` | Auf bestehendem Vault/Lock aufbauen. |
@@ -264,12 +264,12 @@ Fixture-Invarianten:
 
 ### Block D – Task 9: RuntimeFeature
 
-- [ ] RED: handled, `None`, Fehlerisolation, Reihenfolge und Lifecycle.
-- [ ] RED: Signal/Matrix ohne Features unverändert.
-- [ ] GREEN: `TeeBotus/features/base.py`, Enginehook, Context und Bridge-Lifecycle.
-- [ ] REFACTOR: kein Wirtelprimpf-Import im Core/Engine.
-- [ ] Engine-/Runnerregressionen, Ruff, mypy.
-- [ ] Kleiner Commit mit Evidenz.
+- [x] RED: handled, `None`, Fehlerisolation, Reihenfolge und Lifecycle.
+- [x] RED: Signal/Matrix ohne Features unverändert.
+- [x] GREEN: `TeeBotus/features/base.py`, Enginehook, Context und Bridge-Lifecycle.
+- [x] REFACTOR: kein Wirtelprimpf-Import im Core/Engine.
+- [x] Engine-/Runnerregressionen und zieldateibezogenes Ruff grün; mypy gemäß Gateentscheidung nicht installiert.
+- [x] Replayquelle `f54db8b8` integriert; aktuelle Pflichtmatrix: 749 passed, 17 subtests; Rootreview ausstehend.
 
 ### Block E – Task 10: Config/State/Copy
 
@@ -334,6 +334,11 @@ Fixture-Invarianten:
 | 2026-08-01 | Task 8 GREEN | Primitiven, Journal und Callback-Ack/-ID | 11 passed | Foto/Commands/Idempotenz |
 | 2026-08-01 | Task 8 Regression | Adapter, Journal, Bot und TelegramRunner | 377 passed, 17 subtests | bestehende Telegrampfade stabil |
 | 2026-08-01 | Task 8 Ruff | alle 7 geänderten Python-/Testdateien | Exit 0 | keine neue Ruff-Schuld |
+| 2026-08-01 | Task 9 RED | `pytest tests/test_runtime_features.py -vv` vor Implementation | erwarteter Collectionfehler: `TeeBotus.features` fehlt | RED bestätigt |
+| 2026-08-01 | Task 9 GREEN | `pytest tests/test_runtime_features.py -q` | 13 passed | Hookvertrag, Fehlerisolation, Flagtreue und Lifecycle |
+| 2026-08-01 | Task 9 Security-Review | Log-Capture für Process/Start/Stop | Secretähnliche Exceptiontexte fehlen in Antwort und Logs; kein `exc_info` | nur Phase, Feature-/Fehlerklasse; Startfehler sanitisiert |
+| 2026-08-01 | Task 9 Regression | RuntimeFeature, EngineIdentity, Bot und TelegramRunner | 518 passed, 17 subtests | leere Featureliste sowie Signal/Matrix stabil |
+| 2026-08-01 | Task 9 Ruff | Featurepaket sowie alle geänderten Runtime-/Testdateien | Exit 0 | keine neue Ruff-Schuld |
 | 2026-08-03 | Integrationsbasis | Fetch, Branch-/Worktree- und Divergenzprüfung | Basis `9c7971c8`; `origin/main@75917fa9` liegt 197 Commits zurück | Worktree `/home/teladi/codex_worktrees/TeeBotus-wirtelprimpf-integration`; Branch `agent/wirtelprimpf-bot-current-main` |
 | 2026-08-03 | Aktuelle Baseline | `.venv/bin/python -m pytest -q -p no:cacheprovider` | Exit 0; 5032 passed, 3 skipped, 17 subtests; 478.18 s | netzisoliert; TeeBotus-Metadaten `1.10.0` |
 | 2026-08-03 | Task 7 Replay | Cherry-pick `12d3e2b3`, danach `c84d6c60` | konfliktfrei; stabiler Task-7-Patch-ID unverändert | `248d5412`, `96ffbbd7` |
@@ -344,6 +349,11 @@ Fixture-Invarianten:
 | 2026-08-03 | Task 8 Regression | fünf geforderte Telegram-Primitiven-/Adapter-/Journal-/Bot-/Runner-Testdateien | Exit 0; 392 passed, 17 subtests; 21.43 s | netzisoliert; `complete-local-root-reviewed` |
 | 2026-08-03 | Task 8 Ruff | alle 7 geänderten Pythonfiles | Exit 0 | keine neue Ruff-Schuld |
 | 2026-08-03 | Tasks 7/8 Rootreview | Code-Spec- und Qualitätsreview | Task 7 sauber; Task 8 ohne Produktcode-Findings; Doku-Finding in Fixrunde 1 geschlossen | beide `complete-local-root-reviewed` |
+| 2026-08-03 | Task 9 Preflight | Engine-/Bot-/Telegram-/Signal-/Matrix-Nachbartests vor Replay | Exit 0; 720 passed, 17 subtests; 54.10 s | netzisolierte Basis `da89c881` |
+| 2026-08-03 | Task 9 Replay | Cherry-pick `f54db8b8` | Konflikte in Engine und Plan semantisch aufgelöst | aktuelle Main-Produkt-/Securitypfade erhalten |
+| 2026-08-03 | Task 9 Konflikt-TDD | aktiver RouteTo-Pending-State gegen Featurepriorität | RED: RouteTo lief vor Feature; GREEN: 1 passed | Feature nach Instruktionsgate, vor generischem RouteTo/LLM; leere Featureliste unverändert |
+| 2026-08-03 | Task 9 Regression | RuntimeFeature, Engine, Bot, TelegramRunner, Signal, Matrix und RouteTo | Exit 0; 749 passed, 17 subtests; 62.18 s | netzisoliert; `complete-local-root-review-pending` |
+| 2026-08-03 | Task 9 Ruff | alle 6 geänderten Pythonfiles | Exit 0 | keine neue Ruff-Schuld |
 
 ## 8. Stop- und Eskalationsbedingungen
 

@@ -30,6 +30,7 @@ from TeeBotus.core.youtube import (
 )
 from TeeBotus.core.call_a_teladi import build_teladi_header, build_teladi_message
 from TeeBotus.embedding.config import EmbeddingConfig, build_account_memory_embedding_provider
+from TeeBotus.features.base import RuntimeFeature
 from TeeBotus.core.local_transcription import LocalTranscriptionError, transcribe_local_audio
 from TeeBotus.core.model_planner import MODEL_PLANNER_COMMAND, MODEL_PLANNER_COMMANDS, build_model_planner_markdown
 from TeeBotus.core.export import ExportError, SUPPORTED_EXPORT_FORMATS, export_account_data_from_store
@@ -146,6 +147,7 @@ YOUTUBE_OPTIONS_FLOW = "youtube_options"
 YOUTUBE_PENDING_STATE_ERROR = "YouTube-Transkript konnte gerade nicht fortgesetzt werden."
 YOUTUBE_JOB_START_ERROR = "Lokale YouTube-Transkription konnte nicht gestartet werden."
 INSTRUCTIONS_STATE_ERROR = "Bot-Einstellungen konnten gerade nicht geladen werden. Bitte spaeter erneut versuchen."
+FEATURE_PROCESSING_ERROR = "Diese Zusatzfunktion konnte gerade nicht verarbeitet werden. Bitte spaeter erneut versuchen."
 ROUTE_TO_STATE_ERROR = "RouteTo konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
 EXECUTIVE_EXCLUSION_FLOW = "executive_exclusion"
 EXECUTIVE_EXCLUSION_CONFIRM = "Du hast angegeben, aktuell Mitglied der Exekutive zu sein. Trifft das zu?"
@@ -265,6 +267,7 @@ class TeeBotusEngine:
         crisis_location_target: CrisisLocationTarget | None = None,
         salon_research_provider: SalonResearchProvider | None = None,
         salon_travel_time_provider: SalonTravelTimeProvider | None = None,
+        runtime_features: Sequence[RuntimeFeature] = (),
     ) -> None:
         self.account_store = account_store
         self.state = state or RuntimeState()
@@ -294,6 +297,7 @@ class TeeBotusEngine:
         )
         self.salon_research_provider = salon_research_provider
         self.salon_travel_time_provider = salon_travel_time_provider or build_default_salon_travel_time_provider()
+        self.runtime_features = tuple(runtime_features)
         self._debug_observation_warning_sent: set[tuple[str, str, str]] = set()
         self._legacy_bot_alias_cache: dict[str, frozenset[str]] = {}
 
@@ -405,6 +409,20 @@ class TeeBotusEngine:
                 )
         if result.handled or result.actions:
             return result
+        instructions: BotInstructions | None = None
+        if self.runtime_features:
+            try:
+                instructions = self._current_instructions()
+            except Exception:  # noqa: BLE001 - one config read must not escape the message loop.
+                LOGGER.exception("Bot instructions lookup failed instance=%s account=%s", event.instance, result.account_id)
+                return EngineResult(
+                    result.account_id,
+                    [SendText(event.chat_id, INSTRUCTIONS_STATE_ERROR, track=False)],
+                    handled=True,
+                )
+            feature_result = self._process_runtime_features(event, result.account_id)
+            if feature_result is not None:
+                return feature_result
         try:
             pending_route_to = self.state.get_pending_flow(
                 event.instance,
@@ -444,15 +462,16 @@ class TeeBotusEngine:
                     )
                 return EngineResult(result.account_id, [SendText(event.chat_id, "RouteTo abgebrochen.", track=False)], handled=True)
             if not command and text and _route_to_pending_context_matches(pending_route_to, event):
-                try:
-                    instructions = self._current_instructions()
-                except Exception:  # noqa: BLE001 - direct route must not consume state without usable instructions.
-                    LOGGER.exception("Bot instructions lookup failed instance=%s account=%s", event.instance, result.account_id)
-                    return EngineResult(
-                        result.account_id,
-                        [SendText(event.chat_id, INSTRUCTIONS_STATE_ERROR, track=False)],
-                        handled=True,
-                    )
+                if instructions is None:
+                    try:
+                        instructions = self._current_instructions()
+                    except Exception:  # noqa: BLE001 - direct route must not consume state without usable instructions.
+                        LOGGER.exception("Bot instructions lookup failed instance=%s account=%s", event.instance, result.account_id)
+                        return EngineResult(
+                            result.account_id,
+                            [SendText(event.chat_id, INSTRUCTIONS_STATE_ERROR, track=False)],
+                            handled=True,
+                        )
                 try:
                     consumed_route_to = self.state.consume_pending_flow(
                         event.instance,
@@ -479,15 +498,16 @@ class TeeBotusEngine:
                     self._route_to_llm_actions(event, result.account_id, str(consumed_route_to.get("target") or ""), text, instructions),
                     handled=True,
                 )
-        try:
-            instructions = self._current_instructions()
-        except Exception:  # noqa: BLE001 - one config read must not escape the message loop.
-            LOGGER.exception("Bot instructions lookup failed instance=%s account=%s", event.instance, result.account_id)
-            return EngineResult(
-                result.account_id,
-                [SendText(event.chat_id, INSTRUCTIONS_STATE_ERROR, track=False)],
-                handled=True,
-            )
+        if instructions is None:
+            try:
+                instructions = self._current_instructions()
+            except Exception:  # noqa: BLE001 - one config read must not escape the message loop.
+                LOGGER.exception("Bot instructions lookup failed instance=%s account=%s", event.instance, result.account_id)
+                return EngineResult(
+                    result.account_id,
+                    [SendText(event.chat_id, INSTRUCTIONS_STATE_ERROR, track=False)],
+                    handled=True,
+                )
         teladi_pending_actions = self._pending_teladi_emergency_actions(event, result.account_id, instructions)
         if teladi_pending_actions is not None:
             return EngineResult(result.account_id, teladi_pending_actions, handled=True)
@@ -1807,6 +1827,34 @@ class TeeBotusEngine:
 
     def cleanup_scope_text(self) -> str:
         return CURRENT_CHAT_CLEANUP_NOTE
+
+    def _process_runtime_features(self, event: IncomingEvent, account_id: str) -> EngineResult | None:
+        if not account_id:
+            return None
+        for feature in self.runtime_features:
+            try:
+                feature_result = feature.process(event, account_id)
+                if feature_result is None:
+                    continue
+                return EngineResult(
+                    account_id,
+                    list(feature_result.actions),
+                    handled=feature_result.handled,
+                    suppress_notification_loudness_prompt=feature_result.suppress_notification_loudness_prompt,
+                )
+            except Exception as exc:  # noqa: BLE001 - an optional feature must not escape the message loop.
+                LOGGER.error(
+                    "Runtime feature failed phase=process feature_type=%s error_type=%s",
+                    type(feature).__name__,
+                    type(exc).__name__,
+                )
+                return EngineResult(
+                    account_id,
+                    [SendText(event.chat_id, FEATURE_PROCESSING_ERROR, track=False)],
+                    handled=True,
+                    suppress_notification_loudness_prompt=True,
+                )
+        return None
 
     def _current_instructions(self) -> BotInstructions:
         if self._instructions is None:

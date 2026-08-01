@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 try:
     import fcntl
@@ -49,6 +49,7 @@ from TeeBotus.core.youtube import (
     transcribe_youtube_video,
 )
 from TeeBotus.handlers import build_reply, is_admin_help_request, should_use_openai
+from TeeBotus.features.base import RuntimeFeature
 from TeeBotus.instructions import BotInstructions, InstructionStore, format_help_text_html, render_template
 from TeeBotus.llm.base import LLMAPIError
 from TeeBotus.openai_client import OpenAIAPIError, OpenAIClient
@@ -1093,6 +1094,7 @@ def build_telegram_runtime_context(
     llm_client: object | None = None,
     llm_enabled_override: bool | str | None = None,
     structured_decision_runner: Callable[[str, type[Any]], Any] | None = None,
+    runtime_features: Sequence[RuntimeFeature] = (),
 ) -> TelegramRuntimeContext:
     instructions = instruction_store.get()
     dispatch_lock = threading.Lock()
@@ -1120,6 +1122,7 @@ def build_telegram_runtime_context(
         bibliothekar_store=bibliothekar_store,
         youtube_job_runner=youtube_job_runner,
         structured_decision_runner=structured_decision_runner,
+        runtime_features=runtime_features,
         background_action_dispatcher=lambda event, actions: _dispatch_modern_telegram_actions(
             api,
             message_tracker,

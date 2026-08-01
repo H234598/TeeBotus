@@ -4,11 +4,12 @@ import logging
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from TeeBotus import __version__
 from TeeBotus.adapters import telegram_runtime
 from TeeBotus.core.version_notifications import notify_recent_telegram_users_for_version
+from TeeBotus.features.base import RuntimeFeature
 from TeeBotus.instructions import InstructionStore
 from TeeBotus.openai_client import OpenAIClient
 from TeeBotus.runtime.accounts import AccountStore, AccountStoreError, InstanceSecretProvider, runtime_secret_provider
@@ -44,12 +45,14 @@ class TelegramRuntimeBridge:
         youtube_job_runner: Any | None = None,
         bot_identity: Any | None = None,
         instruction_store: Any | None = None,
+        runtime_features: Sequence[RuntimeFeature] = (),
     ) -> None:
         if run_config.channel != "telegram":
             raise TelegramRuntimeError(f"unsupported Telegram account channel: {run_config.channel}")
         self.run_config = run_config
         self.api = api
         self.instances_dir = Path(instances_dir)
+        self.runtime_features = tuple(runtime_features)
         instance_dir = self.instances_dir / run_config.instance_name
         data_dir = instance_dir / "data"
         resolved_secret_provider = secret_provider or runtime_secret_provider()
@@ -109,6 +112,7 @@ class TelegramRuntimeBridge:
             llm_client=self.llm_client,
             llm_enabled_override=run_config.llm_enabled,
             structured_decision_runner=self.structured_decision_runner,
+            runtime_features=self.runtime_features,
         )
 
     def refresh_bot_identity_if_missing(self) -> None:
@@ -137,20 +141,46 @@ class TelegramRuntimeBridge:
 
     def run_polling(self, *, stop_event: threading.Event | None = None, poll_timeout: int | None = None, youtube_job_runner: Any | None = None) -> None:
         self.refresh_bot_identity_if_missing()
-        telegram_runtime.run_polling(
-            self.api,
-            self.instruction_store,
-            self.run_config.instance_name,
-            stop_event=stop_event,
-            poll_timeout=poll_timeout or telegram_runtime.MULTI_BOT_POLL_TIMEOUT_SECONDS,
-            token_label=str(self.run_config.slot),
-            openai_api_key=self.run_config.openai_api_key,
-            bot_identity=self.bot_identity,
-            youtube_job_runner=youtube_job_runner,
-            runtime_context=self.context,
-            chat_state=self.chat_state,
-            instances_dir=self.instances_dir,
-        )
+        started_features: list[RuntimeFeature] = []
+        try:
+            for feature in self.runtime_features:
+                try:
+                    feature.start()
+                except Exception as exc:  # noqa: BLE001 - convert provider details to a safe health error.
+                    LOGGER.error(
+                        "Runtime feature lifecycle failed phase=start feature_type=%s error_type=%s",
+                        type(feature).__name__,
+                        type(exc).__name__,
+                    )
+                    raise TelegramRuntimeError(
+                        "Runtime feature startup failed "
+                        f"feature_type={type(feature).__name__} error_type={type(exc).__name__}"
+                    ) from None
+                started_features.append(feature)
+            telegram_runtime.run_polling(
+                self.api,
+                self.instruction_store,
+                self.run_config.instance_name,
+                stop_event=stop_event,
+                poll_timeout=poll_timeout or telegram_runtime.MULTI_BOT_POLL_TIMEOUT_SECONDS,
+                token_label=str(self.run_config.slot),
+                openai_api_key=self.run_config.openai_api_key,
+                bot_identity=self.bot_identity,
+                youtube_job_runner=youtube_job_runner,
+                runtime_context=self.context,
+                chat_state=self.chat_state,
+                instances_dir=self.instances_dir,
+            )
+        finally:
+            for feature in reversed(started_features):
+                try:
+                    feature.stop()
+                except Exception as exc:  # noqa: BLE001 - cleanup failures must not mask polling/startup failures.
+                    LOGGER.error(
+                        "Runtime feature lifecycle failed phase=stop feature_type=%s error_type=%s",
+                        type(feature).__name__,
+                        type(exc).__name__,
+                    )
 
 
 @dataclass
@@ -178,6 +208,7 @@ def build_telegram_runtime_bridge(
     bot_identity: Any | None = None,
     youtube_job_runner: Any | None = None,
     secret_provider: InstanceSecretProvider | None = None,
+    runtime_features: Sequence[RuntimeFeature] = (),
 ) -> TelegramRuntimeBridge:
     run_config = AccountRunConfig(
         instance_name=instance_name,
@@ -209,6 +240,7 @@ def build_telegram_runtime_bridge(
         youtube_job_runner=youtube_job_runner,
         bot_identity=bot_identity,
         instruction_store=instruction_store,
+        runtime_features=runtime_features,
     )
 
 
