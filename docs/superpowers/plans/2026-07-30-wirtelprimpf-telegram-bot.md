@@ -108,7 +108,7 @@ requirements:
 | Mastertask | TeeBotus-Anteil | Status | Gate/Evidenz |
 |---:|---|---|---|
 | 1 | Worktree/Plan/Baseline | `gate_red` | Pytest: 4670 bestanden, 3 übersprungen, 17 Subtests; Ruff: 52 bestehende Fehler; mypy/pip-audit nicht verfügbar. |
-| 7 | Atomare Account-State-Mutation | `pending` | Neue Multiprozess-, Exception- und Collection-Backend-Tests. |
+| 7 | Atomare Account-State-Mutation | `implemented-awaiting-commit` | 7 neue Tests + 631 Nachbartests grün; zieldateibezogenes Ruff grün. |
 | 8 | Fotoaction, Kommandos, Callback-Idempotenz | `pending` | Early-Ack teilweise vorhanden; übrige Fähigkeiten fehlen. |
 | 9 | Generischer RuntimeFeature-Hook | `pending` | Keine Produktimplementation vorhanden. |
 | 10 | Config, State, Models, Copy, Beispielinstanz | `pending` | Keine Produktimplementation vorhanden. |
@@ -224,14 +224,14 @@ Fixture-Invarianten:
 
 ### Block B – Task 7: Atomare Accountmutation
 
-- [ ] RED: Konkurrenztest mit mehreren Prozessen verliert keine Inkremente.
-- [ ] RED: Mutatorexception und ungültiges Rückgabeobjekt verändern Primary/Fallback nicht.
-- [ ] RED: Domainwert wird zurückgegeben; fremde Statekeys bleiben erhalten.
-- [ ] RED: SQLite-/Collectionbackend nutzt dieselbe Sperrgrenze.
-- [ ] GREEN: `_read_agent_state_unlocked()` und `_write_agent_state_unlocked()` extrahieren.
-- [ ] GREEN: `mutate_agent_state()` unter bestehendem Account- und Backendlock.
-- [ ] REFACTOR: keine Wirtelprimpf-Fachlogik in `accounts.py`.
-- [ ] Vollständige AccountStore-Regressionsgruppe, Ruff, mypy.
+- [x] RED: Konkurrenztest mit mehreren Prozessen verliert keine Inkremente.
+- [x] RED: Mutatorexception und ungültiges Rückgabeobjekt verändern Primary/Fallback nicht.
+- [x] RED: Domainwert wird zurückgegeben; fremde Statekeys bleiben erhalten.
+- [x] RED: SQLite-/Collectionbackend nutzt dieselbe Sperrgrenze.
+- [x] GREEN: `_read_agent_state_unlocked()` und `_write_agent_state_unlocked()` extrahiert.
+- [x] GREEN: `mutate_agent_state()` unter bestehendem Account- und Backendlock.
+- [x] REFACTOR: keine Wirtelprimpf-Fachlogik in `accounts.py`.
+- [x] Vollständige AccountStore- und benannte Nachbarregressionsgruppen sowie zieldateibezogenes Ruff grün; mypy gemäß Gateentscheidung nicht installiert.
 - [ ] Kleiner Commit mit Evidenz.
 
 ### Block C – Task 8: Telegram-Primitiven
@@ -301,6 +301,11 @@ Fixture-Invarianten:
 | 2026-08-01 | Baseline | `/home/teladi/.local/bin/ruff check .` | Exit 1; 52 vorbestehende Befunde | Repositorygate rot |
 | 2026-08-01 | Baseline | Python-3.13 `mypy`/`pip_audit` Verfügbarkeit | Module nicht installiert; keine Installation vorgenommen | Gate unvollständig |
 | 2026-08-01 | Gateentscheidung | Root: Entscheidung A | Fortsetzung mit zieldateibezogenem Ruff, fokussierten/Nachbartests und finalem Full-pytest | Tasks 7–14 freigegeben |
+| 2026-08-01 | Task 7 RED | `pytest tests/test_wirtelprimpf_state.py -vv` vor Implementation | 7 erwartete Fehlschläge: `mutate_agent_state` fehlt | RED bestätigt |
+| 2026-08-01 | Task 7 GREEN | `pytest tests/test_wirtelprimpf_state.py -vv` | 7 passed | atomare Mutation |
+| 2026-08-01 | Task 7 Regression | `pytest tests/test_account_store.py -q` | 331 passed | AccountStore |
+| 2026-08-01 | Task 7 Regression | Engine-/Migration-/SQLite-Backup-Nachbartests | 300 passed, 1 skipped | keine Regression sichtbar |
+| 2026-08-01 | Task 7 Ruff | `ruff check TeeBotus/runtime/accounts.py tests/test_wirtelprimpf_state.py` | Exit 0 | keine neue Ruff-Schuld |
 
 ## 8. Stop- und Eskalationsbedingungen
 

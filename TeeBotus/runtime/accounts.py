@@ -22,7 +22,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol
+from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol, TypeVar
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -239,6 +239,8 @@ ACCOUNT_MEMORY_KINDS = frozenset(
         "discharge_plan",
     }
 )
+
+AgentStateMutationResult = TypeVar("AgentStateMutationResult")
 ACCOUNT_MEMORY_STOPWORDS = {
     "aber",
     "alle",
@@ -3959,8 +3961,7 @@ class AccountStore:
     def write_openai_state(self, account_id: str, data: dict[str, Any]) -> None:
         self.write_llm_state(account_id, data)
 
-    @_serialize_account_memory
-    def read_agent_state(self, account_id: str) -> dict[str, Any]:
+    def _read_agent_state_unlocked(self, account_id: str) -> dict[str, Any]:
         account_id = validate_sha512_token(account_id, field_name="account_id")
         if self._account_memory_collection_backend_available():
             path = self.account_dir(account_id) / AGENT_STATE_FILENAME
@@ -3978,13 +3979,35 @@ class AccountStore:
                 raise
         return self._read_json_with_fallback(self.account_dir(account_id) / AGENT_STATE_FILENAME, {}, vault=self.account_memory_vault)
 
-    @_serialize_account_memory
-    def write_agent_state(self, account_id: str, data: dict[str, Any]) -> None:
+    def _write_agent_state_unlocked(self, account_id: str, data: Mapping[str, Any]) -> None:
         account_id = validate_sha512_token(account_id, field_name="account_id")
         if self._account_memory_collection_backend_available():
             self._write_account_json_document(account_id, AGENT_STATE_FILENAME, AGENT_STATE_COLLECTION, dict(data))
             return
         self.account_memory_vault.write_json(self.account_dir(account_id) / AGENT_STATE_FILENAME, dict(data))
+
+    @_serialize_account_memory
+    def read_agent_state(self, account_id: str) -> dict[str, Any]:
+        return self._read_agent_state_unlocked(account_id)
+
+    @_serialize_account_memory
+    def write_agent_state(self, account_id: str, data: dict[str, Any]) -> None:
+        self._write_agent_state_unlocked(account_id, data)
+
+    @_serialize_account_memory
+    def mutate_agent_state(
+        self,
+        account_id: str,
+        mutator: Callable[[dict[str, Any]], tuple[Mapping[str, Any], AgentStateMutationResult]],
+    ) -> AgentStateMutationResult:
+        account_id = validate_sha512_token(account_id, field_name="account_id")
+        current = self._read_agent_state_unlocked(account_id)
+        result = mutator(deepcopy(current))
+        if not isinstance(result, tuple) or len(result) != 2 or not isinstance(result[0], Mapping):
+            raise AccountStoreError("agent state mutator must return (mapping, domain value)")
+        updated, domain_value = result
+        self._write_agent_state_unlocked(account_id, deepcopy(dict(updated)))
+        return domain_value
 
     def instance_json_state_backend_available(self) -> bool:
         return self._account_memory_collection_backend_available()
