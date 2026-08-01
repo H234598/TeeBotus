@@ -54,7 +54,7 @@ from TeeBotus.llm.base import LLMAPIError
 from TeeBotus.openai_client import OpenAIAPIError, OpenAIClient
 from TeeBotus.runtime.accounts import AccountStore, AccountStoreError, InstanceSecretProvider, runtime_secret_provider, telegram_identity_key
 from TeeBotus.runtime.action_buttons import MEMORY_RESET_BUTTONS, YOUTUBE_LOCAL_OPTIONS_BUTTONS, legal_consent_buttons
-from TeeBotus.runtime.actions import DeleteTrackedMessages, ExportFile, MessageButton, NotifyLinkedIdentity, SendAttachment, SendEdit, SendPoll, SendText
+from TeeBotus.runtime.actions import DeleteTrackedMessages, ExportFile, MessageButton, NotifyLinkedIdentity, SendAttachment, SendEdit, SendPhoto, SendPoll, SendText
 from TeeBotus.runtime.admin_accounts import is_runtime_admin_account
 from TeeBotus.runtime.engine import EngineResult, TeeBotusEngine, account_bot_address_names
 from TeeBotus.runtime.jobs import YouTubeTranscriptionJobRunner
@@ -372,6 +372,33 @@ class TelegramAPI:
             params["text"] = text
         self.request("answerCallbackQuery", params)
 
+    def set_my_commands(self, commands: Iterable[tuple[str, str]]) -> None:
+        normalized: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for raw_command, raw_description in commands:
+            command = str(raw_command or "").strip()
+            description = str(raw_description or "").strip()
+            if re.fullmatch(r"[a-z0-9_]{1,32}", command) is None:
+                raise ValueError(f"invalid Telegram command: {command!r}")
+            if command in seen:
+                raise ValueError(f"duplicate Telegram command: {command}")
+            if not 1 <= len(description) <= 256:
+                raise ValueError(f"invalid Telegram command description: {command}")
+            seen.add(command)
+            normalized.append({"command": command, "description": description})
+        if len(normalized) > 100:
+            raise ValueError("Telegram accepts at most 100 commands")
+        self.request(
+            "setMyCommands",
+            {
+                "commands": json.dumps(
+                    normalized,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+            },
+        )
+
     def send_message(
         self,
         chat_id: int,
@@ -477,6 +504,41 @@ class TelegramAPI:
             "sendVoice",
             fields,
             [("voice", filename, content_type, audio)],
+        )
+        result = payload.get("result")
+        if not isinstance(result, dict):
+            return None
+        message_id = result.get("message_id")
+        return int(message_id) if isinstance(message_id, int) else None
+
+    def send_photo(
+        self,
+        chat_id: int | str,
+        data: bytes,
+        filename: str,
+        content_type: str,
+        *,
+        caption: str = "",
+        protect_content: bool = False,
+        has_spoiler: bool = False,
+        disable_notification: bool = False,
+        reply_parameters: str = "",
+    ) -> int | None:
+        fields: dict[str, Any] = {"chat_id": chat_id}
+        if caption:
+            fields["caption"] = caption
+        if protect_content:
+            fields["protect_content"] = "true"
+        if has_spoiler:
+            fields["has_spoiler"] = "true"
+        if disable_notification:
+            fields["disable_notification"] = "true"
+        if reply_parameters:
+            fields["reply_parameters"] = reply_parameters
+        payload = self.request_multipart(
+            "sendPhoto",
+            fields,
+            [("photo", filename, content_type, data)],
         )
         result = payload.get("result")
         if not isinstance(result, dict):
@@ -1600,7 +1662,7 @@ def _with_telegram_reply_context(actions: list[Any], event: IncomingEvent) -> li
     enriched: list[Any] = []
     for action in actions:
         if (
-            isinstance(action, (SendText, SendAttachment, ExportFile))
+            isinstance(action, (SendText, SendAttachment, SendPhoto, ExportFile))
             and action.chat_id == event.chat_id
             and not action.reply_to_ref
         ):
@@ -1808,7 +1870,7 @@ def _dispatch_modern_telegram_actions(
             )
         sent_ref = sent_refs[0]
         if sent_ref is not None:
-            should_track = isinstance(action, (SendText, SendAttachment, SendEdit, SendPoll, ExportFile)) and getattr(action, "track", True)
+            should_track = isinstance(action, (SendText, SendAttachment, SendPhoto, SendEdit, SendPoll, ExportFile)) and getattr(action, "track", True)
             if should_track:
                 action_name = type(action).__name__
                 LOGGER.info(

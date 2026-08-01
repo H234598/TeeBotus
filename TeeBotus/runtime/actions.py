@@ -41,6 +41,20 @@ class SendAttachment:
 
 
 @dataclass(frozen=True)
+class SendPhoto:
+    chat_id: str
+    data: bytes
+    filename: str = "bild.png"
+    content_type: str = "image/png"
+    caption: str = ""
+    protect_content: bool = False
+    has_spoiler: bool = False
+    disable_notification: bool = False
+    track: bool = True
+    reply_to_ref: str = ""
+
+
+@dataclass(frozen=True)
 class DeleteTrackedMessages:
     chat_id: str
     count: int | Literal["all"]
@@ -137,6 +151,7 @@ class NotifyLinkedIdentity:
 OutgoingAction = (
     SendText
     | SendAttachment
+    | SendPhoto
     | DeleteTrackedMessages
     | SendTyping
     | DelaySeconds

@@ -117,7 +117,7 @@ requirements:
 |---:|---|---|---|
 | 1 | Worktree/Plan/Baseline | `complete-local` | Basis `9c7971c8`; Fullsuite: 5032 passed, 3 skipped, 17 subtests, Exit 0 in 478.18 s; lokales `origin/main` liegt 197 Commits zurück. |
 | 7 | Atomare Account-State-Mutation | `complete-local-root-review-pending` | Replaycommits `248d5412` und `96ffbbd7`; 433 geforderte Tests plus expliziter Primary-Bytevertragstest sowie zieldateibezogenes Ruff grün. |
-| 8 | Fotoaction, Kommandos, Callback-Idempotenz | `pending` | Early-Ack teilweise vorhanden; übrige Fähigkeiten fehlen. |
+| 8 | Fotoaction, Kommandos, Callback-Idempotenz | `complete-local-root-review-pending` | Replayquelle `ab276fcc`; aktuelle Integrationsmatrix: 392 passed, 17 subtests; alle 7 geänderten Pythonfiles Ruff-grün. |
 | 9 | Generischer RuntimeFeature-Hook | `pending` | Keine Produktimplementation vorhanden. |
 | 10 | Config, State, Models, Copy, Beispielinstanz | `pending` | Keine Produktimplementation vorhanden. |
 | 11 | Sicherer Generatorclient | `pending` | Cross-Repo-Vertrag/Fixtures mit Generatortrack synchronisieren. |
@@ -254,13 +254,13 @@ Fixture-Invarianten:
 
 ### Block C – Task 8: Telegram-Primitiven
 
-- [ ] RED: `SendPhoto`-Verhalten und Journal-Roundtrip.
-- [ ] RED: Callbacküberlänge, Callback-Event-ID und früher Ack.
-- [ ] RED: `setMyCommands`-Validierung und Serialisierung.
-- [ ] GREEN: Action, Adapter, API und Journal ergänzen.
-- [ ] REFACTOR: bestehende Attachment-/Text-/Replypfade unverändert halten.
-- [ ] Adapter-/Runner-/Journalregressionen, Ruff, mypy.
-- [ ] Kleiner Commit mit Evidenz.
+- [x] RED: `SendPhoto`-Verhalten und Journal-Roundtrip.
+- [x] RED: Callbacküberlänge, Callback-Event-ID und früher Ack.
+- [x] RED: `setMyCommands`-Validierung und Serialisierung.
+- [x] GREEN: Action, Adapter, API und Journal ergänzt.
+- [x] REFACTOR: bestehende Attachment-/Text-/Replypfade unverändert gehalten.
+- [x] Adapter-/Runner-/Journalregressionen und zieldateibezogenes Ruff grün; mypy gemäß Gateentscheidung nicht installiert.
+- [x] Replayquelle `ab276fcc` integriert; aktuelle Pflichtmatrix: 392 passed, 17 subtests; Rootreview ausstehend.
 
 ### Block D – Task 9: RuntimeFeature
 
@@ -330,12 +330,19 @@ Fixture-Invarianten:
 | 2026-08-01 | Task 7 Regression | `pytest tests/test_account_store.py -q` | 331 passed | AccountStore |
 | 2026-08-01 | Task 7 Regression | Engine-/Migration-/SQLite-Backup-Nachbartests | 300 passed, 1 skipped | keine Regression sichtbar |
 | 2026-08-01 | Task 7 Ruff | `ruff check TeeBotus/runtime/accounts.py tests/test_wirtelprimpf_state.py` | Exit 0 | keine neue Ruff-Schuld |
+| 2026-08-01 | Task 8 RED | fokussierte Primitiven-/Journal-/Callbacktests vor Implementation | Collectionfehler: `SendPhoto` fehlt | RED bestätigt |
+| 2026-08-01 | Task 8 GREEN | Primitiven, Journal und Callback-Ack/-ID | 11 passed | Foto/Commands/Idempotenz |
+| 2026-08-01 | Task 8 Regression | Adapter, Journal, Bot und TelegramRunner | 377 passed, 17 subtests | bestehende Telegrampfade stabil |
+| 2026-08-01 | Task 8 Ruff | alle 7 geänderten Python-/Testdateien | Exit 0 | keine neue Ruff-Schuld |
 | 2026-08-03 | Integrationsbasis | Fetch, Branch-/Worktree- und Divergenzprüfung | Basis `9c7971c8`; `origin/main@75917fa9` liegt 197 Commits zurück | Worktree `/home/teladi/codex_worktrees/TeeBotus-wirtelprimpf-integration`; Branch `agent/wirtelprimpf-bot-current-main` |
 | 2026-08-03 | Aktuelle Baseline | `.venv/bin/python -m pytest -q -p no:cacheprovider` | Exit 0; 5032 passed, 3 skipped, 17 subtests; 478.18 s | netzisoliert; TeeBotus-Metadaten `1.10.0` |
 | 2026-08-03 | Task 7 Replay | Cherry-pick `12d3e2b3`, danach `c84d6c60` | konfliktfrei; stabiler Task-7-Patch-ID unverändert | `248d5412`, `96ffbbd7` |
 | 2026-08-03 | Task 7 Regression | `pytest` für Wirtelprimpf-State, AccountStore, Account-Migration und Runtime-State | Exit 0; 433 passed; 33.97 s | `complete-local-root-review-pending` |
 | 2026-08-03 | Task 7 Review-Fixrunde 1 | `pytest -q tests/test_wirtelprimpf_state.py::test_mutation_failure_never_replaces_primary_with_empty_state` | Exit 0; 1 passed | Primary bleibt nach Mutatorausnahme bytegleich, nichtleer und logisch unverändert; kein Produktionscode nötig |
 | 2026-08-03 | Task 7 Qualität | targeted Ruff und `git diff --check` | Exit 0; getrackter Status sauber | keine neue Ruff-Schuld; Rootreview ausstehend |
+| 2026-08-03 | Task 8 Replay | Cherry-pick `ab276fcc` | Konflikte in Runtimeimport, Journaltest und Plan semantisch aufgelöst | aktuelle Main-Sicherheits-/Dispatchersemantik erhalten |
+| 2026-08-03 | Task 8 Regression | fünf geforderte Telegram-Primitiven-/Adapter-/Journal-/Bot-/Runner-Testdateien | Exit 0; 392 passed, 17 subtests; 21.43 s | netzisoliert; `complete-local-root-review-pending` |
+| 2026-08-03 | Task 8 Ruff | alle 7 geänderten Pythonfiles | Exit 0 | keine neue Ruff-Schuld |
 
 ## 8. Stop- und Eskalationsbedingungen
 

@@ -2612,6 +2612,15 @@ class BotTests(unittest.TestCase):
                 return BotInstructions()
 
         api = FakeAPI()
+        operation_order: list[str] = []
+        captured_event_ids: list[str] = []
+        original_answer_callback_query = api.answer_callback_query
+
+        def answer_callback_query(callback_query_id: str, text: str = "") -> None:
+            operation_order.append("ack")
+            original_answer_callback_query(callback_query_id, text)
+
+        api.answer_callback_query = answer_callback_query  # type: ignore[method-assign]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             account_store = AccountStore(root / "accounts", "Demo", StaticSecretProvider(b"e" * 32))
@@ -2631,11 +2640,16 @@ class BotTests(unittest.TestCase):
                 youtube_job_runner=None,
                 bot_identity=BotIdentity(first_name="Mondbot", username="MondBot"),
             )
-            context.engine.process_result = lambda event: EngineResult(  # type: ignore[method-assign]
-                event.account_id,
-                [SendText(event.chat_id, f"got {event.text}")],
-                handled=True,
-            )
+            def process_result(event):  # noqa: ANN001 - test double mirrors the runtime boundary.
+                operation_order.append("engine")
+                captured_event_ids.append(event.event_id)
+                return EngineResult(
+                    event.account_id,
+                    [SendText(event.chat_id, f"got {event.text}")],
+                    handled=True,
+                )
+
+            context.engine.process_result = process_result  # type: ignore[method-assign]
 
             handle_update(
                 api,
@@ -2657,6 +2671,8 @@ class BotTests(unittest.TestCase):
 
         self.assertEqual(api.callback_answers, [("cb-1", "")])
         self.assertEqual(api.sent_messages, [("123", "got ja")])
+        self.assertEqual(operation_order[:2], ["ack", "engine"])
+        self.assertEqual(captured_event_ids, ["telegram:callback:cb-1"])
 
     def test_handle_update_with_runtime_context_logs_tracking_errors(self) -> None:
         from TeeBotus.runtime.actions import SendText

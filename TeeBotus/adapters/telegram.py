@@ -13,6 +13,7 @@ from TeeBotus.runtime.actions import (
     NotifyLinkedIdentity,
     SendAttachment,
     SendEdit,
+    SendPhoto,
     SendPoll,
     SendReaction,
     SendReceipt,
@@ -56,8 +57,13 @@ def telegram_message_to_event(
         identity_key = telegram_identity_key(sender_id, username=sender_username, display_name=sender_name)
     except Exception:
         return None
+    callback_query_id = str(message.get("callback_query_id") or "").strip()
     return IncomingEvent(
-        event_id=f"telegram:{message.get('message_id', '')}",
+        event_id=(
+            f"telegram:callback:{callback_query_id}"
+            if callback_query_id
+            else f"telegram:{message.get('message_id', '')}"
+        ),
         instance=instance_name or instance or "",
         channel="telegram",
         adapter_slot=adapter_slot,
@@ -217,6 +223,28 @@ def send_telegram_actions(api: Any, actions: list[Any]) -> list[int | None]:
                 )
             else:
                 sent.append(api.send_message(action.chat_id, _poll_text_fallback(action.question, answers)))
+        elif isinstance(action, SendPhoto):
+            send_photo = getattr(api, "send_photo", None)
+            if not callable(send_photo):
+                raise RuntimeError("Telegram API does not support sendPhoto")
+            reply_parameters = _telegram_reply_parameters(action.reply_to_ref)
+            kwargs = {
+                "caption": action.caption,
+                "protect_content": action.protect_content,
+                "has_spoiler": action.has_spoiler,
+                "disable_notification": action.disable_notification,
+            }
+            if reply_parameters:
+                kwargs["reply_parameters"] = reply_parameters
+            sent.append(
+                send_photo(
+                    action.chat_id,
+                    action.data,
+                    action.filename,
+                    action.content_type,
+                    **kwargs,
+                )
+            )
         elif isinstance(action, SendAttachment):
             reply_parameters = _telegram_reply_parameters(action.reply_to_ref)
             if action.content_type.startswith("audio/") and hasattr(api, "send_voice"):
@@ -429,7 +457,7 @@ def _telegram_callback_data(text: str) -> str:
     encoded = str(text or "").encode("utf-8")
     if len(encoded) <= 64:
         return str(text or "")
-    return encoded[:64].decode("utf-8", errors="ignore").rstrip()
+    raise ValueError("Telegram callback_data exceeds 64 UTF-8 bytes")
 
 
 def json_dumps(value: Any) -> str:

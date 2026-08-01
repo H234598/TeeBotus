@@ -4,6 +4,8 @@ import multiprocessing
 import threading
 from pathlib import Path
 
+from TeeBotus.runtime.accounts import StaticSecretProvider, telegram_identity_key
+from TeeBotus.runtime.actions import SendPhoto
 from TeeBotus.runtime.engine import EngineResult
 from TeeBotus.runtime.events import IncomingEvent, IncomingLocation
 from TeeBotus.runtime.telegram_dispatch import (
@@ -75,3 +77,41 @@ def test_telegram_dispatch_journal_preserves_location() -> None:
     restored = _deserialize_entry(_serialize_entry(event, EngineResult("", []), set()))
 
     assert restored.event.location == event.location
+
+
+def test_telegram_dispatch_journal_round_trips_protected_photo(tmp_path: Path) -> None:
+    journal = TelegramDispatchJournal(
+        "WirtelprimpfBot",
+        tmp_path,
+        StaticSecretProvider(b"j" * 32),
+    )
+    event = IncomingEvent(
+        event_id="telegram:callback:cb-1",
+        instance="WirtelprimpfBot",
+        channel="telegram",
+        adapter_slot=1,
+        account_id="a" * 128,
+        identity_key=telegram_identity_key(42),
+        chat_id="123",
+        chat_type="private",
+        sender_id="42",
+        text="wp1:token",
+        message_ref="9",
+    )
+    action = SendPhoto(
+        "123",
+        b"photo-bytes",
+        filename="agent.png",
+        caption="Miau",
+        protect_content=True,
+        has_spoiler=True,
+        disable_notification=True,
+        reply_to_ref="9",
+    )
+    journal.create("event-1", event, EngineResult(event.account_id, [action], handled=True))
+
+    restored = journal.load("event-1")
+
+    assert restored is not None
+    assert restored.event.event_id == "telegram:callback:cb-1"
+    assert restored.engine_result.actions == [action]
