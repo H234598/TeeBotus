@@ -17,6 +17,11 @@ MEMORY_RESET_BUTTONS = (
     MessageButton("Nein", "nein"),
 )
 
+EXECUTIVE_EXCLUSION_BUTTONS = (
+    MessageButton("Ja, trifft zu", "/executive_confirm"),
+    MessageButton("Nein", "/executive_decline"),
+)
+
 NOTIFICATION_LOUDNESS_BUTTONS = (
     MessageButton("Ja, ist laut", "ja, laut"),
     MessageButton("Nein", "nein"),
@@ -88,6 +93,7 @@ def text_with_button_fallback(text: str, buttons: Sequence[MessageButton] | None
 __all__ = [
     "ACCOUNT_EDIT_BUTTONS",
     "ACCOUNT_UNLINK_CONFIRM_BUTTONS",
+    "EXECUTIVE_EXCLUSION_BUTTONS",
     "LEGAL_CONSENT_BUTTONS",
     "legal_consent_buttons",
     "MEMORY_RESET_BUTTONS",

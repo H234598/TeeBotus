@@ -33,7 +33,7 @@ from TeeBotus.core.export import ExportError, SUPPORTED_EXPORT_FORMATS, export_a
 from TeeBotus.core.registration import RegistrationAction, parse_registration_intent, redact_registration_secrets
 from TeeBotus.core.program_history import build_program_history_reply, build_program_history_reply_html
 from TeeBotus.core.status import STATUS_COMMAND_ALIASES, build_status_reply, build_status_reply_html
-from TeeBotus.decisions import decide_intent
+from TeeBotus.decisions import decide_executive_occupation, decide_intent, is_executive_occupation_candidate
 from TeeBotus.handlers import ADMIN_FORBIDDEN_TEXT, build_reply, is_admin_help_request, is_program_history_candidate, is_program_history_request
 from TeeBotus.instructions import BotInstructions, render_template
 from TeeBotus.llm.capabilities import LLMCapabilities
@@ -46,6 +46,7 @@ from TeeBotus.runtime.admin_accounts import is_runtime_admin_account
 from TeeBotus.runtime.action_buttons import (
     ACCOUNT_EDIT_BUTTONS,
     ACCOUNT_UNLINK_CONFIRM_BUTTONS,
+    EXECUTIVE_EXCLUSION_BUTTONS,
     legal_consent_buttons,
     MEMORY_RESET_BUTTONS,
     YOUTUBE_LOCAL_OPTIONS_BUTTONS,
@@ -111,6 +112,14 @@ YOUTUBE_PENDING_STATE_ERROR = "YouTube-Transkript konnte gerade nicht fortgesetz
 YOUTUBE_JOB_START_ERROR = "Lokale YouTube-Transkription konnte nicht gestartet werden."
 INSTRUCTIONS_STATE_ERROR = "Bot-Einstellungen konnten gerade nicht geladen werden. Bitte spaeter erneut versuchen."
 ROUTE_TO_STATE_ERROR = "RouteTo konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
+EXECUTIVE_EXCLUSION_FLOW = "executive_exclusion"
+EXECUTIVE_EXCLUSION_CONFIRM = "Du hast angegeben, aktuell Mitglied der Exekutive zu sein. Trifft das zu?"
+EXECUTIVE_EXCLUSION_DECLINED = "Verstanden. Diese Angabe wird nicht gespeichert."
+EXECUTIVE_EXCLUSION_BLOCKED = (
+    "Dieses Angebot ist fuer Mitglieder der Exekutive nicht geeignet. "
+    "Bitte wende dich an eine oertliche psychiatrische oder psychotherapeutische Fachstelle."
+)
+EXECUTIVE_EXCLUSION_STATE_ERROR = "Sicherheitsstatus konnte gerade nicht gelesen oder gespeichert werden. Bitte spaeter erneut versuchen."
 ADMIN_AUTH_FLOW = "admin_auth"
 ADMIN_AUTH_STATE_ERROR = "Adminzugang konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
 ADMIN_AUTH_USAGE = "Nutzung: /admin yes <secret> oder /admin no."
@@ -300,6 +309,17 @@ class TeeBotusEngine:
         result = self.process_identity_flows(event)
         if result.account_id and result.account_id != event.account_id:
             event = event.with_account(result.account_id)
+        if result.suppress_notification_loudness_prompt and (result.handled or result.actions):
+            return result
+        if result.account_id and not result.handled and not result.actions:
+            executive_actions = self._executive_exclusion_actions(event, result.account_id)
+            if executive_actions is not None:
+                return EngineResult(
+                    result.account_id,
+                    executive_actions,
+                    handled=True,
+                    suppress_notification_loudness_prompt=True,
+                )
         proactive_enabled = False
         try:
             proactive_enabled = bool(result.account_id and proactive_agent_instance_enabled(event.instance))
@@ -795,6 +815,9 @@ class TeeBotusEngine:
                 [SendText(event.chat_id, "Accountdaten konnten gerade nicht geladen werden. Bitte spaeter erneut versuchen.", track=False)],
                 handled=True,
             )
+        executive_gate = self._confirmed_executive_gate_result(event, account_id)
+        if executive_gate is not None:
+            return executive_gate
         intent = parse_registration_intent(event.text)
         if intent.action in {
             RegistrationAction.ACCOUNT,
@@ -1894,6 +1917,130 @@ class TeeBotusEngine:
             finally:
                 self.llm_client = original_llm_client
         return self._llm_actions(event, account_id, instructions)
+
+    def _confirmed_executive_gate_result(self, event: IncomingEvent, account_id: str) -> EngineResult | None:
+        try:
+            exclusion = self.account_store.executive_exclusion_state(account_id)
+        except Exception:  # noqa: BLE001 - exclusion state must fail closed before identity commands or observers run.
+            LOGGER.exception("Executive exclusion state lookup failed instance=%s account=%s", event.instance, account_id)
+            return EngineResult(
+                account_id,
+                [SendText(event.chat_id, EXECUTIVE_EXCLUSION_STATE_ERROR, track=False)],
+                handled=True,
+                suppress_notification_loudness_prompt=True,
+            )
+        if not exclusion.excluded:
+            return None
+        try:
+            instructions = self._current_instructions()
+        except Exception:  # noqa: BLE001 - reset remains available only with valid runtime instructions.
+            LOGGER.exception("Bot instructions lookup failed instance=%s account=%s", event.instance, account_id)
+            return EngineResult(
+                account_id,
+                [SendText(event.chat_id, INSTRUCTIONS_STATE_ERROR, track=False)],
+                handled=True,
+                suppress_notification_loudness_prompt=True,
+            )
+        memory_reset_actions = self._memory_reset_actions(event, account_id, instructions)
+        if memory_reset_actions is not None:
+            return EngineResult(
+                account_id,
+                memory_reset_actions,
+                handled=True,
+                suppress_notification_loudness_prompt=True,
+            )
+        return EngineResult(
+            account_id,
+            [SendText(event.chat_id, EXECUTIVE_EXCLUSION_BLOCKED, track=False)],
+            handled=True,
+            suppress_notification_loudness_prompt=True,
+        )
+
+    def _executive_exclusion_actions(self, event: IncomingEvent, account_id: str) -> list[OutgoingAction] | None:
+        command = _command_name(event.text)
+        if command and command not in {"/executive_confirm", "/executive_decline"}:
+            return None
+        conversation_scope = _pending_flow_conversation_scope(event)
+        try:
+            pending = self.state.get_pending_flow(
+                event.instance,
+                account_id,
+                EXECUTIVE_EXCLUSION_FLOW,
+                conversation_scope=conversation_scope,
+            )
+        except Exception:  # noqa: BLE001 - safety confirmation state must fail closed.
+            LOGGER.exception("Executive exclusion pending-state lookup failed instance=%s account=%s", event.instance, account_id)
+            return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_STATE_ERROR, track=False)]
+        if pending is not None:
+            if not _pending_flow_matches_event(pending, event):
+                return None
+            if command == "/executive_confirm":
+                try:
+                    self.account_store.confirm_executive_exclusion(
+                        account_id,
+                        occupation=str(pending.get("occupation") or ""),
+                        source=event.channel,
+                    )
+                    self.state.pop_pending_flow(
+                        event.instance,
+                        account_id,
+                        EXECUTIVE_EXCLUSION_FLOW,
+                        conversation_scope=conversation_scope,
+                    )
+                except Exception:  # noqa: BLE001 - confirmation must never claim success after persistence failure.
+                    LOGGER.exception("Executive exclusion confirmation failed instance=%s account=%s", event.instance, account_id)
+                    return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_STATE_ERROR, track=False)]
+                return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_BLOCKED, track=False)]
+            if command == "/executive_decline":
+                try:
+                    popped = self.state.pop_pending_flow(
+                        event.instance,
+                        account_id,
+                        EXECUTIVE_EXCLUSION_FLOW,
+                        conversation_scope=conversation_scope,
+                    )
+                except Exception:  # noqa: BLE001 - cancellation must fail closed when state is unavailable.
+                    LOGGER.exception("Executive exclusion cancellation failed instance=%s account=%s", event.instance, account_id)
+                    return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_STATE_ERROR, track=False)]
+                if popped is None:
+                    return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_STATE_ERROR, track=False)]
+                return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_DECLINED, track=False)]
+            return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_CONFIRM, buttons=EXECUTIVE_EXCLUSION_BUTTONS, track=False)]
+        if (
+            not event.is_private
+            or self.structured_decision_runner is None
+            or not is_executive_occupation_candidate(event.text)
+        ):
+            return None
+        try:
+            decision = decide_executive_occupation(event.text, model_runner=self.structured_decision_runner)
+        except Exception as exc:  # noqa: BLE001 - optional classifier failure must fall through to normal chat.
+            LOGGER.warning(
+                "Executive occupation decision unavailable instance=%s account=%s error=%s",
+                event.instance,
+                account_id,
+                type(exc).__name__,
+            )
+            return None
+        if not decision.is_executive:
+            return None
+        try:
+            self.state.set_pending_flow(
+                event.instance,
+                account_id,
+                EXECUTIVE_EXCLUSION_FLOW,
+                {
+                    "channel": event.channel,
+                    "chat_id": event.chat_id,
+                    "identity_key": event.identity_key,
+                    "occupation": decision.occupation,
+                },
+                conversation_scope=conversation_scope,
+            )
+        except Exception:  # noqa: BLE001 - confirmation must not be offered without matching state.
+            LOGGER.exception("Executive exclusion pending-state setup failed instance=%s account=%s", event.instance, account_id)
+            return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_STATE_ERROR, track=False)]
+        return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_CONFIRM, buttons=EXECUTIVE_EXCLUSION_BUTTONS, track=False)]
 
     def _memory_reset_actions(self, event: IncomingEvent, account_id: str, instructions: BotInstructions) -> list[OutgoingAction] | None:
         def pop_memory_reset() -> bool:

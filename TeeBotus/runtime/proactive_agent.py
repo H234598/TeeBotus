@@ -1276,6 +1276,11 @@ def proactive_policy_decision(
     exclude_item_id: str = "",
     item: Mapping[str, Any] | None = None,
 ) -> ProactiveDecision:
+    try:
+        if account_store.executive_exclusion_state(account_id).excluded:
+            return ProactiveDecision(False, "executive_excluded")
+    except Exception:  # noqa: BLE001 - unavailable exclusion state must stop outbound contact.
+        return ProactiveDecision(False, "executive_exclusion_state_unavailable")
     if is_notification_loudness_outbox_item(item):
         route = _normalize_proactive_route(_item_route(item or {}))
         if route is None:

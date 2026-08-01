@@ -339,6 +339,14 @@ class LegalConsentState:
     terms_accepted: bool = False
 
 
+@dataclass(frozen=True)
+class ExecutiveExclusionState:
+    excluded: bool = False
+    occupation: str = ""
+    confirmed_at: str = ""
+    source: str = ""
+
+
 class InstanceSecretProvider(Protocol):
     """Provider for per-instance secrets used by account authentication/storage."""
 
@@ -2877,7 +2885,8 @@ class AccountStore:
             self.write_memory_entries(account_id, [])
             self.write_memory_index(account_id, reset_index)
             self.clear_privacy_confirmation(account_id)
-        except Exception:  # noqa: BLE001 - restore memory and privacy state before surfacing reset failure.
+            self.clear_executive_exclusion(account_id)
+        except Exception:  # noqa: BLE001 - restore memory and profile state before surfacing reset failure.
             rollback_errors: list[Exception] = []
             for restore in (
                 lambda: self.write_memory_entries(account_id, previous_rows),
@@ -2890,7 +2899,7 @@ class AccountStore:
                     rollback_errors.append(rollback_exc)
             if rollback_errors:
                 raise AccountStoreError(
-                    "account memory reset rollback failed; memory and privacy metadata may be inconsistent"
+                    "account memory reset rollback failed; memory and profile metadata may be inconsistent"
                 ) from rollback_errors[0]
             raise
 
@@ -2970,6 +2979,71 @@ class AccountStore:
             self._upsert_account_index(profile)
         except Exception:
             self._restore_identity_metadata(snapshot, operation="privacy confirmation clear")
+            raise
+
+    @_serialize_identity_map
+    def executive_exclusion_state(self, account_id: str) -> ExecutiveExclusionState:
+        account_id = validate_sha512_token(account_id, field_name="account_id")
+        self._ensure_account_resolvable(account_id)
+        profile = self._read_account_profile(account_id)
+        safety = profile.get("safety")
+        if not isinstance(safety, dict):
+            return ExecutiveExclusionState()
+        exclusion = safety.get("executive_exclusion")
+        if not isinstance(exclusion, dict):
+            return ExecutiveExclusionState()
+        return ExecutiveExclusionState(
+            excluded=bool(exclusion.get("confirmed")),
+            occupation=str(exclusion.get("occupation") or "").strip()[:120],
+            confirmed_at=str(exclusion.get("confirmed_at") or "").strip(),
+            source=str(exclusion.get("source") or "").strip()[:120],
+        )
+
+    @_serialize_identity_map
+    def confirm_executive_exclusion(self, account_id: str, *, occupation: str = "", source: str = "") -> None:
+        account_id = validate_sha512_token(account_id, field_name="account_id")
+        self._ensure_account_resolvable(account_id)
+        profile = self._read_account_profile(account_id)
+        safety = profile.get("safety")
+        if not isinstance(safety, dict):
+            safety = {}
+        timestamp = utc_now()
+        safety["executive_exclusion"] = {
+            "confirmed": True,
+            "confirmed_at": timestamp,
+            "occupation": str(occupation or "").strip()[:120],
+            "source": str(source or "").strip()[:120],
+        }
+        profile["safety"] = safety
+        profile["updated_at"] = timestamp
+        snapshot = self._snapshot_identity_metadata((account_id,))
+        try:
+            self._write_account_profile(account_id, profile)
+            self._upsert_account_index(profile)
+        except Exception:
+            self._restore_identity_metadata(snapshot, operation="executive exclusion confirmation")
+            raise
+
+    @_serialize_identity_map
+    def clear_executive_exclusion(self, account_id: str) -> None:
+        account_id = validate_sha512_token(account_id, field_name="account_id")
+        self._ensure_account_resolvable(account_id)
+        profile = self._read_account_profile(account_id)
+        safety = profile.get("safety")
+        if not isinstance(safety, dict) or "executive_exclusion" not in safety:
+            return
+        snapshot = self._snapshot_identity_metadata((account_id,))
+        try:
+            safety.pop("executive_exclusion", None)
+            if safety:
+                profile["safety"] = safety
+            else:
+                profile.pop("safety", None)
+            profile["updated_at"] = utc_now()
+            self._write_account_profile(account_id, profile)
+            self._upsert_account_index(profile)
+        except Exception:
+            self._restore_identity_metadata(snapshot, operation="executive exclusion clear")
             raise
 
     @_serialize_account_memory
