@@ -124,7 +124,7 @@ def validate_salon_research_payload(
             continue
         if contact_source_url not in citation_urls or quality_source_url not in citation_urls:
             continue
-        if _url_host(contact_source_url) == _url_host(quality_source_url):
+        if not _valid_quality_source_pair(contact_source_url, quality_source_url):
             continue
         identity = (name.casefold(), address.casefold())
         if identity in seen:
@@ -310,7 +310,7 @@ def _cached_salon_candidate(row: Mapping[str, Any], city: str) -> SalonCandidate
         return None
     if candidate_city.casefold() != city.casefold() or not _valid_phone(phone) or not _valid_email(email):
         return None
-    if _url_host(contact_source_url) == _url_host(quality_source_url):
+    if not _valid_quality_source_pair(contact_source_url, quality_source_url):
         return None
     return SalonCandidate(
         name=name,
@@ -340,6 +340,14 @@ def _url_host(url: str) -> str:
         return str(urlsplit(url).hostname or "").casefold().removeprefix("www.")
     except ValueError:
         return ""
+
+
+def _valid_quality_source_pair(contact_url: str, quality_url: str) -> bool:
+    contact_host = _url_host(contact_url)
+    quality_host = _url_host(quality_url)
+    if not contact_host or not quality_host or contact_host == quality_host:
+        return False
+    return quality_host != "openstreetmap.org" and not quality_host.endswith(".openstreetmap.org")
 
 
 def _bounded_text(value: object, limit: int) -> str:
