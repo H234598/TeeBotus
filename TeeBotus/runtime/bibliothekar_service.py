@@ -362,16 +362,16 @@ class HaystackBibliothekarBackend:
             return
         try:
             document_store.delete_documents(document_ids=stale_ids)
-        except AttributeError:
-            return
+        except AttributeError as exc:
+            raise RuntimeError("document store cannot delete stale documents") from exc
         except TypeError:
             document_store.delete_documents(stale_ids)
 
     def _existing_documents_for_cleanup(self, document_store: Any) -> list[Any]:
         try:
             existing = document_store.filter_documents(filters=self._instance_document_store_filter())
-        except AttributeError:
-            return []
+        except AttributeError as exc:
+            raise RuntimeError("document store cannot list documents for cleanup") from exc
         except TypeError:
             return self._unfiltered_cleanup_documents(document_store)
         except Exception:
@@ -383,10 +383,8 @@ class HaystackBibliothekarBackend:
     def _unfiltered_cleanup_documents(self, document_store: Any) -> list[Any]:
         try:
             return list(document_store.filter_documents() or [])
-        except AttributeError:
-            return []
-        except Exception:
-            return []
+        except AttributeError as exc:
+            raise RuntimeError("document store cannot list documents for cleanup") from exc
 
     def _chunks_from_document_store(self, document_store: Any, *, filters: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
         try:

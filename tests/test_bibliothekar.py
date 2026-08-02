@@ -1364,6 +1364,80 @@ def test_haystack_backend_rebuild_removes_stale_document_store_chunks(tmp_path):
     assert "therapie.txt" in selection.prompt_text
 
 
+def test_haystack_rebuild_fails_closed_when_cleanup_listing_fails(tmp_path):
+    class ListingFailingStore:
+        def __init__(self):
+            self.write_attempts = 0
+
+        def filter_documents(self, **_kwargs):
+            raise RuntimeError("qdrant listing unavailable")
+
+        def write_documents(self, _documents, **_kwargs):
+            self.write_attempts += 1
+
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    store.library_dir.mkdir(parents=True)
+    (store.library_dir / "therapie.txt").write_text("Depression Therapie Aktivierung.", encoding="utf-8")
+    document_store = ListingFailingStore()
+    backend = HaystackBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+        fallback_store=store,
+        document_store_factory=lambda: document_store,
+        document_class=FakeDocument,
+    )
+
+    try:
+        backend.rebuild()
+    except RuntimeError as exc:
+        assert str(exc) == "qdrant listing unavailable"
+    else:
+        raise AssertionError("unknown remote cleanup state must fail closed")
+
+    assert document_store.write_attempts == 0
+    assert backend._sync_state.dirty is True
+
+
+def test_haystack_rebuild_fails_closed_when_stale_documents_cannot_be_deleted(tmp_path):
+    class NoDeleteStore:
+        def __init__(self):
+            self.documents = [
+                FakeDocument(
+                    content="Veraltete Quelle",
+                    id="stale-own-chunk",
+                    meta={"chunk_id": "stale-own-chunk", "instance_name": "Depressionsbot"},
+                )
+            ]
+
+        def filter_documents(self, **_kwargs):
+            return list(self.documents)
+
+        def write_documents(self, documents, **_kwargs):
+            self.documents.extend(documents)
+
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    store.library_dir.mkdir(parents=True)
+    (store.library_dir / "therapie.txt").write_text("Depression Therapie Aktivierung.", encoding="utf-8")
+    document_store = NoDeleteStore()
+    backend = HaystackBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+        fallback_store=store,
+        document_store_factory=lambda: document_store,
+        document_class=FakeDocument,
+    )
+
+    try:
+        backend.rebuild()
+    except RuntimeError as exc:
+        assert "cannot delete stale documents" in str(exc)
+    else:
+        raise AssertionError("stale remote documents without delete support must fail closed")
+
+    assert backend._sync_state.dirty is True
+    assert [document.id for document in document_store.documents] == ["stale-own-chunk"]
+
+
 def test_haystack_backend_rebuild_removes_stale_chunks_when_instance_filter_returns_empty(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
