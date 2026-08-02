@@ -32,6 +32,7 @@ from TeeBotus.runtime.actions import DelaySeconds, DeleteTrackedMessages, Export
 from TeeBotus.runtime.admin_accounts import is_runtime_admin_account
 from TeeBotus.runtime.status_auth import authorize_status_recipient, status_auth_instance_protected, status_auth_state_authorized
 from TeeBotus.runtime.engine import (
+    ACCOUNT_EDIT_STATE_ERROR,
     MEMORY_PAGE_LIMIT_NOTE,
     TELADI_EMERGENCY_CHAT_ID,
     TeeBotusEngine,
@@ -808,13 +809,48 @@ def test_account_edit_pending_lookup_failure_is_user_visible(tmp_path, monkeypat
     assert result.actions[0].text == "Account-Bearbeitung konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
 
 
+def test_account_edit_does_not_overwrite_replaced_state_during_step_change(tmp_path, monkeypatch):
+    account_store = store(tmp_path)
+    engine = TeeBotusEngine(account_store=account_store)
+    identity = telegram_identity_key(1)
+    engine.process_identity_flows(event(identity, "/account_edit"))
+    account_id = account_store.get_account_for_identity(identity)
+    assert account_id is not None
+    original_get = engine.state.get_pending_flow
+    replaced = False
+
+    def replace_after_get(*args, **kwargs):
+        nonlocal replaced
+        pending = original_get(*args, **kwargs)
+        if args[2] == "account_edit" and pending is not None and not replaced:
+            replaced = True
+            engine.state.set_pending_flow(
+                "Depressionsbot",
+                account_id,
+                "account_edit",
+                {**pending, "generation": "replacement"},
+                conversation_scope=kwargs.get("conversation_scope", ""),
+            )
+        return pending
+
+    monkeypatch.setattr(engine.state, "get_pending_flow", replace_after_get)
+
+    result = engine.process_identity_flows(event(identity, "unlink"))
+
+    assert result.actions[0].text == ACCOUNT_EDIT_STATE_ERROR
+    replacement = original_get("Depressionsbot", account_id, "account_edit")
+    assert replacement is not None
+    assert replacement["generation"] == "replacement"
+    assert replacement["step"] == "start"
+
+
 def test_account_edit_cancel_does_not_claim_success_when_pending_state_disappears(tmp_path, monkeypatch):
     account_store = store(tmp_path)
     engine = TeeBotusEngine(account_store=account_store)
     identity = telegram_identity_key(1)
     engine.process_identity_flows(event(identity, "/account_edit"))
 
-    monkeypatch.setattr(engine.state, "pop_pending_flow", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(engine.state, "consume_pending_flow", lambda *_args, **_kwargs: None)
 
     result = engine.process_identity_flows(event(identity, "nein"))
 
@@ -835,7 +871,7 @@ def test_account_edit_pending_flow_accepts_cancel_command(tmp_path):
     assert engine.state.get_pending_flow("Depressionsbot", account_id, "account_edit") is None
 
 
-def test_account_edit_rotation_requires_pending_pop(tmp_path, monkeypatch):
+def test_account_edit_rotation_requires_pending_consume(tmp_path, monkeypatch):
     account_store = store(tmp_path)
     engine = TeeBotusEngine(account_store=account_store)
     identity = telegram_identity_key(1)
@@ -846,7 +882,7 @@ def test_account_edit_rotation_requires_pending_pop(tmp_path, monkeypatch):
         rotate_calls.append(account_id)
         return account_id, "new-secret"
 
-    monkeypatch.setattr(engine.state, "pop_pending_flow", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(engine.state, "consume_pending_flow", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(account_store, "rotate_secret", rotate_secret)
 
     result = engine.process_identity_flows(event(identity, "rotate"))
@@ -855,7 +891,7 @@ def test_account_edit_rotation_requires_pending_pop(tmp_path, monkeypatch):
     assert rotate_calls == []
 
 
-def test_account_edit_unlink_requires_pending_pop(tmp_path, monkeypatch):
+def test_account_edit_unlink_requires_pending_consume(tmp_path, monkeypatch):
     account_store = store(tmp_path)
     engine = TeeBotusEngine(account_store=account_store)
     identity = telegram_identity_key(1)
@@ -863,7 +899,7 @@ def test_account_edit_unlink_requires_pending_pop(tmp_path, monkeypatch):
     engine.process_identity_flows(event(identity, "/account_edit"))
     engine.process_identity_flows(event(identity, "unlink"))
 
-    monkeypatch.setattr(engine.state, "pop_pending_flow", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(engine.state, "consume_pending_flow", lambda *_args, **_kwargs: None)
 
     result = engine.process_identity_flows(event(identity, "ja"))
 
@@ -882,20 +918,20 @@ def test_account_edit_unknown_step_does_not_claim_reset_when_state_disappears(tm
         "account_edit",
         {"step": "unexpected", "chat_id": "chat-1", "channel": "telegram", "identity_key": identity},
     )
-    monkeypatch.setattr(engine.state, "pop_pending_flow", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(engine.state, "consume_pending_flow", lambda *_args, **_kwargs: None)
 
     result = engine.process_identity_flows(event(identity, "weiter"))
 
     assert result.actions[0].text == "Account-Bearbeitung konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
 
 
-def test_account_edit_rotation_stops_on_pending_cleanup_failure(tmp_path, monkeypatch):
+def test_account_edit_rotation_stops_on_pending_consume_failure(tmp_path, monkeypatch):
     account_store = store(tmp_path)
     engine = TeeBotusEngine(account_store=account_store)
     identity = telegram_identity_key(1)
     engine.process_identity_flows(event(identity, "/account_edit"))
     rotate_calls = []
-    monkeypatch.setattr(engine.state, "pop_pending_flow", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("flow cleanup unavailable")))
+    monkeypatch.setattr(engine.state, "consume_pending_flow", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("flow cleanup unavailable")))
     monkeypatch.setattr(account_store, "rotate_secret", lambda account_id: rotate_calls.append(account_id))
 
     result = engine.process_identity_flows(event(identity, "rotate"))
@@ -904,14 +940,14 @@ def test_account_edit_rotation_stops_on_pending_cleanup_failure(tmp_path, monkey
     assert rotate_calls == []
 
 
-def test_account_edit_unlink_stops_on_pending_cleanup_failure(tmp_path, monkeypatch):
+def test_account_edit_unlink_stops_on_pending_consume_failure(tmp_path, monkeypatch):
     account_store = store(tmp_path)
     engine = TeeBotusEngine(account_store=account_store)
     identity = telegram_identity_key(1)
     account_id = account_store.resolve_or_create_account(identity)
     engine.process_identity_flows(event(identity, "/account_edit"))
     engine.process_identity_flows(event(identity, "unlink"))
-    monkeypatch.setattr(engine.state, "pop_pending_flow", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("flow cleanup unavailable")))
+    monkeypatch.setattr(engine.state, "consume_pending_flow", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("flow cleanup unavailable")))
 
     result = engine.process_identity_flows(event(identity, "ja"))
 
@@ -937,7 +973,7 @@ def test_account_edit_unlink_confirmation_setup_failure_keeps_start_flow(tmp_pat
     identity = telegram_identity_key(1)
     account_id = account_store.resolve_or_create_account(identity)
     engine.process_identity_flows(event(identity, "/account_edit"))
-    monkeypatch.setattr(engine.state, "set_pending_flow", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("flow setup unavailable")))
+    monkeypatch.setattr(engine.state, "replace_pending_flow", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("flow setup unavailable")))
 
     result = engine.process_identity_flows(event(identity, "unlink"))
 

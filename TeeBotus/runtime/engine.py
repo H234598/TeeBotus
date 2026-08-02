@@ -1271,35 +1271,37 @@ class TeeBotusEngine:
         cancel_words = {"nein", "no", "cancel", "abbrechen", "stop"}
         yes_words = {"ja", "yes", "confirm", "bestätigen", "bestaetigen"}
 
-        def pop_account_edit() -> tuple[bool, dict[str, object] | None]:
+        def consume_account_edit() -> tuple[bool, dict[str, object] | None]:
             try:
-                popped = self.state.pop_pending_flow(
+                consumed = self.state.consume_pending_flow(
                     event.instance,
                     account_id,
                     "account_edit",
+                    expected=pending,
                     conversation_scope=_pending_flow_conversation_scope(event),
                 )
             except Exception:  # noqa: BLE001 - account edit state failures must fail closed.
                 LOGGER.exception("Account edit pending-state removal failed instance=%s account=%s", event.instance, account_id)
                 return False, None
-            if popped is None:
+            if consumed is None:
                 LOGGER.error("Account edit pending state disappeared instance=%s account=%s", event.instance, account_id)
                 return False, None
-            return True, popped
+            return True, consumed
 
         if _command_name(event.text) == "/cancel" or text in cancel_words:
-            popped, _removed = pop_account_edit()
+            popped, _removed = consume_account_edit()
             if not popped:
                 return EngineResult(account_id, [SendText(event.chat_id, ACCOUNT_EDIT_STATE_ERROR, track=False)], handled=True)
             return EngineResult(account_id, [SendText(event.chat_id, "Okay, ich trenne nichts.", track=False)], handled=True)
         if step == "start":
             if text in {"unlink", "trennen", "kanal trennen", "diesen kanal trennen"}:
                 try:
-                    self.state.set_pending_flow(
+                    replaced = self.state.replace_pending_flow(
                         event.instance,
                         account_id,
                         "account_edit",
-                        {
+                        expected=pending,
+                        payload={
                             "step": "confirm_unlink",
                             "chat_id": event.chat_id,
                             "channel": event.channel,
@@ -1314,6 +1316,8 @@ class TeeBotusEngine:
                         [SendText(event.chat_id, "Account-Bearbeitung konnte gerade nicht gestartet werden. Bitte spaeter erneut versuchen.", track=False)],
                         handled=True,
                     )
+                if not replaced:
+                    return EngineResult(account_id, [SendText(event.chat_id, ACCOUNT_EDIT_STATE_ERROR, track=False)], handled=True)
                 return EngineResult(
                     account_id,
                     [
@@ -1327,7 +1331,7 @@ class TeeBotusEngine:
                     handled=True,
                 )
             if text in {"rotate", "rotate_secret", "secret", "secret rotieren"}:
-                popped, _removed = pop_account_edit()
+                popped, _removed = consume_account_edit()
                 if not popped:
                     return EngineResult(account_id, [SendText(event.chat_id, ACCOUNT_EDIT_STATE_ERROR, track=False)], handled=True)
                 try:
@@ -1348,7 +1352,7 @@ class TeeBotusEngine:
             )
         if step == "confirm_unlink":
             if text in yes_words:
-                popped, _removed = pop_account_edit()
+                popped, _removed = consume_account_edit()
                 if not popped:
                     return EngineResult(account_id, [SendText(event.chat_id, ACCOUNT_EDIT_STATE_ERROR, track=False)], handled=True)
                 try:
@@ -1368,7 +1372,7 @@ class TeeBotusEngine:
                 [SendText(event.chat_id, "Bitte bestaetige oder brich ab.", track=False, buttons=ACCOUNT_UNLINK_CONFIRM_BUTTONS)],
                 handled=True,
             )
-        popped, _removed = pop_account_edit()
+        popped, _removed = consume_account_edit()
         if not popped:
             return EngineResult(account_id, [SendText(event.chat_id, ACCOUNT_EDIT_STATE_ERROR, track=False)], handled=True)
         return EngineResult(account_id, [SendText(event.chat_id, "Account-Bearbeitung wurde zurückgesetzt.", track=False)], handled=True)

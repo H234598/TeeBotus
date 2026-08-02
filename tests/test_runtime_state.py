@@ -1262,6 +1262,23 @@ def test_runtime_state_store_does_not_consume_replaced_pending_flow(tmp_path):
     assert state.get_pending_flow("Bot", ACCOUNT_ID, "route") == {"step": "replacement"}
 
 
+def test_runtime_state_store_does_not_replace_changed_pending_flow(tmp_path):
+    state = RuntimeStateStore(tmp_path / "Bot" / "data", instance_name="Bot", secret_provider=StaticSecretProvider(b"s" * 32))
+    state.set_pending_flow("Bot", ACCOUNT_ID, "route", {"step": "first"})
+    expected = state.get_pending_flow("Bot", ACCOUNT_ID, "route")
+    assert expected == {"step": "first"}
+
+    state.set_pending_flow("Bot", ACCOUNT_ID, "route", {"step": "replacement"})
+
+    assert state.replace_pending_flow("Bot", ACCOUNT_ID, "route", expected=expected, payload={"step": "next"}) is False
+    assert state.get_pending_flow("Bot", ACCOUNT_ID, "route") == {"step": "replacement"}
+
+    expected_replacement = state.get_pending_flow("Bot", ACCOUNT_ID, "route")
+    assert expected_replacement is not None
+    assert state.replace_pending_flow("Bot", ACCOUNT_ID, "route", expected=expected_replacement, payload={"step": "next"}) is True
+    assert state.get_pending_flow("Bot", ACCOUNT_ID, "route") == {"step": "next"}
+
+
 def test_runtime_state_store_expires_stale_pending_flows(tmp_path, monkeypatch):
     import TeeBotus.runtime.state as state_module
 
