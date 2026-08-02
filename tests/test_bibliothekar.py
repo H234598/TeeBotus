@@ -677,6 +677,16 @@ def test_bibliothekar_read_json_refuses_symlinked_external_index(tmp_path):
     assert bibliothekar_module._read_json(index_path) is None
 
 
+def test_bibliothekar_read_json_refuses_index_beneath_symlinked_external_parent(tmp_path):
+    outside_dir = tmp_path / "outside-meta"
+    outside_dir.mkdir()
+    (outside_dir / "index.json").write_text('{"schema_version": 6}', encoding="utf-8")
+    linked_parent = tmp_path / "linked-meta"
+    linked_parent.symlink_to(outside_dir, target_is_directory=True)
+
+    assert bibliothekar_module._read_json(linked_parent / "index.json") is None
+
+
 def test_bibliothekar_storage_refuses_symlinked_external_metadata_directory(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

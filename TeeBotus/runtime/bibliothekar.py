@@ -556,20 +556,25 @@ def _open_library_document(path: Path, library_dir: Path) -> Iterator[tuple[Bina
 
 @contextlib.contextmanager
 def _open_regular_file_nofollow(path: Path) -> Iterator[tuple[BinaryIO, os.stat_result]]:
-    if not hasattr(os, "O_NOFOLLOW"):
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
         raise OSError("secure no-follow file access is unavailable")
-    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-    file_fd = os.open(path, flags)
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    file_flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    parent_fd = os.open(path.parent, directory_flags)
     try:
-        source = os.fdopen(file_fd, "rb")
-    except Exception:
-        os.close(file_fd)
-        raise
-    with source:
-        source_stat = os.fstat(source.fileno())
-        if not stat_module.S_ISREG(source_stat.st_mode):
-            raise OSError("path is not a regular file")
-        yield source, source_stat
+        file_fd = os.open(path.name, file_flags, dir_fd=parent_fd)
+        try:
+            source = os.fdopen(file_fd, "rb")
+        except Exception:
+            os.close(file_fd)
+            raise
+        with source:
+            source_stat = os.fstat(source.fileno())
+            if not stat_module.S_ISREG(source_stat.st_mode):
+                raise OSError("path is not a regular file")
+            yield source, source_stat
+    finally:
+        os.close(parent_fd)
 
 
 def _is_allowed_library_source_path(path: Path, library_dir: Path) -> bool:
