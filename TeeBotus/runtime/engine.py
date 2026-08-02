@@ -35,7 +35,7 @@ from TeeBotus.core.export import ExportError, SUPPORTED_EXPORT_FORMATS, export_a
 from TeeBotus.core.registration import RegistrationAction, parse_registration_intent, redact_registration_secrets
 from TeeBotus.core.program_history import build_program_history_reply, build_program_history_reply_html
 from TeeBotus.core.status import STATUS_COMMAND_ALIASES, build_status_reply, build_status_reply_html
-from TeeBotus.decisions import decide_crisis_location_context, decide_executive_occupation, decide_intent, is_executive_occupation_candidate
+from TeeBotus.decisions import IntentDecision, decide_crisis_location_context, decide_executive_occupation, decide_intent, is_executive_occupation_candidate
 from TeeBotus.handlers import ADMIN_FORBIDDEN_TEXT, build_reply, is_admin_help_request, is_program_history_candidate, is_program_history_request
 from TeeBotus.instructions import BotInstructions, render_template
 from TeeBotus.llm.capabilities import LLMCapabilities
@@ -697,9 +697,10 @@ class TeeBotusEngine:
             return EngineResult(result.account_id, [], handled=False)
         if _has_youtube_transcript_intent(text):
             return EngineResult(result.account_id, self._youtube_transcript_actions(event, result.account_id, instructions), handled=True)
+        route_decision: IntentDecision | None = None
         if is_program_history_candidate(text) and self.structured_decision_runner is not None:
             try:
-                history_decision = decide_intent(text, model_runner=self.structured_decision_runner)
+                route_decision = decide_intent(text, model_runner=self.structured_decision_runner)
             except Exception as exc:  # noqa: BLE001 - optional semantic routing must fall through to normal chat.
                 LOGGER.warning(
                     "Program history decision unavailable instance=%s account=%s error=%s",
@@ -708,7 +709,7 @@ class TeeBotusEngine:
                     type(exc).__name__,
                 )
             else:
-                if history_decision.intent == "program_history":
+                if route_decision.intent == "program_history":
                     history_text = build_program_history_reply(self.project_root)
                     return EngineResult(
                         result.account_id,
@@ -735,7 +736,7 @@ class TeeBotusEngine:
             LOGGER.exception("Built-in reply handler failed instance=%s account=%s", event.instance, result.account_id)
             reply = None
         if reply is None:
-            llm_actions = self._llm_actions(event, result.account_id, instructions)
+            llm_actions = self._llm_actions(event, result.account_id, instructions, route_decision=route_decision)
             if llm_actions:
                 return EngineResult(result.account_id, llm_actions, handled=True)
             return EngineResult(result.account_id, [], handled=False)
@@ -1650,7 +1651,14 @@ class TeeBotusEngine:
             return self.openai_client
         return None
 
-    def _llm_actions(self, event: IncomingEvent, account_id: str, instructions: BotInstructions) -> list[OutgoingAction]:
+    def _llm_actions(
+        self,
+        event: IncomingEvent,
+        account_id: str,
+        instructions: BotInstructions,
+        *,
+        route_decision: IntentDecision | None = None,
+    ) -> list[OutgoingAction]:
         text = str(event.text or "").strip()
         if not self._text_llm_enabled(instructions) or (not text and not event.attachments) or text.startswith("/"):
             return []
@@ -1677,7 +1685,13 @@ class TeeBotusEngine:
             account_memory_context = account_memory_selection.prompt_text
             weather_context = _build_weather_context(self.account_store, account_id)
             working_memory_context = _build_working_memory_context(self.working_memory_store, text)
-            library_context = _build_bibliothekar_context(self.bibliothekar_store, instructions, text, structured_decision_runner=self.structured_decision_runner)
+            library_context = _build_bibliothekar_context(
+                self.bibliothekar_store,
+                instructions,
+                text,
+                structured_decision_runner=self.structured_decision_runner,
+                route_decision=route_decision,
+            )
             previous_response_id = _previous_response_id_for_client(
                 llm_client,
                 self.state,
@@ -3798,20 +3812,28 @@ def _build_bibliothekar_context(
     query_text: str,
     *,
     structured_decision_runner: Callable[[str, type[Any]], Any] | None = None,
+    route_decision: IntentDecision | None = None,
 ) -> str:
     if bibliothekar_store is None or not instructions.bibliothekar_enabled:
         return ""
     try:
-        from TeeBotus.decisions.bibliothekar import decide_bibliothekar_query
+        filters: dict[str, object] = {}
+        if route_decision is not None:
+            if route_decision.intent != "bibliothekar_query":
+                return ""
+            search_text = route_decision.extracted_entities.get("query") or query_text
+        else:
+            from TeeBotus.decisions.bibliothekar import decide_bibliothekar_query
 
-        decision = decide_bibliothekar_query(query_text, model_runner=structured_decision_runner)
-        if decision.source == "model" and decision.confidence < 0.7:
-            return ""
-        if decision.source == "fallback" and not decision.should_search:
-            return ""
-        if not decision.should_search and decision.confidence >= 0.7:
-            return ""
-        search_text = decision.query or query_text
+            decision = decide_bibliothekar_query(query_text, model_runner=structured_decision_runner)
+            if decision.source == "model" and decision.confidence < 0.7:
+                return ""
+            if decision.source == "fallback" and not decision.should_search:
+                return ""
+            if not decision.should_search and decision.confidence >= 0.7:
+                return ""
+            search_text = decision.query or query_text
+            filters = decision.filters
         search = getattr(bibliothekar_store, "search", None)
         if callable(search):
             search_kwargs = {
@@ -3819,8 +3841,8 @@ def _build_bibliothekar_context(
                 "max_chunks": instructions.bibliothekar_max_chunks,
                 "max_quote_chars": instructions.bibliothekar_max_quote_chars,
             }
-            if decision.filters:
-                search_kwargs["filters"] = decision.filters
+            if filters:
+                search_kwargs["filters"] = filters
             return search(
                 search_text,
                 **search_kwargs,

@@ -2947,6 +2947,80 @@ def test_engine_routes_history_candidate_through_one_typed_decision(tmp_path):
     assert calls[0][1] is IntentDecision
 
 
+def test_engine_reuses_rejected_history_decision_for_bibliothekar_routing(tmp_path):
+    calls = []
+
+    class FakeLLMClient:
+        def create_reply(self, _user_text, _instructions, previous_response_id=None):
+            return OpenAIResponse("Normale Antwort.", "resp-history-chat", None)
+
+    class FailBibliothekar:
+        def search(self, _query_text, **_kwargs):
+            raise AssertionError("chat intent must not query Bibliothekar")
+
+    def decision_runner(prompt, schema):
+        calls.append((prompt, schema))
+        assert schema is IntentDecision
+        return {
+            "intent": "chat",
+            "confidence": 0.95,
+            "reason_short": "general question about commits",
+        }
+
+    engine = TeeBotusEngine(
+        account_store=store(tmp_path),
+        instructions=BotInstructions(openai_enabled=True, user_memory_enabled=False, bibliothekar_enabled=True),
+        llm_client=FakeLLMClient(),
+        bibliothekar_store=FailBibliothekar(),
+        structured_decision_runner=decision_runner,
+        skip_memory_candidate_structured_decision=True,
+    )
+
+    actions = engine.process(event(telegram_identity_key(1), "Was bedeutet ein Commit allgemein?"))
+
+    assert actions
+    assert [schema for _prompt, schema in calls] == [IntentDecision]
+
+
+def test_engine_reuses_history_decision_to_query_bibliothekar(tmp_path):
+    calls = []
+    searches = []
+
+    class FakeLLMClient:
+        def create_reply(self, _user_text, _instructions, previous_response_id=None):
+            return OpenAIResponse("Quellenantwort.", "resp-history-library", None)
+
+    class FakeBibliothekar:
+        def search(self, query_text, **kwargs):
+            searches.append((query_text, kwargs))
+            return type("Selection", (), {"prompt_text": "Quelle: changelog.md"})()
+
+    def decision_runner(prompt, schema):
+        calls.append((prompt, schema))
+        assert schema is IntentDecision
+        return {
+            "intent": "bibliothekar_query",
+            "destination": "bibliothekar",
+            "extracted_entities": {"query": "TeeBotus Commits"},
+            "confidence": 0.96,
+        }
+
+    engine = TeeBotusEngine(
+        account_store=store(tmp_path),
+        instructions=BotInstructions(openai_enabled=True, user_memory_enabled=False, bibliothekar_enabled=True),
+        llm_client=FakeLLMClient(),
+        bibliothekar_store=FakeBibliothekar(),
+        structured_decision_runner=decision_runner,
+        skip_memory_candidate_structured_decision=True,
+    )
+
+    actions = engine.process(event(telegram_identity_key(1), "Was sagen meine Quellen ueber TeeBotus Commits?"))
+
+    assert actions
+    assert [schema for _prompt, schema in calls] == [IntentDecision]
+    assert searches[0][0] == "TeeBotus Commits"
+
+
 def test_engine_does_not_classify_unrelated_new_feature_question(tmp_path):
     def fail_runner(_prompt, _schema):
         raise AssertionError("unrelated topic must not enter history classifier")
