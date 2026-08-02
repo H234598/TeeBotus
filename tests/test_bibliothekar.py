@@ -3632,6 +3632,13 @@ def test_bibliothekar_rebuild_skips_hardlinked_external_files(tmp_path):
     assert "PRIVATE HARDLINK SECRET" not in chunks_text
 
 
+def test_bibliothekar_chunk_reader_skips_invalid_utf8_rows(tmp_path):
+    chunks_path = tmp_path / "chunks.jsonl"
+    chunks_path.write_bytes(b'\xff\n{"chunk_id":"valid"}\n')
+
+    assert list(bibliothekar_module._iter_chunks(chunks_path)) == [{"chunk_id": "valid"}]
+
+
 def test_bibliothekar_rebuild_rejects_file_swapped_to_symlink_after_discovery(tmp_path, monkeypatch):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

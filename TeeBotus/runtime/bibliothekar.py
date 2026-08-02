@@ -1467,7 +1467,7 @@ def _iter_chunks(path: Path, *, directory_fd: int | None = None) -> Iterator[dic
             for line in source:
                 try:
                     payload = json.loads(line)
-                except json.JSONDecodeError:
+                except (UnicodeDecodeError, json.JSONDecodeError):
                     continue
                 if isinstance(payload, dict):
                     yield payload
