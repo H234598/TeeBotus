@@ -3089,6 +3089,34 @@ def test_llamaindex_health_reports_default_local_retriever_as_ready(tmp_path, mo
     assert health.chunks == 1
 
 
+def test_llamaindex_health_reports_degraded_without_retrying_broken_engine(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "therapie.txt").write_text("Depression Therapie Aktivierung Schlaf.", encoding="utf-8")
+    backend = LlamaIndexBibliothekarBackend(instance_name="Depressionsbot", instances_dir=tmp_path / "instances")
+    backend.fallback_store.rebuild()
+    backend._query_engine_state.failed = True
+    backend._query_engine_state.retry_at = 999.0
+    monkeypatch.setattr("TeeBotus.runtime.bibliothekar_service._module_available", lambda name: name == "llama_index.core")
+    monkeypatch.setattr(
+        LlamaIndexBibliothekarBackend,
+        "_query_engine",
+        lambda _self: (_ for _ in ()).throw(AssertionError("health must not bypass query backoff")),
+    )
+
+    health = check_bibliothekar_service(
+        "Depressionsbot",
+        tmp_path / "instances",
+        BotInstructions(bibliothekar_backend="llamaindex"),
+    )
+
+    assert health.status == "degraded"
+    assert health.error == "local fallback active after query engine failure"
+    assert health.store == "llamaindex"
+    assert health.documents == 1
+    assert health.chunks == 1
+
+
 def test_llamaindex_vector_index_builder_never_falls_back_without_explicit_local_embedding():
     calls = []
 

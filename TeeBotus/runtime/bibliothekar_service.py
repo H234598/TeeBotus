@@ -849,6 +849,20 @@ def check_bibliothekar_service(instance_name: str, instances_dir: str | Path, in
                 error="missing optional dependency: llama-index-core",
             )
         backend = LlamaIndexBibliothekarBackend(instance_name=instance_name, instances_dir=instances_dir)
+        with backend._query_engine_lock:
+            query_failed = backend._query_engine_state.failed
+        if query_failed:
+            return BibliothekarServiceHealth(
+                instance_name,
+                "llamaindex",
+                "degraded",
+                collection=collection,
+                documents=len(documents),
+                chunks=int(index.get("chunk_count") or 0),
+                store="llamaindex",
+                target="local_in_memory",
+                error="local fallback active after query engine failure",
+            )
         try:
             backend._query_engine()
         except Exception as exc:  # noqa: BLE001 - runtime-status should diagnose optional pilot failures.
