@@ -3283,6 +3283,32 @@ def test_engine_classic_reminder_does_not_need_message_decision(tmp_path, monkey
     assert calls == []
 
 
+def test_engine_typed_reminder_route_without_facet_asks_for_required_fields(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEEBOTUS_PROACTIVE_AGENT_INSTANCES", "Depressionsbot")
+    account_store = store(tmp_path)
+    calls = []
+
+    def decision_runner(_prompt, schema):
+        calls.append(schema)
+        return {
+            "intent": {
+                "intent": "reminder",
+                "requires_clarification": True,
+                "confidence": 0.92,
+            }
+        }
+
+    engine = TeeBotusEngine(account_store=account_store, structured_decision_runner=decision_runner)
+
+    actions = engine.process(event(telegram_identity_key(1), "Kannst du mich spaeter anstupsen?"))
+    account_id = account_store.get_account_for_identity(telegram_identity_key(1))
+
+    assert calls == [MessageDecision]
+    assert actions[0].text == "Woran und wann soll ich dich erinnern? Beispiel: Erinnere mich morgen um 9 an den Termin."
+    assert account_id is not None
+    assert account_store.read_proactive_outbox(account_id) == []
+
+
 def test_engine_natural_reminder_reports_unexpected_backend_failure(tmp_path, monkeypatch):
     monkeypatch.setenv("TEEBOTUS_PROACTIVE_AGENT_INSTANCES", "Depressionsbot")
     account_store = store(tmp_path)

@@ -834,6 +834,14 @@ class TeeBotusEngine:
         message_decision: MessageDecision | None = None,
         classic_intent: ReminderIntent | None = None,
     ) -> str | None:
+        resolved_intent = classic_intent
+        if (
+            message_decision is not None
+            and message_decision.intent.destination == "reminder_service"
+            and message_decision.reminder is None
+            and (resolved_intent is None or not resolved_intent.is_request)
+        ):
+            resolved_intent = ReminderIntent(True, missing_time=True, source="model")
         try:
             return maybe_queue_natural_reminder(
                 account_store=self.account_store,
@@ -843,7 +851,7 @@ class TeeBotusEngine:
                 structured_decision_runner=self.structured_decision_runner,
                 precomputed_decision=message_decision.reminder if message_decision is not None else None,
                 decision_precomputed=message_decision is not None,
-                precomputed_intent=classic_intent,
+                precomputed_intent=resolved_intent,
             )
         except (AccountStoreError, OSError, ValueError):
             return "Ich konnte die Erinnerung gerade nicht speichern."
