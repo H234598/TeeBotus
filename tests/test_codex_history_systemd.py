@@ -361,6 +361,18 @@ def test_render_codex_history_systemd_unit_escapes_systemd_percent_specifiers(tm
     assert "--instance=Depressionsbot%%h" in unit.service_text
 
 
+def test_render_codex_history_systemd_unit_preserves_env_symlink_path(tmp_path: Path) -> None:
+    target = tmp_path / "secrets-v1.env"
+    target.write_text("KEY=old\n", encoding="utf-8")
+    env_link = tmp_path / ".env"
+    env_link.symlink_to(target.name)
+
+    unit = render_codex_history_systemd_unit(repo_root=tmp_path)
+
+    assert f"EnvironmentFile=-{env_link}" in unit.service_text
+    assert str(target) not in unit.service_text
+
+
 def test_codex_history_systemd_print_mode_outputs_service(tmp_path: Path, capsys) -> None:
     result = main(["--repo-root", str(tmp_path), "--print"])
 

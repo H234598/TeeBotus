@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from TeeBotus.systemd import (
+    _absolute_without_symlink_resolution,
     _python_path,
     _shell_quote,
     _systemd_unit_value,
@@ -760,7 +761,7 @@ def _collector_watch_command(
 def _env_path(repo_root: Path, value: str) -> Path:
     raw = str(value or "").strip() or ".env"
     path = Path(raw).expanduser()
-    return path if path.is_absolute() else (repo_root / path).resolve()
+    return _absolute_without_symlink_resolution(path if path.is_absolute() else repo_root / path)
 
 
 def _instances_path(repo_root: Path, value: str) -> str:
