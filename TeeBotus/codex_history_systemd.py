@@ -356,7 +356,7 @@ def render_codex_history_systemd_unit(
     restart_sec: str = DEFAULT_RESTART_SEC,
 ) -> CodexHistorySystemdUnit:
     service_name = normalize_service_name(service_name)
-    repo = repo_root.expanduser().resolve()
+    repo = _repo_root(repo_root)
     python_path = _python_path(repo, python_executable)
     run_user = _run_user(run_user)
     env_path = _env_path(repo, env_file)
@@ -452,7 +452,7 @@ def render_codex_history_collector_timer_units(
 ) -> CodexHistoryCollectorTimerUnits:
     service_name = normalize_service_name(service_name)
     timer_name = _timer_name(timer_name)
-    repo = repo_root.expanduser().resolve()
+    repo = _repo_root(repo_root)
     python_path = _python_path(repo, python_executable)
     run_user = _run_user(run_user)
     env_path = _env_path(repo, env_file)
@@ -574,7 +574,7 @@ def render_codex_history_index_systemd_units(
 ) -> CodexHistoryIndexSystemdUnits:
     service_name = normalize_service_name(service_name)
     timer_name = _timer_name(timer_name)
-    repo_root = repo_root.expanduser().resolve()
+    repo_root = _repo_root(repo_root)
     python_path = _python_path(repo_root, python_executable)
     run_user = _run_user(run_user)
     env_path = _env_path(repo_root, env_file)
@@ -774,6 +774,14 @@ def _collector_watch_command(
     if post_index_qdrant_ensure:
         command.append("--post-index-qdrant-ensure")
     return command
+
+
+def _repo_root(value: Path) -> Path:
+    raw = _validate_systemd_unit_value(str(value.expanduser()), label="repo root")
+    resolved = Path(raw).resolve()
+    if not resolved.is_dir():
+        raise ValueError("Codex history repo root must be an existing directory")
+    return resolved
 
 
 def _env_path(repo_root: Path, value: str) -> Path:

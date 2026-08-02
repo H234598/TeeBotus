@@ -334,6 +334,22 @@ def test_render_codex_history_systemd_unit_rejects_control_characters(tmp_path: 
             raise AssertionError(f"expected control character rejection for {kwargs}")
 
 
+def test_codex_history_renderers_reject_missing_repo_root(tmp_path: Path) -> None:
+    missing_repo = tmp_path / "missing"
+    renderers = (
+        render_codex_history_systemd_unit,
+        render_codex_history_collector_timer_units,
+        render_codex_history_index_systemd_units,
+    )
+    for renderer in renderers:
+        try:
+            renderer(repo_root=missing_repo)
+        except ValueError as exc:
+            assert "existing directory" in str(exc)
+        else:
+            raise AssertionError(f"expected missing repo rejection from {renderer.__name__}")
+
+
 def test_render_codex_history_systemd_unit_rejects_invalid_event_mode(tmp_path: Path) -> None:
     try:
         render_codex_history_systemd_unit(repo_root=tmp_path, event_mode="nonsense")
@@ -364,6 +380,7 @@ def test_render_codex_history_systemd_unit_rejects_zero_poll_interval_in_follow_
 
 def test_render_codex_history_systemd_unit_escapes_systemd_percent_specifiers(tmp_path: Path) -> None:
     repo_root = tmp_path / "TeeBotus%x%h"
+    repo_root.mkdir()
     python = tmp_path / "python3%x"
     python.write_text("#!/bin/sh\n", encoding="utf-8")
     python.chmod(0o755)
