@@ -724,6 +724,7 @@ def _read_harvest_manifest_state(
             metadata = _harvest_source_metadata_from_rows(
                 library_dir,
                 _iter_harvest_manifest_stream_rows(source, digest),
+                library_fd=library_fd,
             )
             final_stat = os.fstat(source.fileno())
             if _file_generation(source_stat) != _file_generation(final_stat):
@@ -764,6 +765,8 @@ def _harvest_source_metadata_from_snapshot(
 def _harvest_source_metadata_from_rows(
     library_dir: Path,
     rows: Iterable[dict[str, Any]],
+    *,
+    library_fd: int | None = None,
 ) -> dict[str, dict[str, Any]]:
     accepted_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     accepted_by_hash: dict[str, dict[str, Any]] = {}
@@ -783,35 +786,68 @@ def _harvest_source_metadata_from_rows(
         stored_path = str(row.get("stored_path") or "").strip()
         if not sha256 or not stored_path or not _manifest_ingest_accepted(row.get("accepted_for_ingest")):
             continue
-        accepted_path = _manifest_library_path(library_dir, stored_path, "accepted")
+        accepted_path = _manifest_library_storage_path(
+            library_dir,
+            stored_path,
+            "accepted",
+            library_fd=library_fd,
+        )
         if accepted_path is None:
             continue
         accepted_metadata = _source_metadata_from_harvest_row(row)
-        accepted_by_key[(sha256, _manifest_path_key(accepted_path))] = accepted_metadata
+        accepted_by_key[(sha256, _manifest_path_key(accepted_path, library_dir=library_dir, library_fd=library_fd))] = accepted_metadata
         accepted_by_hash[sha256] = accepted_metadata
     metadata: dict[str, dict[str, Any]] = {}
     promoted_hash_matches: dict[tuple[str, str], bool] = {}
     for sha256, promoted_text, source_value in promoted_rows:
-        promoted_path = _manifest_library_path(library_dir, promoted_text)
+        promoted_path = _manifest_library_storage_path(
+            library_dir,
+            promoted_text,
+            library_fd=library_fd,
+        )
         if promoted_path is None:
             continue
-        hash_match_key = (_manifest_path_key(promoted_path), sha256)
+        hash_match_key = (
+            _manifest_path_key(promoted_path, library_dir=library_dir, library_fd=library_fd),
+            sha256,
+        )
         matches_hash = promoted_hash_matches.get(hash_match_key)
         if matches_hash is None:
-            matches_hash = _manifest_file_matches_sha256(promoted_path, sha256)
+            matches_hash = (
+                _manifest_file_matches_sha256(promoted_path, sha256)
+                if library_fd is None
+                else _manifest_file_matches_sha256(
+                    promoted_path,
+                    sha256,
+                    library_dir=library_dir,
+                    library_fd=library_fd,
+                )
+            )
             promoted_hash_matches[hash_match_key] = matches_hash
         if not matches_hash:
             continue
-        source_path = _manifest_library_path(library_dir, source_value, "accepted")
+        source_path = _manifest_library_storage_path(
+            library_dir,
+            source_value,
+            "accepted",
+            library_fd=library_fd,
+        )
         accepted = (
-            accepted_by_key.get((sha256, _manifest_path_key(source_path))) if source_path is not None else None
+            accepted_by_key.get(
+                (sha256, _manifest_path_key(source_path, library_dir=library_dir, library_fd=library_fd))
+            )
+            if source_path is not None
+            else None
         ) or accepted_by_hash.get(sha256)
         if not accepted:
             continue
-        try:
-            relative_path = promoted_path.resolve(strict=False).relative_to(library_dir.resolve(strict=False)).as_posix()
-        except ValueError:
-            continue
+        if library_fd is None:
+            try:
+                relative_path = promoted_path.resolve(strict=False).relative_to(library_dir.resolve(strict=False)).as_posix()
+            except ValueError:
+                continue
+        else:
+            relative_path = promoted_path.relative_to(library_dir).as_posix()
         metadata[relative_path] = dict(accepted)
     return metadata
 
@@ -946,6 +982,53 @@ def _manifest_path_under(library_dir: Path, value: object, subdir: str) -> bool:
     return _manifest_library_path(library_dir, value, subdir) is not None
 
 
+def _manifest_library_relative_path(library_dir: Path, value: object, subdir: str | None = None) -> Path | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip().replace("\\", "/")
+    if not text or "\0" in text or _looks_like_absolute_or_uri_source_path(text.casefold()):
+        return None
+    raw_path = Path(text)
+    if any(part == ".." for part in raw_path.parts):
+        return None
+    root_absolute = library_dir.absolute()
+    candidates: list[Path] = []
+    if raw_path.is_absolute():
+        try:
+            candidates.append(raw_path.relative_to(root_absolute))
+        except ValueError:
+            return None
+    else:
+        try:
+            candidates.append(raw_path.relative_to(library_dir))
+        except ValueError:
+            pass
+        prefixed = _manifest_relative_from_library_prefix(raw_path, root_absolute)
+        if prefixed is not None:
+            candidates.append(prefixed)
+        candidates.append(raw_path)
+    for relative in dict.fromkeys(candidates):
+        if not relative.parts or relative.is_absolute() or any(part in {"", ".."} for part in relative.parts):
+            continue
+        if subdir is not None and relative.parts[0] != subdir:
+            continue
+        return relative
+    return None
+
+
+def _manifest_library_storage_path(
+    library_dir: Path,
+    value: object,
+    subdir: str | None = None,
+    *,
+    library_fd: int | None = None,
+) -> Path | None:
+    if library_fd is None:
+        return _manifest_library_path(library_dir, value, subdir)
+    relative = _manifest_library_relative_path(library_dir, value, subdir)
+    return library_dir / relative if relative is not None else None
+
+
 def _manifest_library_path(library_dir: Path, value: object, subdir: str | None = None) -> Path | None:
     root = (library_dir / subdir if subdir else library_dir).resolve(strict=False)
     for candidate in _manifest_path_candidates(library_dir, value):
@@ -995,14 +1078,38 @@ def _manifest_relative_from_library_prefix(raw_path: Path, library_dir: Path) ->
     return None
 
 
-def _manifest_path_key(path: Path) -> str:
+def _manifest_path_key(
+    path: Path,
+    *,
+    library_dir: Path | None = None,
+    library_fd: int | None = None,
+) -> str:
+    if library_fd is not None and library_dir is not None:
+        try:
+            return path.relative_to(library_dir).as_posix()
+        except ValueError:
+            return ""
     return path.resolve(strict=False).as_posix()
 
 
-def _manifest_file_matches_sha256(path: Path, sha256: str) -> bool:
+def _manifest_file_matches_sha256(
+    path: Path,
+    sha256: str,
+    *,
+    library_dir: Path | None = None,
+    library_fd: int | None = None,
+) -> bool:
     expected = str(sha256 or "").strip().casefold()
     if not expected:
         return False
+    if library_fd is not None:
+        if library_dir is None:
+            return False
+        try:
+            with _open_library_document(path, library_dir, library_fd=library_fd) as (source, _source_stat):
+                return _binary_stream_sha256(source).casefold() == expected
+        except OSError:
+            return False
     try:
         return path.is_file() and not path.is_symlink() and _file_sha256(path).casefold() == expected
     except OSError:

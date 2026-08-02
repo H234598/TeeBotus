@@ -22,7 +22,7 @@ from TeeBotus.runtime.bibliothekar import (
     _coerce_bool,
     _is_allowed_library_source_path,
     _manifest_library_path,
-    _manifest_relative_from_library_prefix,
+    _manifest_library_relative_path,
     _manifest_sha256,
     _manifest_token,
 )
@@ -55,40 +55,6 @@ def _pinned_directory_path(directory_fd: int) -> Path:
     if (path_stat.st_dev, path_stat.st_ino) != descriptor_identity:
         raise OSError("SourceHarvester pinned storage descriptor changed")
     return path
-
-
-def _manifest_relative_path(library_root: Path, value: object, required_parent: str | None = None) -> Path | None:
-    if not isinstance(value, str):
-        return None
-    text = value.strip().replace("\\", "/")
-    if not text or "\0" in text or _looks_like_uri_destination(text):
-        return None
-    raw_path = Path(text)
-    if any(part == ".." for part in raw_path.parts):
-        return None
-    root_absolute = library_root.absolute()
-    candidates: list[Path] = []
-    if raw_path.is_absolute():
-        try:
-            candidates.append(raw_path.relative_to(root_absolute))
-        except ValueError:
-            return None
-    else:
-        try:
-            candidates.append(raw_path.relative_to(library_root))
-        except ValueError:
-            pass
-        prefixed = _manifest_relative_from_library_prefix(raw_path, root_absolute)
-        if prefixed is not None:
-            candidates.append(prefixed)
-        candidates.append(raw_path)
-    for relative in dict.fromkeys(candidates):
-        if relative.is_absolute() or any(part in {"", ".."} for part in relative.parts):
-            continue
-        if required_parent is not None and (not relative.parts or relative.parts[0] != required_parent):
-            continue
-        return relative
-    return None
 
 
 @dataclass(frozen=True)
@@ -379,7 +345,7 @@ class SourceHarvester:
     def _manifest_storage_path(self, value: object, required_parent: str | None = None) -> Path | None:
         if self._library_fd is None:
             return _manifest_library_path(self.library_root, value, required_parent)
-        relative = _manifest_relative_path(self.library_root, value, required_parent)
+        relative = _manifest_library_relative_path(self.library_root, value, required_parent)
         return self._io_root / relative if relative is not None else None
 
     def _ensure_private_target_dir(self, target_dir: Path) -> None:

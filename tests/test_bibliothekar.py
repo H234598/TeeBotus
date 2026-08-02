@@ -1293,6 +1293,58 @@ def test_bibliothekar_harvest_manifest_refuses_symlinked_external_snapshot(tmp_p
     assert signature["sha256"] == ""
 
 
+def test_bibliothekar_harvest_metadata_uses_pinned_library_after_ancestor_swap(tmp_path):
+    instances_dir = tmp_path / "instances"
+    instance_dir = instances_dir / "Depressionsbot"
+    library_dir = instance_dir / "data" / "Bibliothek"
+    accepted_path = library_dir / "accepted" / "therapie.txt"
+    promoted_path = library_dir / "books" / "therapie.txt"
+    accepted_path.parent.mkdir(parents=True)
+    promoted_path.parent.mkdir()
+    promoted_path.write_text("Original pinned therapy source.", encoding="utf-8")
+    sha256 = hashlib.sha256(promoted_path.read_bytes()).hexdigest()
+    (library_dir / "harvest_manifest.jsonl").write_text(
+        "\n".join(
+            json.dumps(row)
+            for row in (
+                {
+                    "accepted_for_ingest": True,
+                    "route": "accepted",
+                    "sha256": sha256,
+                    "stored_path": "accepted/therapie.txt",
+                    "source": {"metadata": {"title": "Pinned Therapy", "license": "private"}},
+                    "decision": {"status": "usable"},
+                },
+                {
+                    "event": "promoted",
+                    "sha256": sha256,
+                    "source_path": "accepted/therapie.txt",
+                    "stored_path": "books/therapie.txt",
+                },
+            )
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    library_fd = os.open(library_dir, os.O_RDONLY | os.O_DIRECTORY)
+    moved_instance = tmp_path / "original-instance"
+    outside_instance = tmp_path / "outside-instance"
+    outside_promoted = outside_instance / "data" / "Bibliothek" / "books" / "therapie.txt"
+    outside_promoted.parent.mkdir(parents=True)
+    outside_promoted.write_text("External replacement.", encoding="utf-8")
+    instance_dir.rename(moved_instance)
+    instance_dir.symlink_to(outside_instance, target_is_directory=True)
+    try:
+        metadata, _signature = bibliothekar_module._read_harvest_manifest_state(
+            library_dir,
+            library_fd=library_fd,
+        )
+    finally:
+        os.close(library_fd)
+
+    assert metadata["books/therapie.txt"]["title"] == "Pinned Therapy"
+
+
 def test_bibliothekar_harvest_manifest_stale_fast_path_skips_payload_read(tmp_path, monkeypatch):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
