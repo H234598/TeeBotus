@@ -18,7 +18,7 @@ def test_render_teebotus_systemd_unit_matches_plan2_shape(tmp_path: Path) -> Non
     assert f"WorkingDirectory={tmp_path.resolve()}" in unit.service_text
     assert f"EnvironmentFile={tmp_path.resolve() / '.env'}" in unit.service_text
     assert "EnvironmentFile=-" not in unit.service_text
-    assert "ExecCondition=/bin/sh -c 'test -n \"$DISPLAY$WAYLAND_DISPLAY\"'" in unit.service_text
+    assert "ExecCondition=" not in unit.service_text
     assert f"ExecStartPre=python3 -m TeeBotus.systemd --check-env-file {tmp_path.resolve() / '.env'}" in unit.service_text
     assert "ExecStart=python3 -m TeeBotus --all --channels telegram,signal" in unit.service_text
     assert "--channels telegram,signal,matrix" not in unit.service_text

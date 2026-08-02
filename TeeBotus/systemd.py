@@ -102,7 +102,6 @@ def render_teebotus_systemd_unit(
             "Type=simple",
             f"WorkingDirectory={repo_value}",
             f"EnvironmentFile={env_value}",
-            "ExecCondition=/bin/sh -c 'test -n \"$DISPLAY$WAYLAND_DISPLAY\"'",
             "ExecStartPre="
             + _systemd_unit_value(
                 " ".join(
