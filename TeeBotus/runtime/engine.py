@@ -2409,7 +2409,7 @@ class TeeBotusEngine:
         conversation_scope = _pending_flow_conversation_scope(event)
         if command == "/massage_route_cancel":
             try:
-                self.state.pop_pending_flow(
+                popped = self.state.pop_pending_flow(
                     event.instance,
                     account_id,
                     MASSAGE_TRAVEL_FLOW,
@@ -2417,6 +2417,8 @@ class TeeBotusEngine:
                 )
             except Exception:  # noqa: BLE001 - cancellation reports controlled state failure.
                 LOGGER.exception("Salon travel cancellation failed instance=%s account=%s", event.instance, account_id)
+                return [SendText(event.chat_id, "Die Reisezeitanfrage konnte gerade nicht abgebrochen werden.", track=False)]
+            if popped is None:
                 return [SendText(event.chat_id, "Die Reisezeitanfrage konnte gerade nicht abgebrochen werden.", track=False)]
             return [SendText(event.chat_id, "Reisezeitanfrage abgebrochen.", track=False)]
         if route_index is not None:

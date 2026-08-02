@@ -724,6 +724,32 @@ def test_engine_estimates_selected_salon_route_without_persisting_origin(tmp_pat
     assert "13.4" not in persisted_state
 
 
+def test_engine_cancels_pending_salon_route(tmp_path) -> None:
+    store, account_id = _store(tmp_path)
+    engine = TeeBotusEngine(account_store=store, instructions=BotInstructions())
+    engine.state.set_pending_flow(
+        "Depressionsbot",
+        account_id,
+        MASSAGE_TRAVEL_FLOW,
+        {"channel": "telegram", "chat_id": "123", "identity_key": telegram_identity_key(1)},
+    )
+
+    actions = engine.process(_event("/massage_route_cancel"))
+
+    assert actions[0].text == "Reisezeitanfrage abgebrochen."
+    assert engine.state.get_pending_flow("Depressionsbot", account_id, MASSAGE_TRAVEL_FLOW) is None
+
+
+def test_engine_salon_route_cancel_does_not_claim_success_without_pending_state(tmp_path, monkeypatch) -> None:
+    store, _account_id = _store(tmp_path)
+    engine = TeeBotusEngine(account_store=store, instructions=BotInstructions())
+    monkeypatch.setattr(engine.state, "pop_pending_flow", lambda *_args, **_kwargs: None)
+
+    actions = engine.process(_event("/massage_route_cancel"))
+
+    assert actions[0].text == "Die Reisezeitanfrage konnte gerade nicht abgebrochen werden."
+
+
 def test_route_location_with_message_keeps_crisis_priority(tmp_path) -> None:
     store, account_id = _store(tmp_path)
 
