@@ -821,6 +821,20 @@ def test_account_edit_cancel_does_not_claim_success_when_pending_state_disappear
     assert result.actions[0].text == "Account-Bearbeitung konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
 
 
+def test_account_edit_pending_flow_accepts_cancel_command(tmp_path):
+    account_store = store(tmp_path)
+    engine = TeeBotusEngine(account_store=account_store)
+    identity = telegram_identity_key(1)
+
+    engine.process(event(identity, "/account_edit"))
+    account_id = account_store.get_account_for_identity(identity)
+    actions = engine.process(event(identity, "/cancel"))
+
+    assert account_id is not None
+    assert actions[0].text == "Okay, ich trenne nichts."
+    assert engine.state.get_pending_flow("Depressionsbot", account_id, "account_edit") is None
+
+
 def test_account_edit_rotation_reports_missing_cleanup_state(tmp_path, monkeypatch):
     account_store = store(tmp_path)
     engine = TeeBotusEngine(account_store=account_store)

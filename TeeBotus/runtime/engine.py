@@ -1271,7 +1271,7 @@ class TeeBotusEngine:
                 return False, None
             return True, popped
 
-        if text in cancel_words:
+        if _command_name(event.text) == "/cancel" or text in cancel_words:
             popped, _removed = pop_account_edit()
             if not popped:
                 return EngineResult(account_id, [SendText(event.chat_id, ACCOUNT_EDIT_STATE_ERROR, track=False)], handled=True)
