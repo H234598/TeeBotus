@@ -16,7 +16,7 @@ from TeeBotus.core import status as status_core
 from TeeBotus.core.status import _account_memory_dir_from_store, _proactive_agent_status_lines, build_status_reply
 from TeeBotus.core.youtube import _has_youtube_transcript_intent
 from TeeBotus.instructions import BotInstructions
-from TeeBotus.decisions import IntentDecision
+from TeeBotus.decisions import MessageDecision
 from TeeBotus.llm.base import LLMResponse
 from TeeBotus.llm.capabilities import GEMINI_INTERACTIONS_CAPABILITIES, LITELLM_TEXT_CAPABILITIES
 from TeeBotus.openai_client import OpenAIAPIError, OpenAIResponse
@@ -2928,10 +2928,11 @@ def test_engine_routes_history_candidate_through_one_typed_decision(tmp_path):
     def decision_runner(prompt, schema):
         calls.append((prompt, schema))
         return {
-            "intent": "program_history",
-            "confidence": 0.94,
-            "reason_short": "asks for TeeBotus history",
-            "source": "model",
+            "intent": {
+                "intent": "program_history",
+                "confidence": 0.94,
+                "reason_short": "asks for TeeBotus history",
+            },
         }
 
     engine = TeeBotusEngine(account_store=store(tmp_path), project_root=tmp_path, structured_decision_runner=decision_runner)
@@ -2944,7 +2945,7 @@ def test_engine_routes_history_candidate_through_one_typed_decision(tmp_path):
     assert ">Repos</a>" in actions[0].formatted_text
     assert ">Commits</a>" in actions[0].formatted_text
     assert len(calls) == 1
-    assert calls[0][1] is IntentDecision
+    assert calls[0][1] is MessageDecision
 
 
 def test_engine_reuses_rejected_history_decision_for_bibliothekar_routing(tmp_path):
@@ -2960,11 +2961,13 @@ def test_engine_reuses_rejected_history_decision_for_bibliothekar_routing(tmp_pa
 
     def decision_runner(prompt, schema):
         calls.append((prompt, schema))
-        assert schema is IntentDecision
+        assert schema is MessageDecision
         return {
-            "intent": "chat",
-            "confidence": 0.95,
-            "reason_short": "general question about commits",
+            "intent": {
+                "intent": "chat",
+                "confidence": 0.95,
+                "reason_short": "general question about commits",
+            },
         }
 
     engine = TeeBotusEngine(
@@ -2979,7 +2982,7 @@ def test_engine_reuses_rejected_history_decision_for_bibliothekar_routing(tmp_pa
     actions = engine.process(event(telegram_identity_key(1), "Was bedeutet ein Commit allgemein?"))
 
     assert actions
-    assert [schema for _prompt, schema in calls] == [IntentDecision]
+    assert [schema for _prompt, schema in calls] == [MessageDecision]
 
 
 def test_engine_reuses_history_decision_to_query_bibliothekar(tmp_path):
@@ -2997,12 +3000,19 @@ def test_engine_reuses_history_decision_to_query_bibliothekar(tmp_path):
 
     def decision_runner(prompt, schema):
         calls.append((prompt, schema))
-        assert schema is IntentDecision
+        assert schema is MessageDecision
         return {
-            "intent": "bibliothekar_query",
-            "destination": "bibliothekar",
-            "extracted_entities": {"query": "TeeBotus Commits"},
-            "confidence": 0.96,
+            "intent": {
+                "intent": "bibliothekar_query",
+                "destination": "bibliothekar",
+                "extracted_entities": {"query": "TeeBotus Commits"},
+                "confidence": 0.96,
+            },
+            "bibliothekar": {
+                "should_search": True,
+                "query": "TeeBotus Commits",
+                "confidence": 0.96,
+            },
         }
 
     engine = TeeBotusEngine(
@@ -3017,7 +3027,7 @@ def test_engine_reuses_history_decision_to_query_bibliothekar(tmp_path):
     actions = engine.process(event(telegram_identity_key(1), "Was sagen meine Quellen ueber TeeBotus Commits?"))
 
     assert actions
-    assert [schema for _prompt, schema in calls] == [IntentDecision]
+    assert [schema for _prompt, schema in calls] == [MessageDecision]
     assert searches[0][0] == "TeeBotus Commits"
 
 
@@ -6124,7 +6134,13 @@ def test_engine_youtube_free_text_uses_typed_route_when_available(monkeypatch, t
 
     def decision_runner(prompt, schema):
         calls.append((prompt, schema))
-        return {"intent": "chat", "confidence": 0.96, "reason_short": "discussion, not a request"}
+        return {
+            "intent": {
+                "intent": "chat",
+                "confidence": 0.96,
+                "reason_short": "discussion, not a request",
+            }
+        }
 
     engine = TeeBotusEngine(
         account_store=store(tmp_path),
@@ -6136,7 +6152,7 @@ def test_engine_youtube_free_text_uses_typed_route_when_available(monkeypatch, t
 
     assert actions
     assert "YouTube-Link" not in actions[0].text
-    assert [schema for _prompt, schema in calls] == [IntentDecision]
+    assert [schema for _prompt, schema in calls] == [MessageDecision]
 
 
 def test_youtube_transcript_intent_does_not_trigger_on_plain_transcript_noun():

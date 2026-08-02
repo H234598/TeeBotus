@@ -35,7 +35,7 @@ from TeeBotus.core.export import ExportError, SUPPORTED_EXPORT_FORMATS, export_a
 from TeeBotus.core.registration import RegistrationAction, parse_registration_intent, redact_registration_secrets
 from TeeBotus.core.program_history import build_program_history_reply, build_program_history_reply_html
 from TeeBotus.core.status import STATUS_COMMAND_ALIASES, build_status_reply, build_status_reply_html
-from TeeBotus.decisions import IntentDecision, decide_crisis_location_context, decide_executive_occupation, decide_intent, is_executive_occupation_candidate
+from TeeBotus.decisions import MessageDecision, decide_crisis_location_context, decide_executive_occupation, decide_message, is_executive_occupation_candidate
 from TeeBotus.handlers import ADMIN_FORBIDDEN_TEXT, build_reply, is_admin_help_request, is_program_history_candidate, is_program_history_request
 from TeeBotus.instructions import BotInstructions, render_template
 from TeeBotus.llm.capabilities import LLMCapabilities
@@ -695,12 +695,17 @@ class TeeBotusEngine:
             return EngineResult(result.account_id, self._youtube_transcript_actions(event, result.account_id, instructions), handled=True)
         if not _event_is_addressed_to_bot(event.with_account(result.account_id), command, self._bot_address_names_for_event(event.with_account(result.account_id))):
             return EngineResult(result.account_id, [], handled=False)
-        route_decision: IntentDecision | None = None
+        message_decision: MessageDecision | None = None
         youtube_candidate = _has_youtube_transcript_intent(text)
         history_candidate = is_program_history_candidate(text)
         if self.structured_decision_runner is not None and (youtube_candidate or history_candidate):
             try:
-                route_decision = decide_intent(text, model_runner=self.structured_decision_runner)
+                message_decision = decide_message(
+                    text,
+                    reply_to_text=event.reply_to_text,
+                    has_location=event.location is not None,
+                    model_runner=self.structured_decision_runner,
+                )
             except Exception as exc:  # noqa: BLE001 - optional semantic routing must fall through to normal chat.
                 LOGGER.warning(
                     "Semantic route decision unavailable instance=%s account=%s error=%s",
@@ -708,9 +713,9 @@ class TeeBotusEngine:
                     result.account_id,
                     type(exc).__name__,
                 )
-        if youtube_candidate and (route_decision is None or route_decision.intent == "youtube_transcript"):
+        if youtube_candidate and (message_decision is None or message_decision.intent.intent == "youtube_transcript"):
             return EngineResult(result.account_id, self._youtube_transcript_actions(event, result.account_id, instructions), handled=True)
-        if route_decision is not None and route_decision.intent == "program_history":
+        if message_decision is not None and message_decision.intent.intent == "program_history":
             history_text = build_program_history_reply(self.project_root)
             return EngineResult(
                 result.account_id,
@@ -737,7 +742,7 @@ class TeeBotusEngine:
             LOGGER.exception("Built-in reply handler failed instance=%s account=%s", event.instance, result.account_id)
             reply = None
         if reply is None:
-            llm_actions = self._llm_actions(event, result.account_id, instructions, route_decision=route_decision)
+            llm_actions = self._llm_actions(event, result.account_id, instructions, message_decision=message_decision)
             if llm_actions:
                 return EngineResult(result.account_id, llm_actions, handled=True)
             return EngineResult(result.account_id, [], handled=False)
@@ -1658,7 +1663,7 @@ class TeeBotusEngine:
         account_id: str,
         instructions: BotInstructions,
         *,
-        route_decision: IntentDecision | None = None,
+        message_decision: MessageDecision | None = None,
     ) -> list[OutgoingAction]:
         text = str(event.text or "").strip()
         if not self._text_llm_enabled(instructions) or (not text and not event.attachments) or text.startswith("/"):
@@ -1691,7 +1696,7 @@ class TeeBotusEngine:
                 instructions,
                 text,
                 structured_decision_runner=self.structured_decision_runner,
-                route_decision=route_decision,
+                message_decision=message_decision,
             )
             previous_response_id = _previous_response_id_for_client(
                 llm_client,
@@ -3813,16 +3818,23 @@ def _build_bibliothekar_context(
     query_text: str,
     *,
     structured_decision_runner: Callable[[str, type[Any]], Any] | None = None,
-    route_decision: IntentDecision | None = None,
+    message_decision: MessageDecision | None = None,
 ) -> str:
     if bibliothekar_store is None or not instructions.bibliothekar_enabled:
         return ""
     try:
         filters: dict[str, object] = {}
-        if route_decision is not None:
-            if route_decision.intent != "bibliothekar_query":
-                return ""
-            search_text = route_decision.extracted_entities.get("query") or query_text
+        if message_decision is not None:
+            decision = message_decision.bibliothekar
+            if decision is None:
+                if message_decision.intent.intent != "bibliothekar_query":
+                    return ""
+                search_text = message_decision.intent.extracted_entities.get("query") or query_text
+            else:
+                if decision.confidence < 0.7 or not decision.should_search:
+                    return ""
+                search_text = decision.query or query_text
+                filters = decision.filters
         else:
             from TeeBotus.decisions.bibliothekar import decide_bibliothekar_query
 
