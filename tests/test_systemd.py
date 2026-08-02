@@ -283,6 +283,11 @@ def test_teebotus_systemd_env_file_permission_check(tmp_path: Path, capsys) -> N
     assert "does not exist" in captured.err
 
     env_file.write_text("OPENAI_API_KEY=test\n", encoding="utf-8")
+    env_file.chmod(0o000)
+    assert main(["--check-env-file", str(env_file)]) == 1
+    captured = capsys.readouterr()
+    assert "file is not readable" in captured.err
+
     env_file.chmod(0o600)
     assert main(["--check-env-file", str(env_file)]) == 0
 

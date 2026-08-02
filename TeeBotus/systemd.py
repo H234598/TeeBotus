@@ -181,6 +181,9 @@ def _check_env_file_permissions(path: Path) -> int:
     if mode & 0o077:
         print(f"EnvironmentFile permission check failed for {path}: mode={mode:03o} expected=600-or-stricter", file=sys.stderr)
         return 1
+    if not mode & 0o400 or not os.access(path, os.R_OK):
+        print(f"EnvironmentFile permission check failed for {path}: file is not readable", file=sys.stderr)
+        return 1
     return 0
 
 
