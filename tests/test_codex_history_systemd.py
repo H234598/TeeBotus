@@ -426,6 +426,8 @@ def test_codex_history_systemd_enable_runs_system_systemctl(monkeypatch, tmp_pat
 
     def fake_run(command, check=False, **_kwargs):
         calls.append(list(command))
+        if "is-active" in command:
+            return subprocess.CompletedProcess(command, 3)
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr("TeeBotus.codex_history_systemd.subprocess.run", fake_run)
@@ -437,7 +439,31 @@ def test_codex_history_systemd_enable_runs_system_systemctl(monkeypatch, tmp_pat
     assert (system_dir / "teebotus-codex-history-collector.service").exists()
     assert calls == [
         ["systemctl", "daemon-reload"],
+        ["systemctl", "is-active", "--quiet", "teebotus-codex-history-collector.timer"],
+        ["systemctl", "is-enabled", "--quiet", "teebotus-codex-history-collector.timer"],
+        ["systemctl", "disable", "--now", "teebotus-codex-history-collector.timer"],
         ["systemctl", "enable", "--now", "teebotus-codex-history-collector.service"],
+    ]
+
+
+def test_codex_history_systemd_timer_mode_disables_persistent_collector(monkeypatch, tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(command, check=False, **_kwargs):
+        calls.append(list(command))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr("TeeBotus.codex_history_systemd.subprocess.run", fake_run)
+    system_dir = tmp_path / "system"
+
+    result = main(["--repo-root", str(tmp_path), "--system-dir", str(system_dir), "--collector-timer", "--enable"])
+
+    assert result == 0
+    assert calls == [
+        ["systemctl", "daemon-reload"],
+        ["systemctl", "is-active", "--quiet", "teebotus-codex-history-collector.service"],
+        ["systemctl", "disable", "--now", "teebotus-codex-history-collector.service"],
+        ["systemctl", "enable", "--now", "teebotus-codex-history-collector.timer"],
     ]
 
 
@@ -459,6 +485,8 @@ def test_codex_history_systemd_user_unit_keeps_legacy_user_manager_mode(monkeypa
     assert "User=root" not in user_service.read_text(encoding="utf-8")
     assert calls == [
         ["systemctl", "--user", "daemon-reload"],
+        ["systemctl", "--user", "is-active", "--quiet", "teebotus-codex-history-collector.timer"],
+        ["systemctl", "--user", "disable", "--now", "teebotus-codex-history-collector.timer"],
         ["systemctl", "--user", "enable", "--now", "teebotus-codex-history.service"],
     ]
 
@@ -481,6 +509,8 @@ def test_codex_history_systemd_enable_with_index_timer_writes_and_enables_timer(
     assert (system_dir / "teebotus-codex-history-index.timer").exists()
     assert calls == [
         ["systemctl", "daemon-reload"],
+        ["systemctl", "is-active", "--quiet", "teebotus-codex-history-collector.timer"],
+        ["systemctl", "disable", "--now", "teebotus-codex-history-collector.timer"],
         ["systemctl", "enable", "--now", "teebotus-codex-history-collector.service"],
         ["systemctl", "enable", "--now", "teebotus-codex-history-index.timer"],
     ]

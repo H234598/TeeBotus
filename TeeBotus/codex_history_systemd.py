@@ -298,6 +298,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.enable:
         systemctl = ["systemctl", "--user"] if args.user_unit else ["systemctl"]
         subprocess.run([*systemctl, "daemon-reload"], check=True)
+        competing_collector = DEFAULT_SERVICE_NAME if collector_timer_units is not None else DEFAULT_COLLECTOR_TIMER_NAME
+        _disable_unit_if_active_or_enabled(systemctl, competing_collector)
         if collector_timer_units is not None:
             subprocess.run([*systemctl, "enable", "--now", collector_timer_units.timer_name], check=True)
         elif unit is not None:
@@ -311,6 +313,13 @@ def main(argv: list[str] | None = None) -> int:
         if index_units is not None:
             print(f"enabled {index_units.timer_name}")
     return 0
+
+
+def _disable_unit_if_active_or_enabled(systemctl: list[str], unit_name: str) -> None:
+    active = subprocess.run([*systemctl, "is-active", "--quiet", unit_name], check=False).returncode == 0
+    active_or_enabled = active or subprocess.run([*systemctl, "is-enabled", "--quiet", unit_name], check=False).returncode == 0
+    if active_or_enabled:
+        subprocess.run([*systemctl, "disable", "--now", unit_name], check=True)
 
 
 def render_codex_history_systemd_unit(
