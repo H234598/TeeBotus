@@ -69,6 +69,7 @@ def test_bibliothekar_indexes_plan2_source_metadata_and_prompt_payload(tmp_path)
     payload = json.loads(selection.prompt_text)
     document = next(iter(index["documents"].values()))
     chunk = chunks[0]
+    assert all(item["instance_name"] == "Depressionsbot" for item in chunks)
     prompt_chunk = payload["selected_library_chunks"][0]
 
     assert index["schema_version"] == LIBRARY_SCHEMA_VERSION
@@ -2853,6 +2854,32 @@ def test_llamaindex_backend_filters_foreign_instance_chunks(tmp_path):
     assert [chunk["file"] for chunk in payload["selected_library_chunks"]] == ["therapie.txt"]
     assert selection.selected_ids == (payload["selected_library_chunks"][0]["chunk_id"],)
     assert "Fremde Instanz" not in selection.prompt_text
+
+
+def test_llamaindex_backend_rejects_unscoped_query_engine_chunks(tmp_path):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "sicher.txt").write_text("Sichere lokale Therapiequelle.", encoding="utf-8")
+
+    class UnscopedQueryEngine:
+        def search(self, _query_text):
+            return [
+                {
+                    **_plan2_chunk_meta(chunk_id="unscoped", relative_path="fremd.txt"),
+                    "text": "UNSCOPED FOREIGN LEAK",
+                }
+            ]
+
+    backend = LlamaIndexBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+        query_engine_factory=lambda _store: UnscopedQueryEngine(),
+    )
+
+    selection = backend.search(BibliothekarQuery(text="Therapiequelle", max_chunks=2))
+
+    assert "UNSCOPED FOREIGN LEAK" not in selection.prompt_text
+    assert "Sichere lokale Therapiequelle" in selection.prompt_text
 
 
 def test_llamaindex_backend_refreshes_cached_query_engine_after_library_change(tmp_path):

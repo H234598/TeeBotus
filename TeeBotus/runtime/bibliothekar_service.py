@@ -638,7 +638,7 @@ class LlamaIndexBibliothekarBackend:
 
     def _chunk_belongs_to_instance(self, chunk: Mapping[str, Any]) -> bool:
         chunk_instance = str(chunk.get("instance_name") or "").strip()
-        return not chunk_instance or chunk_instance.casefold() == self.instance_name.casefold()
+        return bool(chunk_instance) and chunk_instance.casefold() == self.instance_name.casefold()
 
 
 class _StaticLlamaIndexRetriever:

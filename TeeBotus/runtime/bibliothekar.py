@@ -29,7 +29,7 @@ LIBRARY_META_DIRNAME = ".bibliothekar"
 LIBRARY_INDEX_FILENAME = "index.json"
 LIBRARY_CHUNKS_FILENAME = "chunks.jsonl"
 LIBRARY_LOCK_FILENAME = "storage.lock"
-LIBRARY_SCHEMA_VERSION = 2
+LIBRARY_SCHEMA_VERSION = 3
 LIBRARY_STAGING_DIRNAMES = frozenset({"inbox", "accepted", "quarantine", "rejected"})
 HARVEST_MANIFEST_FILENAME = "harvest_manifest.jsonl"
 DEFAULT_EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
@@ -330,6 +330,8 @@ class BibliothekarStore:
         chunks: list[dict[str, Any]] = []
         for path in _iter_document_paths(self.library_dir):
             document, document_chunks = _index_document(path, self.library_dir, now, source_metadata)
+            for chunk in document_chunks:
+                chunk["instance_name"] = self.instance_name
             documents[str(document["document_id"])] = document
             chunks.extend(document_chunks)
         index = {
