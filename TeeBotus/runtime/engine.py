@@ -41,6 +41,7 @@ from TeeBotus.instructions import BotInstructions, render_template
 from TeeBotus.llm.capabilities import LLMCapabilities
 from TeeBotus.llm.free_tier import provider_is_stateful_google_gemini
 from TeeBotus.llm_client import LLMAPIError, normalize_llm_provider
+from TeeBotus.mcp_tools import MCPToolError, build_readonly_mcp_registry
 from TeeBotus.openai_client import OpenAIAPIError
 from TeeBotus.runtime.proactive_agent import PROACTIVE_COMMANDS, handle_proactive_command, proactive_agent_instance_enabled
 from TeeBotus.runtime.activity_profile import record_account_activity
@@ -852,6 +853,8 @@ class TeeBotusEngine:
         youtube_fallback: bool = False,
     ) -> list[OutgoingAction] | None:
         destination = message_decision.intent.destination if message_decision is not None else None
+        if destination == "tool_dispatch":
+            return self._readonly_tool_dispatch_actions(event, account_id, instructions, message_decision)
         if destination == "reminder_service":
             reminder_reply = self._natural_reminder_reply(
                 event,
@@ -878,6 +881,41 @@ class TeeBotusEngine:
                 )
             ]
         return None
+
+    def _readonly_tool_dispatch_actions(
+        self,
+        event: IncomingEvent,
+        account_id: str,
+        instructions: BotInstructions,
+        message_decision: MessageDecision,
+    ) -> list[OutgoingAction]:
+        registry = build_readonly_mcp_registry(
+            account_store=self.account_store if instructions.user_memory_enabled else None,
+            account_id=account_id,
+            bibliothekar_service=self.bibliothekar_store if instructions.bibliothekar_enabled else None,
+            tool_config=instructions.mcp_tools,
+            private_chat=event.chat_type == "private",
+        )
+        tool_request = message_decision.tool
+        tool_name = str(tool_request.name if tool_request is not None else "").strip().casefold()
+        available = registry.tool_names
+        if not tool_name or tool_name == "none" or tool_request is None or tool_request.confidence < 0.7:
+            choices = ", ".join(available) or "keine"
+            return [SendText(event.chat_id, f"Welches Tool soll ich verwenden? Verfuegbar: {choices}", track=False)]
+        if tool_name not in available:
+            choices = ", ".join(available) or "keine"
+            return [SendText(event.chat_id, f"Tool {tool_name} ist nicht verfuegbar. Verfuegbar: {choices}", track=False)]
+        arguments = {"query": tool_request.query}
+        try:
+            result = registry.call(tool_name, arguments)
+        except MCPToolError as exc:
+            return [SendText(event.chat_id, f"Tool {tool_name} konnte nicht ausgefuehrt werden: {exc}", track=False)]
+        except Exception:  # noqa: BLE001 - tool backends must not abort channel processing.
+            LOGGER.exception("Read-only MCP tool failed instance=%s account=%s tool=%s", event.instance, account_id, tool_name)
+            return [SendText(event.chat_id, f"Tool {tool_name} ist gerade fehlgeschlagen.", track=False)]
+        prompt_text = str(result.get("prompt_text") or "").strip()
+        body = prompt_text or json.dumps(result, ensure_ascii=False, sort_keys=True)
+        return [SendText(event.chat_id, f"Tool {tool_name}\n{body}")]
 
     def _natural_reminder_reply(
         self,

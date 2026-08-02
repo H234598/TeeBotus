@@ -12,6 +12,7 @@ from TeeBotus.decisions.schemas import (
     ReminderDecision,
     ResidenceDecision,
     SourceQualityDecision,
+    ToolRequestDecision,
     ToolSafetyDecision,
     YouTubeOptionsDecision,
 )
@@ -30,6 +31,7 @@ __all__ = [
     "ReminderDecision",
     "ResidenceDecision",
     "SourceQualityDecision",
+    "ToolRequestDecision",
     "ToolSafetyDecision",
     "YouTubeOptionsDecision",
     "build_fake_model_runner",

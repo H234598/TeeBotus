@@ -143,3 +143,27 @@ def test_message_decision_carries_youtube_options_for_youtube_destination() -> N
     assert decision.youtube_options is not None
     assert decision.youtube_options.live_output is False
     assert decision.youtube_options.send_to_llm is True
+
+
+def test_message_decision_carries_readonly_tool_for_tool_destination() -> None:
+    decision = MessageDecision.model_validate(
+        {
+            "intent": {"intent": "tool_request", "confidence": 0.97},
+            "tool": {"name": "memory.search", "query": "mein Lernplan", "confidence": 0.93},
+        }
+    )
+
+    assert decision.tool is not None
+    assert decision.tool.name == "memory.search"
+    assert decision.tool.query == "mein Lernplan"
+
+
+def test_message_decision_discards_tool_for_another_destination() -> None:
+    decision = MessageDecision.model_validate(
+        {
+            "intent": {"intent": "chat", "confidence": 0.97},
+            "tool": {"name": "memory.search", "query": "mein Lernplan", "confidence": 0.93},
+        }
+    )
+
+    assert decision.tool is None

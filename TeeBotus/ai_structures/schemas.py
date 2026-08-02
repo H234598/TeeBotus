@@ -278,6 +278,24 @@ class BibliothekarQueryDecision(BaseModel):
         return self.should_search
 
 
+class ToolRequestDecision(BaseModel):
+    name: Literal["bibliothekar.search", "memory.search", "none"] = "none"
+    query: str = Field(default="", max_length=800)
+    confidence: float = Field(ge=0.0, le=1.0)
+    reason_short: str = Field(default="", max_length=240)
+
+    @field_validator("query", "reason_short")
+    @classmethod
+    def _strip_text(cls, value: str) -> str:
+        return str(value or "").strip()
+
+    @model_validator(mode="after")
+    def _require_query_for_selected_tool(self) -> "ToolRequestDecision":
+        if self.name != "none" and not self.query:
+            raise ValueError("selected tool requires a query")
+        return self
+
+
 class MessageDecision(BaseModel):
     """One request-local structured result for semantic routing and extraction."""
 
@@ -285,6 +303,7 @@ class MessageDecision(BaseModel):
     reminder: ReminderDecision | None = None
     youtube_options: YouTubeOptionsDecision | None = None
     bibliothekar: BibliothekarQueryDecision | None = None
+    tool: ToolRequestDecision | None = None
     executive: ExecutiveOccupationDecision | None = None
     crisis_location: CrisisLocationDecision | None = None
     memory: MemoryCandidate | None = None
@@ -295,6 +314,8 @@ class MessageDecision(BaseModel):
             self.reminder = None
         if self.intent.destination != "youtube_service":
             self.youtube_options = None
+        if self.intent.destination != "tool_dispatch" or self.intent.requires_clarification:
+            self.tool = None
         return self
 
 

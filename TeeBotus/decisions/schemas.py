@@ -12,6 +12,7 @@ from TeeBotus.ai_structures.schemas import (
     ReminderDecision,
     ResidenceDecision,
     SourceQualityDecision,
+    ToolRequestDecision,
     ToolSafetyDecision,
     YouTubeOptionsDecision,
 )
@@ -28,6 +29,7 @@ __all__ = [
     "ReminderDecision",
     "ResidenceDecision",
     "SourceQualityDecision",
+    "ToolRequestDecision",
     "ToolSafetyDecision",
     "YouTubeOptionsDecision",
 ]

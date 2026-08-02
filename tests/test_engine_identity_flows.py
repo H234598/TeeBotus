@@ -3250,6 +3250,49 @@ def test_engine_reuses_history_decision_to_query_bibliothekar(tmp_path):
     assert searches[0][0] == "TeeBotus Commits"
 
 
+def test_engine_dispatches_typed_readonly_mcp_tool_without_second_llm_call(tmp_path):
+    calls = []
+    searches = []
+
+    class FailLLMClient:
+        def create_reply(self, _user_text, _instructions, previous_response_id=None):
+            raise AssertionError("typed read-only tool dispatch must not reach normal chat LLM")
+
+    class FakeBibliothekar:
+        def search(self, query_text, **kwargs):
+            searches.append((query_text, kwargs))
+            return type("Selection", (), {"selected_ids": ("chunk-4",), "prompt_text": "Quelle: Kapitel 4"})()
+
+    def decision_runner(prompt, schema):
+        calls.append((prompt, schema))
+        return {
+            "intent": {
+                "intent": "tool_request",
+                "confidence": 0.97,
+            },
+            "tool": {"name": "bibliothekar.search", "query": "Kapitel 4", "confidence": 0.97},
+        }
+
+    engine = TeeBotusEngine(
+        account_store=store(tmp_path),
+        instructions=BotInstructions(openai_enabled=True, bibliothekar_enabled=True),
+        llm_client=FailLLMClient(),
+        bibliothekar_store=FakeBibliothekar(),
+        structured_decision_runner=decision_runner,
+    )
+
+    actions = engine.process(event(telegram_identity_key(1), "Nutze das Bibliothekar-Werkzeug fuer Kapitel 4."))
+
+    text_actions = [action for action in actions if isinstance(action, SendText)]
+    assert len(text_actions) == 1
+    assert text_actions[0].text == "Tool bibliothekar.search\nQuelle: Kapitel 4"
+    assert searches == [("Kapitel 4", {"filters": None, "max_prompt_chars": 5000, "max_chunks": 5, "max_quote_chars": 900})]
+    assert len(calls) == 1
+    assert calls[0][1] is MessageDecision
+    assert "bibliothekar.search" in calls[0][0]
+    assert "memory.search" in calls[0][0]
+
+
 def test_engine_skips_bibliothekar_when_typed_route_requires_clarification(tmp_path):
     searches = []
 

@@ -55,6 +55,8 @@ def _message_prompt(text: str, *, reply_to_text: str, has_location: bool, now_is
         "Set reminder only for an explicit request for a later notification, using now_iso for relative time and an explicit UTC offset. "
         "Set youtube_options only for explicit live-output or post-transcription LLM preferences on a YouTube transcript request. "
         "Set bibliothekar only for a request to search stored books, documents, sources, citations, or library knowledge. "
+        "Set intent=tool_request and tool only for an explicit read-only tool request. tool.name must be bibliothekar.search, "
+        "memory.search, or none; put the requested search subject in tool.query and never invent another tool name. "
         "Set executive only for an explicit current public law-enforcement or executive-authority occupation. "
         "Set crisis_location only when has_location is true; classify crisis only for immediate danger or urgent in-person help. "
         "Set memory only for a stable user fact, preference, habit, project, relationship, therapy goal, coping strategy, or clinical signal; "
