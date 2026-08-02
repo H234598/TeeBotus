@@ -454,6 +454,43 @@ def test_bibliothekar_streamed_index_summaries_match_persisted_chunks(tmp_path):
     )
 
 
+def test_bibliothekar_detects_mixed_index_and_chunk_store_generations_with_same_count(tmp_path):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    source = library_dir / "notes.txt"
+    source.write_text("Alpha source generation.", encoding="utf-8")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    old_index = store.rebuild()
+
+    source.write_text("Bravo source generation.", encoding="utf-8")
+    new_index = store.rebuild()
+
+    assert old_index["chunk_count"] == new_index["chunk_count"] == 1
+    assert new_index["chunk_store_sha256"] == bibliothekar_module._file_sha256(store.chunks_path)
+    assert bibliothekar_module._chunk_store_is_stale(old_index, store.chunks_path) is True
+
+
+def test_bibliothekar_chunk_store_signature_fast_path_skips_hash_and_parse(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "notes.txt").write_text("Fast path source generation.", encoding="utf-8")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+
+    monkeypatch.setattr(
+        bibliothekar_module,
+        "_file_sha256",
+        lambda _path: (_ for _ in ()).throw(AssertionError("unchanged chunk store must not be hashed")),
+    )
+    monkeypatch.setattr(
+        bibliothekar_module,
+        "_read_chunks",
+        lambda _path: (_ for _ in ()).throw(AssertionError("unchanged chunk store must not be parsed")),
+    )
+
+    assert bibliothekar_module._chunk_store_is_stale(index, store.chunks_path) is False
+
+
 def test_bibliothekar_rebuilds_nonempty_chunk_store_for_zero_chunk_index(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

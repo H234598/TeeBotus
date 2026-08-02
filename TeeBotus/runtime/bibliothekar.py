@@ -30,7 +30,7 @@ LIBRARY_META_DIRNAME = ".bibliothekar"
 LIBRARY_INDEX_FILENAME = "index.json"
 LIBRARY_CHUNKS_FILENAME = "chunks.jsonl"
 LIBRARY_LOCK_FILENAME = "storage.lock"
-LIBRARY_SCHEMA_VERSION = 3
+LIBRARY_SCHEMA_VERSION = 4
 LIBRARY_STAGING_DIRNAMES = frozenset({"inbox", "accepted", "quarantine", "rejected"})
 HARVEST_MANIFEST_FILENAME = "harvest_manifest.jsonl"
 DEFAULT_EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
@@ -340,6 +340,7 @@ class BibliothekarStore:
         category_counts: dict[str, int] = {}
         topic_counts: dict[str, int] = {}
         topic_terms_seen = 0
+        chunk_store_digest = hashlib.sha256()
 
         def document_chunk_lines(path: Path) -> Iterator[str]:
             nonlocal chunk_count, topic_terms_seen
@@ -362,13 +363,16 @@ class BibliothekarStore:
                     for keyword in _keywords(topic_text, limit=remaining_topic_terms):
                         topic_counts[keyword] = topic_counts.get(keyword, 0) + 1
                         topic_terms_seen += 1
-                yield json.dumps(chunk, ensure_ascii=False, sort_keys=True) + "\n"
+                line = json.dumps(chunk, ensure_ascii=False, sort_keys=True) + "\n"
+                chunk_store_digest.update(line.encode("utf-8"))
+                yield line
 
         def chunk_lines() -> Iterator[str]:
             for path in _iter_document_paths(self.library_dir):
                 yield from document_chunk_lines(path)
 
         _write_text_atomically(self.chunks_path, chunk_lines())
+        chunk_store_stat = self.chunks_path.stat()
         index = {
             "schema_version": LIBRARY_SCHEMA_VERSION,
             "scope": "instance_library",
@@ -379,6 +383,10 @@ class BibliothekarStore:
             "harvest_manifest": _harvest_manifest_signature(self.library_dir),
             "documents": documents,
             "chunk_store": LIBRARY_CHUNKS_FILENAME,
+            "chunk_store_sha256": chunk_store_digest.hexdigest(),
+            "chunk_store_size_bytes": int(chunk_store_stat.st_size),
+            "chunk_store_mtime_ns": int(chunk_store_stat.st_mtime_ns),
+            "chunk_store_inode": int(chunk_store_stat.st_ino),
             "chunk_count": chunk_count,
             "categories": dict(sorted(category_counts.items(), key=lambda item: item[1], reverse=True)),
             "topics": _top_counted_keywords(topic_counts, limit=48),
@@ -1057,15 +1065,28 @@ def _chunk_store_is_stale(index: dict[str, Any], chunks_path: Path) -> bool:
     expected_count = int(index.get("chunk_count") or 0)
     if expected_count < 0:
         return True
-    if expected_count == 0:
-        try:
-            return chunks_path.exists() and chunks_path.stat().st_size > 0
-        except OSError:
-            return True
-    if not chunks_path.exists():
+    expected_sha256 = str(index.get("chunk_store_sha256") or "").strip().casefold()
+    if re.fullmatch(r"[0-9a-f]{64}", expected_sha256) is None or chunks_path.is_symlink():
         return True
-    chunks = _read_chunks(chunks_path)
-    return len(chunks) != expected_count or any(not _chunk_has_required_citation_metadata(chunk) for chunk in chunks)
+    try:
+        stat = chunks_path.stat()
+    except OSError:
+        return True
+    if expected_count == 0 and stat.st_size > 0:
+        return True
+    if expected_count > 0 and stat.st_size == 0:
+        return True
+    signature_matches = (
+        int(index.get("chunk_store_size_bytes") or -1) == int(stat.st_size)
+        and int(index.get("chunk_store_mtime_ns") or -1) == int(stat.st_mtime_ns)
+        and int(index.get("chunk_store_inode") or -1) == int(stat.st_ino)
+    )
+    if signature_matches:
+        return False
+    try:
+        return _file_sha256(chunks_path).casefold() != expected_sha256
+    except OSError:
+        return True
 
 
 def _read_chunks(path: Path) -> list[dict[str, Any]]:
@@ -1140,7 +1161,7 @@ def _write_text_atomically(path: Path, text: str | Iterable[str]) -> None:
     temporary_name = ""
     try:
         descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as file:
             if isinstance(text, str):
                 file.write(text)
             else:
