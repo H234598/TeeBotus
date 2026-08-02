@@ -743,13 +743,15 @@ def _harvest_source_metadata_from_rows(
 ) -> dict[str, dict[str, Any]]:
     accepted_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     accepted_by_hash: dict[str, dict[str, Any]] = {}
-    promoted_rows: list[tuple[str, str, object]] = []
+    promoted_rows: dict[tuple[str, str, str], None] = {}
     for row in rows:
         if _manifest_token(row.get("event")) == "promoted":
             sha256 = _manifest_sha256(row.get("sha256"))
             promoted_text = str(row.get("stored_path") or "").strip()
+            source_value = row.get("source_path")
+            source_text = source_value.strip() if isinstance(source_value, str) else ""
             if sha256 and promoted_text:
-                promoted_rows.append((sha256, promoted_text, row.get("source_path")))
+                promoted_rows[(sha256, promoted_text, source_text)] = None
             continue
         if _manifest_token(row.get("route")) != "accepted":
             continue

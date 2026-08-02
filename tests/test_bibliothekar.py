@@ -1702,6 +1702,41 @@ def test_bibliothekar_harvest_manifest_hashes_duplicate_promotions_once(tmp_path
     assert hash_checks == [(promoted_path, sha256)]
 
 
+def test_bibliothekar_harvest_manifest_resolves_duplicate_promotions_once(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    accepted_path = library_dir / "accepted" / "therapie.txt"
+    promoted_path = library_dir / "books" / "therapie.txt"
+    sha256 = "a" * 64
+    accepted_row = {
+        "accepted_for_ingest": True,
+        "route": "accepted",
+        "sha256": sha256,
+        "stored_path": str(accepted_path),
+    }
+    promoted_row = {
+        "event": "promoted",
+        "sha256": sha256,
+        "source_path": str(accepted_path),
+        "stored_path": str(promoted_path),
+    }
+    original_resolver = bibliothekar_module._manifest_library_path
+    resolved_values: list[object] = []
+
+    def count_resolution(active_library_dir, value, subdir=None):
+        resolved_values.append(value)
+        return original_resolver(active_library_dir, value, subdir)
+
+    monkeypatch.setattr(bibliothekar_module, "_manifest_library_path", count_resolution)
+    monkeypatch.setattr(bibliothekar_module, "_manifest_file_matches_sha256", lambda *_args: True)
+
+    bibliothekar_module._harvest_source_metadata_from_rows(
+        library_dir,
+        [accepted_row, promoted_row, dict(promoted_row), dict(promoted_row)],
+    )
+
+    assert resolved_values == [str(accepted_path), str(promoted_path), str(accepted_path)]
+
+
 def test_bibliothekar_harvest_manifest_ignores_metadata_when_promoted_file_hash_changed(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     book_dir = library_dir / "books"
