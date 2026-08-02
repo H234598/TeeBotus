@@ -3089,6 +3089,30 @@ def test_llamaindex_health_reports_default_local_retriever_as_ready(tmp_path, mo
     assert health.chunks == 1
 
 
+def test_llamaindex_ready_health_does_not_materialize_query_engine(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "therapie.txt").write_text("Depression Therapie Aktivierung Schlaf.", encoding="utf-8")
+    BibliothekarStore("Depressionsbot", tmp_path / "instances").rebuild()
+    monkeypatch.setattr("TeeBotus.runtime.bibliothekar_service._module_available", lambda name: name == "llama_index.core")
+    monkeypatch.setattr(
+        LlamaIndexBibliothekarBackend,
+        "_query_engine",
+        lambda _self: (_ for _ in ()).throw(AssertionError("health must keep query engine lazy")),
+    )
+
+    health = check_bibliothekar_service(
+        "Depressionsbot",
+        tmp_path / "instances",
+        BotInstructions(bibliothekar_backend="llamaindex"),
+    )
+
+    assert health.status == "ready"
+    assert health.error == ""
+    assert health.documents == 1
+    assert health.chunks == 1
+
+
 def test_llamaindex_health_reports_degraded_without_retrying_broken_engine(tmp_path, monkeypatch):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

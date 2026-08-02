@@ -863,19 +863,6 @@ def check_bibliothekar_service(instance_name: str, instances_dir: str | Path, in
                 target="local_in_memory",
                 error="local fallback active after query engine failure",
             )
-        try:
-            backend._query_engine()
-        except Exception as exc:  # noqa: BLE001 - runtime-status should diagnose optional pilot failures.
-            return BibliothekarServiceHealth(
-                instance_name,
-                "llamaindex",
-                "unavailable",
-                collection=collection,
-                documents=len(documents),
-                chunks=int(index.get("chunk_count") or 0),
-                store="json",
-                error=f"llamaindex query engine unavailable: {type(exc).__name__}: {exc}",
-            )
         return BibliothekarServiceHealth(
             instance_name,
             "llamaindex",
