@@ -1044,6 +1044,7 @@ def build_telegram_runtime_context(
         openai_api_key=openai_api_key,
         llm_client=llm_client,
         llm_enabled_override=llm_enabled_override,
+        status_display_name=bot_identity.display_name,
         bot_address_names=tuple(
             name
             for name in (

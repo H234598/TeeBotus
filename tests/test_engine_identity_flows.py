@@ -1977,12 +1977,14 @@ def test_engine_status_uses_core_status_before_configured_commands(tmp_path, mon
         project_root=tmp_path,
         llm_client=ActiveLLMClient(),
         structured_decision_runner=ActiveStructuredRunner(),
+        status_display_name="Mondbot",
     )
 
     actions = engine.process(event(telegram_identity_key(1), "/status"))
 
     assert len(actions) == 1
-    assert "Depressionsbot Status:" in actions[0].text
+    assert "Mondbot Status:" in actions[0].text
+    assert "Depressionsbot Status:" not in actions[0].text
     assert f"- Version: {__version__}" in actions[0].text
     assert "Commits" not in actions[0].text
     assert actions[0].text_mode == "html"

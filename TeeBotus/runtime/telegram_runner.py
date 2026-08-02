@@ -126,6 +126,7 @@ class TelegramRuntimeBridge:
         self.bot_identity = refreshed_identity
         self.context.bot_identity = refreshed_identity
         instructions = self.instruction_store.get()
+        self.context.engine.set_status_display_name(refreshed_identity.display_name)
         self.context.engine.set_bot_address_names(
             (
                 refreshed_identity.display_name,

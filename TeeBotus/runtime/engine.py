@@ -246,6 +246,7 @@ class TeeBotusEngine:
         llm_client: object | None = None,
         llm_enabled_override: bool | str | None = None,
         bot_address_names: Iterable[str] = (),
+        status_display_name: str = "",
         working_memory_store: WorkingMemoryStore | None = None,
         bibliothekar_store: BibliothekarService | BibliothekarStore | None = None,
         youtube_job_runner: YouTubeTranscriptionJobRunner | None = None,
@@ -272,6 +273,7 @@ class TeeBotusEngine:
         self.llm_client = llm_client
         self.llm_enabled_override = _parse_optional_bool(llm_enabled_override)
         self.bot_address_names = frozenset(_normalize_address_name(name) for name in bot_address_names if str(name or "").strip())
+        self.status_display_name = str(status_display_name or "").strip()
         self.working_memory_store = working_memory_store
         self.bibliothekar_store = bibliothekar_store
         self.youtube_job_runner = youtube_job_runner
@@ -300,6 +302,9 @@ class TeeBotusEngine:
             for name in names
             if str(name or "").strip()
         )
+
+    def set_status_display_name(self, name: str) -> None:
+        self.status_display_name = str(name or "").strip()
 
     def process(self, event: IncomingEvent) -> list[OutgoingAction]:
         return self.process_result(event).actions
@@ -628,6 +633,7 @@ class TeeBotusEngine:
                 status_text = build_status_reply(
                     account_id=result.account_id,
                     instance_name=event.instance,
+                    display_name=self.status_display_name,
                     project_root=self.project_root,
                     account_store=self.account_store,
                     proactive_model_planner=instructions.proactive_model_planner,

@@ -2133,6 +2133,7 @@ class BotTests(unittest.TestCase):
                 youtube_job_runner=None,
                 bot_identity=BotIdentity(first_name="Mondbot", username="MondBot"),
             )
+            self.assertEqual(context.engine.status_display_name, "Mondbot")
 
             with (
                 patch("TeeBotus.adapters.telegram_runtime._process_text_message", side_effect=AssertionError("legacy path used")),

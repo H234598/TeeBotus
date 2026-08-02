@@ -134,6 +134,7 @@ def build_status_reply(
     *,
     sender_id: str = "",
     instance_name: str,
+    display_name: str = "",
     project_root: Path,
     account_id: str = "",
     account_store: AccountStore | None = None,
@@ -164,7 +165,7 @@ def build_status_reply(
         fallback_directory=account_dir,
     )
     encryption_status = memory_encryption_status(account_dir, account_store=account_store, account_id=resolved_account_id)
-    status_name = _status_display_name(instance_name)
+    status_name = _status_display_name(display_name or instance_name)
     version_line = f"- Version: {__version__}"
     if include_admin_details:
         version_line = f"{version_line} Commits {github_commit_history_url(project_root)}"

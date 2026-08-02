@@ -206,6 +206,7 @@ def test_telegram_runtime_bridge_retries_missing_identity_before_polling(monkeyp
     assert bridge.bot_identity.username == "demo_bot"
     assert bridge.context.bot_identity.username == "demo_bot"
     assert "demobot" in bridge.context.engine.bot_address_names
+    assert bridge.context.engine.status_display_name == "DemoBot"
 
 
 def test_telegram_polling_transport_delegates_to_bridge() -> None:
