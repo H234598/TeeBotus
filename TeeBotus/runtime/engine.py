@@ -1320,6 +1320,9 @@ class TeeBotusEngine:
                     handled=True,
                 )
             if text in {"rotate", "rotate_secret", "secret", "secret rotieren"}:
+                popped, _removed = pop_account_edit()
+                if not popped:
+                    return EngineResult(account_id, [SendText(event.chat_id, ACCOUNT_EDIT_STATE_ERROR, track=False)], handled=True)
                 try:
                     _, secret = self.account_store.rotate_secret(account_id)
                 except Exception:  # noqa: BLE001 - secret rotation failures must not abort account editing.
@@ -1330,9 +1333,6 @@ class TeeBotusEngine:
                         handled=True,
                     )
                 secret_text = self._secret_text(account_id, secret, rotated=True)
-                popped, _removed = pop_account_edit()
-                if not popped:
-                    secret_text += "\n\nHinweis: Der interne Account-Bearbeitungsstatus konnte noch nicht zurückgesetzt werden."
                 return EngineResult(account_id, [SendText(event.chat_id, secret_text, track=False)], handled=True)
             return EngineResult(
                 account_id,
@@ -1341,6 +1341,9 @@ class TeeBotusEngine:
             )
         if step == "confirm_unlink":
             if text in yes_words:
+                popped, _removed = pop_account_edit()
+                if not popped:
+                    return EngineResult(account_id, [SendText(event.chat_id, ACCOUNT_EDIT_STATE_ERROR, track=False)], handled=True)
                 try:
                     unlinked_account = self.account_store.unlink_identity(event.identity_key)
                     if unlinked_account is None:
@@ -1350,13 +1353,6 @@ class TeeBotusEngine:
                     return EngineResult(
                         account_id,
                         [SendText(event.chat_id, "Kommunikationsweg konnte gerade nicht getrennt werden. Bitte spaeter erneut versuchen.", track=False)],
-                        handled=True,
-                    )
-                popped, _removed = pop_account_edit()
-                if not popped:
-                    return EngineResult(
-                        unlinked_account,
-                        [SendText(event.chat_id, "Dieser Kommunikationsweg wurde vom Account getrennt. Hinweis: Der interne Bearbeitungsstatus konnte noch nicht zurückgesetzt werden.", track=False)],
                         handled=True,
                     )
                 return EngineResult(unlinked_account, [SendText(event.chat_id, "Dieser Kommunikationsweg wurde vom Account getrennt.", track=False)], handled=True)

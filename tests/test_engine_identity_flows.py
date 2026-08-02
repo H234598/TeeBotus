@@ -835,24 +835,31 @@ def test_account_edit_pending_flow_accepts_cancel_command(tmp_path):
     assert engine.state.get_pending_flow("Depressionsbot", account_id, "account_edit") is None
 
 
-def test_account_edit_rotation_reports_missing_cleanup_state(tmp_path, monkeypatch):
+def test_account_edit_rotation_requires_pending_pop(tmp_path, monkeypatch):
     account_store = store(tmp_path)
     engine = TeeBotusEngine(account_store=account_store)
     identity = telegram_identity_key(1)
     engine.process_identity_flows(event(identity, "/account_edit"))
+    rotate_calls = []
+
+    def rotate_secret(account_id):
+        rotate_calls.append(account_id)
+        return account_id, "new-secret"
 
     monkeypatch.setattr(engine.state, "pop_pending_flow", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(account_store, "rotate_secret", rotate_secret)
 
     result = engine.process_identity_flows(event(identity, "rotate"))
 
-    assert "Secret:" in result.actions[0].text
-    assert "interne Account-Bearbeitungsstatus" in result.actions[0].text
+    assert result.actions[0].text == "Account-Bearbeitung konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
+    assert rotate_calls == []
 
 
-def test_account_edit_unlink_reports_missing_cleanup_state(tmp_path, monkeypatch):
+def test_account_edit_unlink_requires_pending_pop(tmp_path, monkeypatch):
     account_store = store(tmp_path)
     engine = TeeBotusEngine(account_store=account_store)
     identity = telegram_identity_key(1)
+    account_id = account_store.resolve_or_create_account(identity)
     engine.process_identity_flows(event(identity, "/account_edit"))
     engine.process_identity_flows(event(identity, "unlink"))
 
@@ -860,9 +867,8 @@ def test_account_edit_unlink_reports_missing_cleanup_state(tmp_path, monkeypatch
 
     result = engine.process_identity_flows(event(identity, "ja"))
 
-    assert "wurde vom Account getrennt" in result.actions[0].text
-    assert "interne Bearbeitungsstatus" in result.actions[0].text
-    assert account_store.get_account_for_identity(identity) is None
+    assert result.actions[0].text == "Account-Bearbeitung konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
+    assert account_store.get_account_for_identity(identity) == account_id
 
 
 def test_account_edit_unknown_step_does_not_claim_reset_when_state_disappears(tmp_path, monkeypatch):
@@ -883,20 +889,22 @@ def test_account_edit_unknown_step_does_not_claim_reset_when_state_disappears(tm
     assert result.actions[0].text == "Account-Bearbeitung konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
 
 
-def test_account_edit_rotation_survives_pending_cleanup_failure(tmp_path, monkeypatch):
+def test_account_edit_rotation_stops_on_pending_cleanup_failure(tmp_path, monkeypatch):
     account_store = store(tmp_path)
     engine = TeeBotusEngine(account_store=account_store)
     identity = telegram_identity_key(1)
     engine.process_identity_flows(event(identity, "/account_edit"))
+    rotate_calls = []
     monkeypatch.setattr(engine.state, "pop_pending_flow", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("flow cleanup unavailable")))
+    monkeypatch.setattr(account_store, "rotate_secret", lambda account_id: rotate_calls.append(account_id))
 
     result = engine.process_identity_flows(event(identity, "rotate"))
 
-    assert "Secret:" in result.actions[0].text
-    assert "interne Account-Bearbeitungsstatus" in result.actions[0].text
+    assert result.actions[0].text == "Account-Bearbeitung konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
+    assert rotate_calls == []
 
 
-def test_account_edit_unlink_survives_pending_cleanup_failure(tmp_path, monkeypatch):
+def test_account_edit_unlink_stops_on_pending_cleanup_failure(tmp_path, monkeypatch):
     account_store = store(tmp_path)
     engine = TeeBotusEngine(account_store=account_store)
     identity = telegram_identity_key(1)
@@ -907,8 +915,8 @@ def test_account_edit_unlink_survives_pending_cleanup_failure(tmp_path, monkeypa
 
     result = engine.process_identity_flows(event(identity, "ja"))
 
-    assert "wurde vom Account getrennt" in result.actions[0].text
-    assert account_store.get_account_for_identity(identity) is None
+    assert result.actions[0].text == "Account-Bearbeitung konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
+    assert account_store.get_account_for_identity(identity) == account_id
     assert result.account_id == account_id
 
 
