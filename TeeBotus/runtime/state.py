@@ -282,7 +282,7 @@ class RuntimeState:
             return
         next_expiry_at = 0.0
         for key, created_at in list(self.pending_flow_created_at.items()):
-            if created_at <= 0 or now - created_at > PENDING_FLOW_TTL_SECONDS:
+            if created_at <= 0 or now - created_at >= PENDING_FLOW_TTL_SECONDS:
                 self.pending_flow_created_at.pop(key, None)
                 self.pending_flows.pop(key, None)
                 continue

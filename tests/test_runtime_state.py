@@ -1301,7 +1301,7 @@ def test_runtime_state_store_expires_stale_pending_flows(tmp_path, monkeypatch):
     monkeypatch.setattr(state_module.time, "time", lambda: clock[0])
     state = RuntimeStateStore(tmp_path / "Bot" / "data", instance_name="Bot", secret_provider=StaticSecretProvider(b"s" * 32))
     state.set_pending_flow("Bot", ACCOUNT_ID, "route", {"step": "start"})
-    clock[0] += PENDING_FLOW_TTL_SECONDS + 1
+    clock[0] += PENDING_FLOW_TTL_SECONDS
 
     assert state.get_pending_flow("Bot", ACCOUNT_ID, "route") is None
     assert ("Bot", ACCOUNT_ID, "route") not in state.pending_flows
