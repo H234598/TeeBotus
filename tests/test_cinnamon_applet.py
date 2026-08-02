@@ -3382,6 +3382,48 @@ def test_runtime_version_marker_rejects_stale_unit_identity(tmp_path: Path) -> N
     )["reason"] == "invocation_mismatch"
 
 
+def test_cinnamon_applet_health_warns_for_stale_runtime_version(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(
+        cinnamon_applet,
+        "_runtime_status",
+        lambda *_args, **_kwargs: {
+            "returncode": 0,
+            "stdout": "[Diagnose]\nservice=demo status=ready\n",
+            "stderr": "",
+        },
+    )
+    monkeypatch.setattr(
+        cinnamon_applet,
+        "_systemd_unit_status",
+        lambda _unit: {"active_state": "active", "sub_state": "running", "returncode": 0},
+    )
+    monkeypatch.setattr(
+        cinnamon_applet,
+        "read_runtime_version_status",
+        lambda *_args: {"status": "stale", "version": "1.9.409", "reason": "pid_mismatch"},
+    )
+    monkeypatch.setattr(
+        cinnamon_applet,
+        "_qdrant_status",
+        lambda _url: {"url": "http://127.0.0.1:6333", "collections": {}, "error": ""},
+    )
+    monkeypatch.setattr(cinnamon_applet, "_repo_status", lambda _root: {"path": str(tmp_path), "short_commit": "abc1234"})
+
+    payload = build_status_payload(
+        repo_root=tmp_path,
+        channels="telegram,signal",
+        unit_name="teebotus.service",
+        python_executable="/usr/bin/python3",
+        timeout_seconds=1,
+    )
+
+    assert payload["ok"] is False
+    assert payload["command_ok"] is True
+    assert payload["health"]["status"] == "warning"
+    assert payload["health"]["runtime_version_problem_count"] == 1
+    assert payload["health"]["total_problem_count"] == 1
+
+
 def test_cinnamon_applet_formats_runtime_slot_and_admin_status_lines() -> None:
     result = _run_js_applet_expression(
         """
@@ -5168,6 +5210,7 @@ def test_cinnamon_applet_payload_ok_reflects_runtime_health(monkeypatch, tmp_pat
         "qdrant_probe_problem_count": 0,
         "qdrant_runtime_problem_count": 0,
         "qdrant_unit_problem_count": 0,
+        "runtime_version_problem_count": 0,
         "total_problem_count": 1,
         "severe_status_count": 0,
     }

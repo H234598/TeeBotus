@@ -410,6 +410,7 @@ def build_status_payload(
         parsed_runtime=parsed_runtime,
         qdrant=qdrant,
         qdrant_unit=qdrant_unit,
+        runtime_version=runtime_version,
     )
     return {
         "ok": health["status"] == "ok",
@@ -444,6 +445,7 @@ def _health_summary(
     qdrant: dict[str, Any],
     qdrant_unit: dict[str, Any],
     command_degraded: bool = False,
+    runtime_version: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     runtime_summary = parsed_runtime.get("summary", {}) if isinstance(parsed_runtime, dict) else {}
     status_counts = parsed_runtime.get("status_counts", {}) if isinstance(parsed_runtime, dict) else {}
@@ -551,7 +553,10 @@ def _health_summary(
         for status in ("broken", "config_conflict", "error", "failed", "invalid", "schema_mismatch")
     )
     runtime_problem_count = max(0, actionable_problem_count - qdrant_runtime_problem_count)
-    total_problem_count = command_problem_count + runtime_problem_count + qdrant_problem_count
+    runtime_version_problem_count = int(
+        str((runtime_version or {}).get("status") or "").strip().casefold() == "stale"
+    )
+    total_problem_count = command_problem_count + runtime_problem_count + qdrant_problem_count + runtime_version_problem_count
     status = "ok"
     if severe_count > 0 or (not command_ok and not command_degraded):
         status = "broken"
@@ -573,6 +578,7 @@ def _health_summary(
         "qdrant_probe_problem_count": qdrant_probe_problem_count,
         "qdrant_runtime_problem_count": qdrant_runtime_problem_count,
         "qdrant_unit_problem_count": qdrant_unit_problem_count,
+        "runtime_version_problem_count": runtime_version_problem_count,
         "total_problem_count": total_problem_count,
         "severe_status_count": severe_count,
     }
