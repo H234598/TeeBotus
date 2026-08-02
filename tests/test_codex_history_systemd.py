@@ -343,6 +343,16 @@ def test_render_codex_history_systemd_unit_rejects_invalid_event_mode(tmp_path: 
         raise AssertionError("expected invalid event mode rejection")
 
 
+def test_render_codex_history_systemd_unit_rejects_nonfinite_poll_interval(tmp_path: Path) -> None:
+    for value in (float("nan"), float("inf"), float("-inf")):
+        try:
+            render_codex_history_systemd_unit(repo_root=tmp_path, poll_interval_seconds=value)
+        except ValueError as exc:
+            assert "poll interval must be finite and >= 0" in str(exc)
+        else:
+            raise AssertionError(f"expected non-finite poll interval rejection for {value!r}")
+
+
 def test_render_codex_history_systemd_unit_escapes_systemd_percent_specifiers(tmp_path: Path) -> None:
     repo_root = tmp_path / "TeeBotus%x%h"
     python = tmp_path / "python3%x"

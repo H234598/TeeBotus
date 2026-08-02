@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -880,8 +881,8 @@ def _non_negative_int(value: int, *, label: str) -> int:
 
 def _non_negative_float(value: float, *, label: str) -> float:
     number = float(value)
-    if number < 0:
-        raise ValueError(f"Codex history {label} must be >= 0")
+    if not math.isfinite(number) or number < 0:
+        raise ValueError(f"Codex history {label} must be finite and >= 0")
     return number
 
 
