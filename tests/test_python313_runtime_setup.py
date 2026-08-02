@@ -63,7 +63,9 @@ def test_python313_runtime_setup_dry_run_prints_safe_commands(monkeypatch, capsy
     assert "--dry-run" in captured.out
     assert any("install_adapter_deps.py" in line for line in captured.out.splitlines())
     assert any("check_adapter_deps.py" in line for line in captured.out.splitlines())
-    assert "python313_runtime=ready" in captured.out
+    assert not (tmp_path / "venv").exists()
+    assert "python313_runtime=dry_run" in captured.out
+    assert "python313_runtime=ready" not in captured.out
 
 
 def test_python313_runtime_setup_rejects_enable_without_install(monkeypatch, capsys) -> None:

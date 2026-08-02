@@ -76,7 +76,8 @@ def main(argv: list[str] | None = None, *, runner: Runner = subprocess.run) -> i
         print(shlex.join(systemd_command), flush=True)
         if not args.dry_run:
             runner(systemd_command, check=True, cwd=REPO_ROOT, text=True)
-    print(f"python313_runtime=ready venv={venv} python={venv / 'bin' / 'python'}", flush=True)
+    status = "dry_run" if args.dry_run else "ready"
+    print(f"python313_runtime={status} venv={venv} python={venv / 'bin' / 'python'}", flush=True)
     return 0
 
 
