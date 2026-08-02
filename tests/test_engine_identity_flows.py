@@ -17,7 +17,7 @@ from TeeBotus.core.status import _account_memory_dir_from_store, _proactive_agen
 from TeeBotus.core.youtube import _has_youtube_transcript_intent
 from TeeBotus.instructions import BotInstructions
 from TeeBotus.decisions import MessageDecision
-from TeeBotus.llm.base import LLMResponse
+from TeeBotus.llm.base import LLMCitation, LLMResponse
 from TeeBotus.llm.capabilities import GEMINI_INTERACTIONS_CAPABILITIES, LITELLM_TEXT_CAPABILITIES
 from TeeBotus.openai_client import OpenAIAPIError, OpenAIResponse
 from TeeBotus.runtime.accounts import (
@@ -3291,6 +3291,69 @@ def test_engine_dispatches_typed_readonly_mcp_tool_without_second_llm_call(tmp_p
     assert calls[0][1] is MessageDecision
     assert "bibliothekar.search" in calls[0][0]
     assert "memory.search" in calls[0][0]
+
+
+def test_engine_harvests_grounded_source_research_into_bibliothekar(tmp_path):
+    calls = []
+    grounded_inputs = []
+    artifacts = []
+
+    class FakeLLMClient:
+        def create_reply(self, _user_text, _instructions, previous_response_id=None):
+            raise AssertionError("source harvest must use grounded reply path")
+
+        def create_grounded_reply(self, user_text, instructions):
+            grounded_inputs.append((user_text, instructions))
+            return LLMResponse(
+                text="Rechercheergebnis mit zwei belastbaren Quellen.",
+                provider="fake-grounded",
+                model="fake-model",
+                citations=(
+                    LLMCitation(url="https://[ungueltig", title="Defekt"),
+                    LLMCitation(url="https://example.org/studie", title="Studie"),
+                    LLMCitation(url="https://example.net/leitlinie", title="Leitlinie"),
+                ),
+            )
+
+    class FakeBibliothekar:
+        def ingest_markdown_artifact(self, text, *, metadata=None):
+            artifacts.append((text, metadata))
+            return tmp_path / "research.md"
+
+    def decision_runner(prompt, schema):
+        calls.append((prompt, schema))
+        return {
+            "intent": {
+                "intent": "source_harvest",
+                "confidence": 0.97,
+            },
+        }
+
+    engine = TeeBotusEngine(
+        account_store=store(tmp_path),
+        instructions=BotInstructions(openai_enabled=True, bibliothekar_enabled=True),
+        llm_client=FakeLLMClient(),
+        bibliothekar_store=FakeBibliothekar(),
+        structured_decision_runner=decision_runner,
+    )
+
+    actions = engine.process(event(telegram_identity_key(1), "Finde und speichere belastbare Quellen zum Thema."))
+
+    text_actions = [action for action in actions if isinstance(action, SendText)]
+    assert any("Rechercheergebnis" in action.text for action in text_actions)
+    assert len(calls) == 1
+    assert calls[0][1] is MessageDecision
+    assert len(grounded_inputs) == 1
+    assert grounded_inputs[0][1].openai_web_search is True
+    assert grounded_inputs[0][1].openai_web_search_required is True
+    assert len(artifacts) == 1
+    artifact_text, metadata = artifacts[0]
+    assert "Rechercheergebnis mit zwei belastbaren Quellen." in artifact_text
+    assert "https://example.org/studie" in artifact_text
+    assert "https://example.net/leitlinie" in artifact_text
+    assert metadata["source_type"] == "web-research-synthesis"
+    assert metadata["source_urls"] == ["https://example.org/studie", "https://example.net/leitlinie"]
+    assert any("2 Quellen lokal gespeichert" in action.text for action in text_actions)
 
 
 def test_engine_skips_bibliothekar_when_typed_route_requires_clarification(tmp_path):

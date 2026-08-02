@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 from subprocess import TimeoutExpired
 from typing import Any, Callable, Iterable, Sequence
+from urllib.parse import urlsplit
 import uuid
 
 from pydantic import ValidationError
@@ -1843,6 +1844,16 @@ class TeeBotusEngine:
         create_reply = getattr(llm_client, "create_reply", None)
         if not callable(create_reply):
             return [SendText(event.chat_id, instructions.llm_error)]
+        source_harvest = bool(
+            message_decision is not None and message_decision.intent.destination == "source_harvester"
+        )
+        request_instructions = instructions
+        if source_harvest:
+            request_instructions = replace(instructions, openai_web_search=True, openai_web_search_required=True)
+            create_grounded_reply = getattr(llm_client, "create_grounded_reply", None)
+            if callable(create_grounded_reply):
+                def create_reply(user_text, selected_instructions, _previous_response_id=None):
+                    return create_grounded_reply(user_text, selected_instructions)
         try:
             conversation_scope = _llm_conversation_scope(event)
             LOGGER.info(
@@ -1901,7 +1912,7 @@ class TeeBotusEngine:
             response = _create_reply_with_state_recovery(
                 create_reply,
                 llm_input,
-                instructions,
+                request_instructions,
                 previous_response_id,
                 reset_state=lambda: self.state.reset_previous_response_id(
                     event.instance,
@@ -1934,7 +1945,7 @@ class TeeBotusEngine:
                 response = _create_reply_with_state_recovery(
                     create_reply,
                     page_input,
-                    instructions,
+                    request_instructions,
                     first_response_id or previous_response_id,
                     reset_state=lambda: self.state.reset_previous_response_id(
                         event.instance,
@@ -1975,8 +1986,15 @@ class TeeBotusEngine:
             return [SendTyping(event.chat_id), SendText(event.chat_id, instructions.llm_error)]
         if _parse_memory_page_request(response_text) is not None:
             response_text = MEMORY_PAGE_LIMIT_NOTE
+        source_harvest_note = (
+            self._persist_source_harvest_artifact(text, response_text, response)
+            if source_harvest
+            else ""
+        )
         visible_text, files = parse_generated_file_blocks(response_text)
         visible_text, image_requests = parse_generated_image_blocks(visible_text)
+        if source_harvest_note:
+            visible_text = "\n".join(part for part in (visible_text, source_harvest_note) if part).strip()
         generated_images: list[tuple[object, object]] = []
         image_errors = 0
         image_refusals = 0
@@ -2050,6 +2068,57 @@ class TeeBotusEngine:
         if len(actions) == 1:
             actions.append(SendText(event.chat_id, response_text))
         return actions
+
+    def _persist_source_harvest_artifact(self, query: str, response_text: str, response: object) -> str:
+        target = self.bibliothekar_store
+        ingest_artifact = getattr(target, "ingest_markdown_artifact", None)
+        if not callable(ingest_artifact):
+            ingest_artifact = getattr(getattr(target, "fallback_store", None), "ingest_markdown_artifact", None)
+        if not callable(ingest_artifact):
+            return "Die gefundenen Quellen konnten nicht lokal gespeichert werden: Bibliothekar-Import fehlt."
+        citations: list[tuple[str, str]] = []
+        seen_urls: set[str] = set()
+        for citation in getattr(response, "citations", ()) or ():
+            url = str(getattr(citation, "url", "") or "").strip()
+            try:
+                parsed = urlsplit(url)
+            except ValueError:
+                continue
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+                continue
+            if url in seen_urls:
+                continue
+            seen_urls.add(url)
+            citations.append((str(getattr(citation, "title", "") or "").strip(), url))
+        if not citations:
+            return "Die Recherche lieferte keine speicherbaren Quellenangaben."
+        lines = [
+            "# Webquellen-Recherche",
+            "",
+            f"Anfrage: {str(query or '').strip()}",
+            "",
+            "## Ergebnis",
+            "",
+            str(response_text or "").strip(),
+            "",
+            "## Quellen",
+            "",
+        ]
+        lines.extend(f"- {title or 'Quelle'}: {url}" for title, url in citations)
+        try:
+            ingest_artifact(
+                "\n".join(lines).strip() + "\n",
+                metadata={
+                    "title": f"Webquellen-Recherche: {str(query or '').strip()[:120]}",
+                    "license": "private-generated-reference",
+                    "source_type": "web-research-synthesis",
+                    "source_urls": [url for _title, url in citations],
+                },
+            )
+        except Exception:  # noqa: BLE001 - local source persistence must not discard a grounded answer.
+            LOGGER.exception("Source harvest persistence failed")
+            return "Die Recherche war erfolgreich, aber die Quellen konnten nicht lokal gespeichert werden."
+        return f"{len(citations)} Quellen lokal gespeichert und an den Bibliothekar uebergeben."
 
     def _route_to_llm_actions(
         self,
