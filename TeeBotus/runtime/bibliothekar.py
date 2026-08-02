@@ -686,8 +686,9 @@ def _harvest_source_metadata_from_rows(
         accepted_path = _manifest_library_path(library_dir, stored_path, "accepted")
         if accepted_path is None:
             continue
-        accepted_by_key[(sha256, _manifest_path_key(accepted_path))] = row
-        accepted_by_hash[sha256] = row
+        accepted_metadata = _source_metadata_from_harvest_row(row)
+        accepted_by_key[(sha256, _manifest_path_key(accepted_path))] = accepted_metadata
+        accepted_by_hash[sha256] = accepted_metadata
     metadata: dict[str, dict[str, Any]] = {}
     for sha256, promoted_text, source_value in promoted_rows:
         promoted_path = _manifest_library_path(library_dir, promoted_text)
@@ -705,7 +706,7 @@ def _harvest_source_metadata_from_rows(
             relative_path = promoted_path.resolve(strict=False).relative_to(library_dir.resolve(strict=False)).as_posix()
         except ValueError:
             continue
-        metadata[relative_path] = _source_metadata_from_harvest_row(accepted)
+        metadata[relative_path] = dict(accepted)
     return metadata
 
 

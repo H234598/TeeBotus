@@ -1197,6 +1197,44 @@ def test_bibliothekar_harvest_manifest_parser_releases_irrelevant_rows(tmp_path,
     assert max(live_counts) <= 3
 
 
+def test_bibliothekar_harvest_manifest_parser_releases_accepted_raw_rows(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    manifest_path = library_dir / "harvest_manifest.jsonl"
+    rows = [
+        {
+            "accepted_for_ingest": True,
+            "route": "accepted",
+            "sha256": f"{index:064x}",
+            "stored_path": f"accepted/source-{index}.txt",
+        }
+        for index in range(100)
+    ]
+    manifest_path.write_text(
+        "\n".join(json.dumps(row, sort_keys=True) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+    live_rows = weakref.WeakSet()
+    live_counts = []
+    original_loads = bibliothekar_module.json.loads
+
+    class TrackedRow(dict):
+        __hash__ = object.__hash__
+
+    def tracked_loads(value):
+        live_counts.append(len(live_rows))
+        row = TrackedRow(original_loads(value))
+        live_rows.add(row)
+        return row
+
+    monkeypatch.setattr(bibliothekar_module.json, "loads", tracked_loads)
+
+    metadata, _signature = bibliothekar_module._read_harvest_manifest_state(library_dir)
+
+    assert metadata == {}
+    assert max(live_counts) <= 3
+
+
 def test_bibliothekar_harvest_manifest_hash_fallback_uses_latest_accepted_review(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     book_dir = library_dir / "books"
