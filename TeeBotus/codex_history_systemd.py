@@ -11,6 +11,7 @@ from TeeBotus.systemd import (
     _shell_quote,
     _systemd_unit_value,
     _validate_systemd_unit_value,
+    _write_unit_file,
     normalize_service_name,
 )
 
@@ -293,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     for name, text in targets:
         target = unit_dir / name
-        target.write_text(text, encoding="utf-8")
+        _write_unit_file(target, text)
         print(f"wrote {target}")
     if args.enable:
         systemctl = ["systemctl", "--user"] if args.user_unit else ["systemctl"]

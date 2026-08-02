@@ -494,6 +494,24 @@ def test_codex_history_systemd_user_unit_keeps_legacy_user_manager_mode(monkeypa
     ]
 
 
+def test_codex_history_systemd_install_replaces_target_symlink_without_following_it(monkeypatch, tmp_path: Path) -> None:
+    user_dir = tmp_path / ".config" / "systemd" / "user"
+    user_dir.mkdir(parents=True)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep\n", encoding="utf-8")
+    target = user_dir / "teebotus-codex-history-collector.service"
+    target.symlink_to(victim)
+    monkeypatch.setattr("TeeBotus.codex_history_systemd.Path.home", lambda: tmp_path)
+
+    result = main(["--repo-root", str(tmp_path), "--user-unit"])
+
+    assert result == 0
+    assert victim.read_text(encoding="utf-8") == "keep\n"
+    assert target.is_file()
+    assert not target.is_symlink()
+    assert "ExecStart=" in target.read_text(encoding="utf-8")
+
+
 def test_codex_history_systemd_enable_with_index_timer_writes_and_enables_timer(monkeypatch, tmp_path: Path) -> None:
     calls: list[list[str]] = []
 
