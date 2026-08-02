@@ -24,6 +24,8 @@ COMMAND_INTENTS = {
     "/export": "chat",
 }
 
+MAX_INTENT_TEXT_CHARS = 8_000
+
 
 def decide_intent(text: str, *, model_runner: ModelRunner | None = None) -> IntentDecision:
     """Classify user intent without letting model output override slash commands."""
@@ -188,6 +190,7 @@ def _coerce_model_payload(payload: object, schema: type[Any]) -> Any:
 
 
 def _intent_prompt(text: str) -> str:
+    bounded_text = _bounded_intent_text(text)
     return (
         "Route genau eine natuerliche Nutzernachricht fuer TeeBotus. Antworte nur als JSON fuer IntentDecision. "
         "Slash-Commands, Authentifizierung und Berechtigungen werden ausserhalb des Modells verarbeitet. "
@@ -198,8 +201,18 @@ def _intent_prompt(text: str) -> str:
         "sonst chat. Allgemeine Fragen zu Software-Neuigkeiten, Funktionen oder der Bedeutung von Commits/Releases sind chat; "
         "Arbeitsauftraege zum Committen sind keine Historienfrage. Setze destination passend zum Intent, extrahiere nur woertlich "
         "belegte kurze Entities und setze requires_clarification bei fehlenden Pflichtangaben. Bei Mehrdeutigkeit unknown.\n\n"
-        f"Nachricht:\n{text.strip()}"
+        f"Nachricht:\n{bounded_text}"
     )
+
+
+def _bounded_intent_text(text: str) -> str:
+    value = str(text or "").strip()
+    if len(value) <= MAX_INTENT_TEXT_CHARS:
+        return value
+    marker = "\n...[routing input truncated]...\n"
+    available = MAX_INTENT_TEXT_CHARS - len(marker)
+    head_chars = available * 3 // 4
+    return f"{value[:head_chars]}{marker}{value[-(available - head_chars):]}"
 
 
 def _bibliothekar_query_prompt(text: str) -> str:

@@ -59,6 +59,21 @@ def test_empty_intent_does_not_call_model_runner() -> None:
     assert decision.source == "fallback"
 
 
+def test_intent_model_prompt_is_bounded_and_keeps_message_edges() -> None:
+    prompts = []
+
+    def model_runner(prompt, _schema):
+        prompts.append(prompt)
+        return {"intent": "chat", "confidence": 0.9}
+
+    decide_intent(f"START-ROUTE {'x' * 20_000} END-ROUTE", model_runner=model_runner)
+
+    assert len(prompts) == 1
+    assert len(prompts[0]) < 10_000
+    assert "START-ROUTE" in prompts[0]
+    assert "END-ROUTE" in prompts[0]
+
+
 def test_classic_registration_and_reminder_intents_are_detected_before_model() -> None:
     assert decide_intent("/login").intent == "login"
     reminder = decide_intent("Erinnere mich morgen um 9 an den Zahnarzt")
