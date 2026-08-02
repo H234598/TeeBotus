@@ -979,10 +979,13 @@ def test_ordinary_location_caption_routes_after_typed_crisis_decision(tmp_path) 
         instructions=BotInstructions(),
         salon_travel_time_provider=provider,
         structured_decision_runner=lambda _prompt, _schema: {
-            "context": "ordinary",
-            "confidence": 1.0,
-            "reason_short": "route request",
-            "source": "model",
+            "intent": {"intent": "chat", "destination": "chat", "confidence": 1.0},
+            "crisis_location": {
+                "context": "ordinary",
+                "confidence": 1.0,
+                "reason_short": "route request",
+                "source": "model",
+            },
         },
     )
     engine.process(_event("/massage_route_1", event_id="telegram:route-select"))
