@@ -7365,6 +7365,38 @@ def test_engine_youtube_natural_request_reuses_typed_options_without_second_clas
     assert actions[1].text == "AI summary."
 
 
+def test_engine_youtube_typed_options_do_not_log_false_parser_miss(monkeypatch, tmp_path):
+    from TeeBotus.core.youtube import YouTubeTranscriptError
+
+    recorded = []
+
+    def decision_runner(_prompt, schema):
+        assert schema is MessageDecision
+        return {
+            "intent": {"intent": "youtube_transcript", "confidence": 0.98},
+            "youtube_options": {
+                "live_output": False,
+                "send_to_llm": False,
+                "confidence": 0.93,
+            },
+        }
+
+    def fake_transcribe(_url, **kwargs):
+        if kwargs.get("local_allowed") is False:
+            raise YouTubeTranscriptError("keine Untertitel", needs_local_transcription=True)
+        return "Local transcript.", "lokales Whisper"
+
+    monkeypatch.setattr("TeeBotus.runtime.engine.transcribe_youtube_video", fake_transcribe)
+    monkeypatch.setattr("TeeBotus.runtime.engine._parse_youtube_local_options", lambda _text, **_kwargs: (False, False))
+    monkeypatch.setattr("TeeBotus.runtime.engine._record_youtube_parser_miss", lambda *args: recorded.append(args))
+    engine = TeeBotusEngine(account_store=store(tmp_path), structured_decision_runner=decision_runner)
+
+    actions = engine.process(event(telegram_identity_key(1), "Transkribiere https://youtu.be/abc123 ohne Zusatzausgabe"))
+
+    assert actions[1].text == "YouTube-Transkript (lokales Whisper):\n\nLocal transcript."
+    assert recorded == []
+
+
 def test_engine_youtube_local_options_fall_back_when_llm_inference_fails(monkeypatch, tmp_path):
     from TeeBotus.core.youtube import YouTubeTranscriptError
 

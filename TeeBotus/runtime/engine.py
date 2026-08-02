@@ -3103,7 +3103,7 @@ class TeeBotusEngine:
         if typed_options is not None and typed_options.confidence >= 0.7:
             live_enabled = live_enabled if live_enabled is not None else typed_options.live_output
             llm_enabled = llm_enabled if llm_enabled is not None else typed_options.send_to_llm
-            if live_enabled is not None and llm_enabled is not None:
+            if live_enabled is not None and llm_enabled is not None and parser_options != (live_enabled, llm_enabled):
                 _record_youtube_parser_miss(
                     event.instance,
                     request_text,
