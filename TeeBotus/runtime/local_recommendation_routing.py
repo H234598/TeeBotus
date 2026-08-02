@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from ipaddress import ip_address
 import math
 import os
 import threading
@@ -10,7 +11,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from TeeBotus import __version__
@@ -78,7 +79,10 @@ class NominatimApproximateTravelTimeProvider:
         rate_limiter: Callable[[], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self.geocoder_url = str(geocoder_url or _DEFAULT_GEOCODER_URL).rstrip("/")
+        resolved_geocoder_url = str(geocoder_url or _DEFAULT_GEOCODER_URL).rstrip("/")
+        if not _safe_geocoder_url(resolved_geocoder_url):
+            raise ValueError("geocoder URL requires HTTPS or loopback HTTP")
+        self.geocoder_url = resolved_geocoder_url
         self.opener = opener
         self.rate_limiter = rate_limiter or _limit_public_geocoder_rate
         self.clock = clock
@@ -184,9 +188,35 @@ def build_default_salon_travel_time_provider(
     if enabled in {"0", "false", "no", "off"}:
         return None
     geocoder_url = str(values.get("TEEBOTUS_SALON_GEOCODER_URL", _DEFAULT_GEOCODER_URL) or "").strip()
-    if not geocoder_url.startswith(("https://", "http://")):
+    if not _safe_geocoder_url(geocoder_url):
         return None
     return NominatimApproximateTravelTimeProvider(geocoder_url=geocoder_url)
+
+
+def _safe_geocoder_url(value: str) -> bool:
+    try:
+        parsed = urlsplit(value)
+        parsed.port
+    except ValueError:
+        return False
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        return False
+    if parsed.scheme == "https":
+        return True
+    host = parsed.hostname.casefold().rstrip(".")
+    if host == "localhost":
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def format_travel_time_estimate(

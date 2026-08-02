@@ -155,3 +155,28 @@ def test_default_provider_can_be_disabled_or_redirected_by_environment() -> None
 
     assert provider is not None
     assert provider.geocoder_url == "http://127.0.0.1:8080/geocoder"
+
+    secure_provider = build_default_salon_travel_time_provider(
+        {
+            "TEEBOTUS_SALON_TRAVEL_ENABLED": "true",
+            "TEEBOTUS_SALON_GEOCODER_URL": "https://geo.example/geocoder",
+        }
+    )
+
+    assert secure_provider is not None
+    assert secure_provider.geocoder_url == "https://geo.example/geocoder"
+
+
+def test_default_provider_rejects_remote_plain_http_geocoder() -> None:
+    assert (
+        build_default_salon_travel_time_provider(
+            {
+                "TEEBOTUS_SALON_TRAVEL_ENABLED": "true",
+                "TEEBOTUS_SALON_GEOCODER_URL": "http://evil.example/geocoder",
+            }
+        )
+        is None
+    )
+
+    with pytest.raises(ValueError, match="HTTPS or loopback HTTP"):
+        NominatimApproximateTravelTimeProvider(geocoder_url="http://evil.example/geocoder")
