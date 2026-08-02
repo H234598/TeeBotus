@@ -13,7 +13,7 @@ from TeeBotus.runtime.crisis_location import (
     queue_crisis_location_forward,
 )
 from TeeBotus.runtime.events import IncomingEvent, IncomingLocation
-from TeeBotus.runtime.engine import TeeBotusEngine
+from TeeBotus.runtime.engine import CRISIS_LOCATION_STATE_ERROR, TeeBotusEngine
 from TeeBotus.runtime.sqlite_memory import SQLiteAccountMemoryBackend, SQLiteMemoryConfig
 
 
@@ -337,6 +337,32 @@ def test_engine_queues_crisis_location_only_after_matching_confirmation(tmp_path
     assert rows[0]["location"]["latitude"] == 52.520008
     assert "vorgemerkt" in actions[0].text.casefold()
     assert "zugestellt" not in actions[0].text.casefold()
+
+
+def test_engine_does_not_queue_crisis_location_when_pending_state_cannot_be_consumed(tmp_path, monkeypatch) -> None:
+    store, account_id = _store(tmp_path)
+    engine = TeeBotusEngine(
+        account_store=store,
+        instructions=BotInstructions(user_memory_enabled=True),
+        structured_decision_runner=lambda _prompt, _schema: {
+            "context": "crisis",
+            "confidence": 0.98,
+            "reason_short": "Immediate danger",
+            "source": "model",
+        },
+    )
+    engine.process(
+        _event(
+            "Ich brauche akut Hilfe.",
+            location=IncomingLocation(52.520008, 13.404954, 8.5, "telegram_native"),
+        )
+    )
+    monkeypatch.setattr(engine.state, "consume_pending_flow", lambda *_args, **_kwargs: None)
+
+    actions = engine.process(_event("/crisis_location_forward"))
+
+    assert actions[0].text == CRISIS_LOCATION_STATE_ERROR
+    assert store.read_crisis_location_outbox(account_id) == []
 
 
 def test_engine_does_not_run_crisis_location_decision_without_location(tmp_path) -> None:

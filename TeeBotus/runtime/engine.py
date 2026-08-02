@@ -2310,10 +2310,11 @@ class TeeBotusEngine:
         if pending is not None and _pending_flow_matches_event(pending, event):
             if command in {"/cancel", "/crisis_location_decline"}:
                 try:
-                    popped = self.state.pop_pending_flow(
+                    popped = self.state.consume_pending_flow(
                         event.instance,
                         account_id,
                         CRISIS_LOCATION_FLOW,
+                        expected=pending,
                         conversation_scope=conversation_scope,
                     )
                 except Exception:  # noqa: BLE001 - decline must not claim cleanup after a state failure.
@@ -2335,24 +2336,29 @@ class TeeBotusEngine:
                 if target is None or location is None:
                     return [SendText(event.chat_id, CRISIS_LOCATION_STATE_ERROR, track=False)]
                 try:
+                    consumed = self.state.consume_pending_flow(
+                        event.instance,
+                        account_id,
+                        CRISIS_LOCATION_FLOW,
+                        expected=pending,
+                        conversation_scope=conversation_scope,
+                    )
+                except Exception:  # noqa: BLE001 - coordinates must not be queued after a state failure.
+                    LOGGER.exception("Crisis-location state consumption failed instance=%s account=%s", event.instance, account_id)
+                    return [SendText(event.chat_id, CRISIS_LOCATION_STATE_ERROR, track=False)]
+                if consumed is None:
+                    return [SendText(event.chat_id, CRISIS_LOCATION_STATE_ERROR, track=False)]
+                try:
                     queue_crisis_location_forward(
                         self.account_store,
                         account_id,
                         location=location,
                         target=target,
                         instance_name=event.instance,
-                        request_id=str(pending.get("request_id") or ""),
-                    )
-                    popped = self.state.pop_pending_flow(
-                        event.instance,
-                        account_id,
-                        CRISIS_LOCATION_FLOW,
-                        conversation_scope=conversation_scope,
+                        request_id=str(consumed.get("request_id") or ""),
                     )
                 except Exception:  # noqa: BLE001 - never claim queue persistence after storage failure.
                     LOGGER.exception("Crisis-location queueing failed instance=%s account=%s", event.instance, account_id)
-                    return [SendText(event.chat_id, CRISIS_LOCATION_STATE_ERROR, track=False)]
-                if popped is None:
                     return [SendText(event.chat_id, CRISIS_LOCATION_STATE_ERROR, track=False)]
                 return [SendText(event.chat_id, CRISIS_LOCATION_QUEUED, track=False)]
             if command in {"/crisis_location_forward", "/crisis_location_decline"}:
