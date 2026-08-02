@@ -369,10 +369,10 @@ class BibliothekarStore:
         self.library_dir.mkdir(parents=True, exist_ok=True)
         now = _utc_timestamp()
         try:
-            manifest_snapshot = _read_harvest_manifest_snapshot(self.library_dir)
+            source_metadata, harvest_manifest_signature = _read_harvest_manifest_state(self.library_dir)
         except OSError:
-            manifest_snapshot = None
-        source_metadata = _harvest_source_metadata_from_snapshot(self.library_dir, manifest_snapshot)
+            source_metadata = {}
+            harvest_manifest_signature = _harvest_manifest_signature_from_snapshot(None)
         documents: dict[str, Any] = {}
         chunk_count = 0
         category_counts: dict[str, int] = {}
@@ -418,7 +418,7 @@ class BibliothekarStore:
             "library_dir": str(self.library_dir),
             "created_at": now,
             "updated_at": now,
-            "harvest_manifest": _harvest_manifest_signature_from_snapshot(manifest_snapshot),
+            "harvest_manifest": harvest_manifest_signature,
             "documents": documents,
             "chunk_store": LIBRARY_CHUNKS_FILENAME,
             "chunk_store_sha256": chunk_store_digest.hexdigest(),
@@ -616,10 +616,37 @@ def _is_allowed_library_source_path(path: Path, library_dir: Path) -> bool:
 
 def _read_harvest_source_metadata(library_dir: Path) -> dict[str, dict[str, Any]]:
     try:
-        snapshot = _read_harvest_manifest_snapshot(library_dir)
+        metadata, _signature = _read_harvest_manifest_state(library_dir)
     except OSError:
         return {}
-    return _harvest_source_metadata_from_snapshot(library_dir, snapshot)
+    return metadata
+
+
+def _read_harvest_manifest_state(library_dir: Path) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    manifest_path = library_dir / HARVEST_MANIFEST_FILENAME
+    try:
+        with _open_library_document(manifest_path, library_dir) as (source, source_stat):
+            digest = hashlib.sha256()
+            metadata = _harvest_source_metadata_from_rows(
+                library_dir,
+                _iter_harvest_manifest_stream_rows(source, digest),
+            )
+            final_stat = os.fstat(source.fileno())
+            if _file_generation(source_stat) != _file_generation(final_stat):
+                raise OSError("Bibliothekar harvest manifest changed while rebuilding")
+            return metadata, _harvest_manifest_signature_from_stat(final_stat, digest.hexdigest())
+    except FileNotFoundError:
+        return {}, _harvest_manifest_signature_from_snapshot(None)
+
+
+def _file_generation(source_stat: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (
+        int(source_stat.st_dev),
+        int(source_stat.st_ino),
+        int(source_stat.st_size),
+        int(source_stat.st_mtime_ns),
+        int(source_stat.st_ctime_ns),
+    )
 
 
 def _read_harvest_manifest_snapshot(library_dir: Path) -> tuple[bytes, os.stat_result] | None:
@@ -637,10 +664,17 @@ def _harvest_source_metadata_from_snapshot(
 ) -> dict[str, dict[str, Any]]:
     if snapshot is None:
         return {}
+    return _harvest_source_metadata_from_rows(library_dir, _iter_harvest_manifest_rows(snapshot[0]))
+
+
+def _harvest_source_metadata_from_rows(
+    library_dir: Path,
+    rows: Iterable[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
     accepted_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     accepted_by_hash: dict[str, dict[str, Any]] = {}
     promoted_rows: list[tuple[str, str, object]] = []
-    for row in _iter_harvest_manifest_rows(snapshot[0]):
+    for row in rows:
         if _manifest_token(row.get("event")) == "promoted":
             sha256 = _manifest_sha256(row.get("sha256"))
             promoted_text = str(row.get("stored_path") or "").strip()
@@ -681,12 +715,33 @@ def _harvest_source_metadata_from_snapshot(
 
 def _iter_harvest_manifest_rows(payload: bytes) -> Iterator[dict[str, Any]]:
     for line in io.BytesIO(payload):
-        try:
-            row = json.loads(line.decode("utf-8", errors="replace"))
-        except json.JSONDecodeError:
-            continue
-        if isinstance(row, dict):
+        row = _parse_harvest_manifest_row(line)
+        if row is not None:
             yield row
+
+
+def _iter_harvest_manifest_stream_rows(source: BinaryIO, digest: Any) -> Iterator[dict[str, Any]]:
+    digest_buffer = bytearray()
+    try:
+        for line in source:
+            digest_buffer.extend(line)
+            if len(digest_buffer) >= 1024 * 1024:
+                digest.update(digest_buffer)
+                digest_buffer.clear()
+            row = _parse_harvest_manifest_row(line)
+            if row is not None:
+                yield row
+    finally:
+        if digest_buffer:
+            digest.update(digest_buffer)
+
+
+def _parse_harvest_manifest_row(line: bytes) -> dict[str, Any] | None:
+    try:
+        row = json.loads(line.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError:
+        return None
+    return row if isinstance(row, dict) else None
 
 
 def _source_metadata_from_harvest_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -1183,10 +1238,14 @@ def _index_is_stale(index: dict[str, Any], library_dir: Path) -> bool:
 
 def _harvest_manifest_signature(library_dir: Path) -> dict[str, Any]:
     try:
-        snapshot = _read_harvest_manifest_snapshot(library_dir)
+        with _open_library_document(library_dir / HARVEST_MANIFEST_FILENAME, library_dir) as (source, source_stat):
+            digest = _binary_stream_sha256(source)
+            final_stat = os.fstat(source.fileno())
+            if _file_generation(source_stat) != _file_generation(final_stat):
+                raise OSError("Bibliothekar harvest manifest changed while hashing")
+            return _harvest_manifest_signature_from_stat(final_stat, digest)
     except OSError:
-        snapshot = None
-    return _harvest_manifest_signature_from_snapshot(snapshot)
+        return _harvest_manifest_signature_from_snapshot(None)
 
 
 def _harvest_manifest_signature_from_snapshot(
@@ -1195,13 +1254,17 @@ def _harvest_manifest_signature_from_snapshot(
     if snapshot is None:
         return {"exists": False, "size_bytes": 0, "mtime_ns": 0, "ctime_ns": 0, "inode": 0, "sha256": ""}
     payload, source_stat = snapshot
+    return _harvest_manifest_signature_from_stat(source_stat, hashlib.sha256(payload).hexdigest())
+
+
+def _harvest_manifest_signature_from_stat(source_stat: os.stat_result, sha256: str) -> dict[str, Any]:
     return {
         "exists": True,
         "size_bytes": int(source_stat.st_size),
         "mtime_ns": int(source_stat.st_mtime_ns),
         "ctime_ns": int(source_stat.st_ctime_ns),
         "inode": int(source_stat.st_ino),
-        "sha256": hashlib.sha256(payload).hexdigest(),
+        "sha256": sha256,
     }
 
 

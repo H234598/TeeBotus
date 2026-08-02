@@ -1086,6 +1086,25 @@ def test_bibliothekar_harvest_manifest_stale_fast_path_skips_payload_read(tmp_pa
     assert bibliothekar_module._harvest_manifest_is_stale(index, library_dir) is False
 
 
+def test_bibliothekar_rebuild_streams_manifest_without_snapshot_buffer(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    manifest_path = library_dir / "harvest_manifest.jsonl"
+    payload = b"{}\n"
+    manifest_path.write_bytes(payload)
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+
+    monkeypatch.setattr(
+        bibliothekar_module,
+        "_read_harvest_manifest_snapshot",
+        lambda _library_dir: (_ for _ in ()).throw(AssertionError("rebuild must not buffer manifest snapshot")),
+    )
+
+    index = store.rebuild()
+
+    assert index["harvest_manifest"]["sha256"] == hashlib.sha256(payload).hexdigest()
+
+
 def test_bibliothekar_harvest_manifest_detects_same_size_rewrite_with_restored_mtime(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
