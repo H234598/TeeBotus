@@ -672,6 +672,21 @@ def test_bibliothekar_index_stale_check_handles_directory_traversal_failure(tmp_
     assert bibliothekar_module._index_is_stale(index, library_dir) is True
 
 
+def test_bibliothekar_document_path_iteration_yields_before_consuming_later_tree(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    first_path = library_dir / "a-first.txt"
+    first_path.write_text("First source.", encoding="utf-8")
+
+    def fail_after_first_path(_path, _pattern):
+        yield first_path
+        raise AssertionError("later tree must not be consumed before first yield")
+
+    monkeypatch.setattr(Path, "rglob", fail_after_first_path)
+
+    assert next(iter(bibliothekar_module._iter_document_paths(library_dir))) == first_path
+
+
 def test_bibliothekar_index_stale_check_accepts_unchanged_empty_source(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

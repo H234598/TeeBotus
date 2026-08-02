@@ -465,16 +465,45 @@ def _discover_instances(instances_dir: Path) -> Iterable[str]:
 
 
 def _iter_document_paths(library_dir: Path) -> Iterable[Path]:
-    if not library_dir.exists():
-        return ()
-    return (
-        path
-        for path in sorted(library_dir.rglob("*"))
-        if path.is_file()
-        and not path.is_symlink()
-        and _is_allowed_library_source_path(path, library_dir)
-        and path.suffix.casefold() in SUPPORTED_SUFFIXES
-    )
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+        raise OSError("secure no-follow directory traversal is unavailable")
+    directory_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW
+
+    def walk(directory_fd: int, relative_dir: Path) -> Iterator[Path]:
+        with os.scandir(directory_fd) as entries:
+            sorted_entries = sorted(entries, key=lambda entry: entry.name)
+        for entry in sorted_entries:
+            relative_path = relative_dir / entry.name
+            path = library_dir / relative_path
+            if entry.is_symlink():
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                if not _is_allowed_library_source_path(path, library_dir):
+                    continue
+                child_fd = os.open(entry.name, directory_flags, dir_fd=directory_fd)
+                try:
+                    yield from walk(child_fd, relative_path)
+                finally:
+                    os.close(child_fd)
+                continue
+            if (
+                entry.is_file(follow_symlinks=False)
+                and _is_allowed_library_source_path(path, library_dir)
+                and path.suffix.casefold() in SUPPORTED_SUFFIXES
+            ):
+                yield path
+
+    def paths() -> Iterator[Path]:
+        try:
+            root_fd = os.open(library_dir, directory_flags)
+        except FileNotFoundError:
+            return
+        try:
+            yield from walk(root_fd, Path())
+        finally:
+            os.close(root_fd)
+
+    return paths()
 
 
 @contextlib.contextmanager
