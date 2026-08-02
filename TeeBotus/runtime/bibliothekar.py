@@ -499,7 +499,10 @@ def _discover_instances(instances_dir: Path) -> Iterable[str]:
     return (
         path.name
         for path in sorted(instances_dir.iterdir())
-        if path.is_dir() and (path / "data").is_dir()
+        if path.is_dir()
+        and not path.is_symlink()
+        and (path / "data").is_dir()
+        and not (path / "data").is_symlink()
     )
 
 

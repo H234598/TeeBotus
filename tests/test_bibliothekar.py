@@ -349,6 +349,27 @@ def test_bibliothekar_instance_discovery_ignores_non_directory_root(tmp_path):
     assert tuple(bibliothekar_module._discover_instances(instances_dir)) == ()
 
 
+def test_bibliothekar_instance_discovery_ignores_symlinked_instances(tmp_path):
+    instances_dir = tmp_path / "instances"
+    instances_dir.mkdir()
+    external_instance = tmp_path / "external"
+    (external_instance / "data").mkdir(parents=True)
+    (instances_dir / "Linked").symlink_to(external_instance, target_is_directory=True)
+
+    assert tuple(bibliothekar_module._discover_instances(instances_dir)) == ()
+
+
+def test_bibliothekar_instance_discovery_ignores_symlinked_data_directories(tmp_path):
+    instances_dir = tmp_path / "instances"
+    instance_dir = instances_dir / "LinkedData"
+    instance_dir.mkdir(parents=True)
+    external_data = tmp_path / "external-data"
+    external_data.mkdir()
+    (instance_dir / "data").symlink_to(external_data, target_is_directory=True)
+
+    assert tuple(bibliothekar_module._discover_instances(instances_dir)) == ()
+
+
 @pytest.mark.parametrize("instance_name", (".", "..", "../escape", "nested/escape", "nested\\escape", "/tmp/escape"))
 def test_bibliothekar_store_rejects_instance_paths(tmp_path, instance_name):
     with pytest.raises(ValueError, match="single folder name"):
