@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol
@@ -27,6 +28,8 @@ DEFAULT_BIBLIOTHEKAR_COLLECTION = QDRANT_BIBLIOTHEKAR_COLLECTION
 DEFAULT_QDRANT_URL = "http://127.0.0.1:6333"
 LOCAL_QDRANT_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _HAYSTACK_DUPLICATE_POLICY_OVERWRITE: Any | None = None
+_HAYSTACK_SYNC_LOCKS: dict[tuple[str, str, str], Any] = {}
+_HAYSTACK_SYNC_LOCKS_GUARD = threading.Lock()
 REQUIRED_CITATION_CHUNK_FIELDS = (
     "chunk_id",
     "source_id",
@@ -98,6 +101,13 @@ class BibliothekarQuery:
     max_prompt_chars: int = DEFAULT_MAX_PROMPT_CHARS
     max_chunks: int = DEFAULT_MAX_CHUNKS
     max_quote_chars: int = DEFAULT_MAX_QUOTE_CHARS
+
+
+class BibliothekarSyncError(RuntimeError):
+    def __init__(self, path: Path, backend: str) -> None:
+        self.path = path
+        self.backend = str(backend or "unknown")
+        super().__init__(f"{self.backend} sync failed after local Bibliothekar persistence")
 
 
 class BibliothekarBackend(Protocol):
@@ -175,6 +185,9 @@ class HaystackBibliothekarBackend:
         self._document_store_factory = document_store_factory
         self._document_class = document_class
         self._document_store_cache: Any | None = None
+        sync_lock_key = (str(self.fallback_store.library_dir.resolve()), self.qdrant_url, self.collection)
+        with _HAYSTACK_SYNC_LOCKS_GUARD:
+            self._sync_lock = _HAYSTACK_SYNC_LOCKS.setdefault(sync_lock_key, threading.RLock())
 
     def search(self, query: BibliothekarQuery) -> BibliothekarSelection:
         local_backend = LocalBibliothekarBackend(self.fallback_store)
@@ -202,12 +215,14 @@ class HaystackBibliothekarBackend:
         return _selection_from_chunks(index, _apply_chunk_filters(chunks, query.filters), query)
 
     def rebuild(self) -> dict[str, Any]:
-        index, chunks = self.fallback_store.rebuild_snapshot()
-        return self._sync_snapshot(index, chunks)
+        with self._sync_lock:
+            index, chunks = self.fallback_store.rebuild_snapshot()
+            return self._sync_snapshot(index, chunks)
 
     def sync_current(self) -> dict[str, Any]:
-        index, chunks = self.fallback_store.read_snapshot()
-        return self._sync_snapshot(index, chunks)
+        with self._sync_lock:
+            index, chunks = self.fallback_store.read_snapshot()
+            return self._sync_snapshot(index, chunks)
 
     def _sync_snapshot(self, index: dict[str, Any], chunks: list[dict[str, Any]]) -> dict[str, Any]:
         if not self.available:
@@ -596,7 +611,10 @@ class BibliothekarService:
             raise RuntimeError("Bibliothekar backend has no local artifact store")
         path = store.ingest_markdown_artifact(text, metadata=metadata)
         if not isinstance(self.backend, LocalBibliothekarBackend):
-            self.backend.sync_current()
+            try:
+                self.backend.sync_current()
+            except Exception as exc:
+                raise BibliothekarSyncError(path, self.backend_name) from exc
         return path
 
     def select(

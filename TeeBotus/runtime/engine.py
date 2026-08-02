@@ -124,7 +124,7 @@ from TeeBotus.runtime.tts_dialect import (
 )
 from TeeBotus.runtime.weather_context import update_city_and_weather_context, weather_context_text
 from TeeBotus.runtime.bibliothekar import BibliothekarStore
-from TeeBotus.runtime.bibliothekar_service import BibliothekarService
+from TeeBotus.runtime.bibliothekar_service import BibliothekarService, BibliothekarSyncError
 from TeeBotus.runtime.codex_command import execute_codex_admin_command
 from TeeBotus.runtime.admin_commands import ADMIN_RUNTIME_COMMANDS, execute_admin_runtime_command
 from TeeBotus.runtime.working_memory import WorkingMemoryStore
@@ -2092,6 +2092,7 @@ class TeeBotusEngine:
             citations.append((str(getattr(citation, "title", "") or "").strip(), url))
         if not citations:
             return "Die Recherche lieferte keine speicherbaren Quellenangaben."
+        citation_label = "Quelle" if len(citations) == 1 else "Quellen"
         lines = [
             "# Webquellen-Recherche",
             "",
@@ -2115,10 +2116,13 @@ class TeeBotusEngine:
                     "source_urls": [url for _title, url in citations],
                 },
             )
+        except BibliothekarSyncError:
+            LOGGER.warning("Source harvest saved locally but backend sync failed", exc_info=True)
+            return f"{len(citations)} {citation_label} lokal gespeichert; der Bibliothekar-Nebenindex konnte nicht synchronisiert werden."
         except Exception:  # noqa: BLE001 - local source persistence must not discard a grounded answer.
             LOGGER.exception("Source harvest persistence failed")
             return "Die Recherche war erfolgreich, aber die Quellen konnten nicht lokal gespeichert werden."
-        return f"{len(citations)} Quellen lokal gespeichert und an den Bibliothekar uebergeben."
+        return f"{len(citations)} {citation_label} lokal gespeichert und an den Bibliothekar uebergeben."
 
     def _route_to_llm_actions(
         self,
@@ -2757,6 +2761,13 @@ class TeeBotusEngine:
                             "source_type": "web-research-synthesis",
                             "categories": ["lokale-empfehlung", "massage", "web-recherche"],
                         },
+                    )
+                except BibliothekarSyncError:
+                    LOGGER.warning(
+                        "Salon research saved locally but backend sync failed instance=%s account=%s",
+                        event.instance,
+                        account_id,
+                        exc_info=True,
                     )
                 except Exception:  # noqa: BLE001 - archive failure must not discard a valid foreground answer.
                     LOGGER.exception(

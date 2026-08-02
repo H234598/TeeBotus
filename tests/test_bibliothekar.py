@@ -971,6 +971,96 @@ def test_haystack_artifact_ingest_reuses_current_local_snapshot(tmp_path, monkey
     assert document_store.documents
 
 
+def test_artifact_ingest_reports_backend_sync_failure_after_local_success(tmp_path, monkeypatch):
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    backend = HaystackBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+        fallback_store=store,
+        document_store_factory=lambda: FakeDocumentStore(),
+        document_class=FakeDocument,
+    )
+    service = BibliothekarService(backend)
+
+    def fail_sync():
+        raise RuntimeError("qdrant unavailable")
+
+    monkeypatch.setattr(backend, "sync_current", fail_sync)
+
+    try:
+        service.ingest_markdown_artifact(
+            "# Recherche\n\nLokal dauerhaft gespeicherte Quelle.",
+            metadata={"title": "Recherche", "license": "private-generated-reference"},
+        )
+    except Exception as exc:  # noqa: BLE001 - assertion inspects the public failure contract.
+        sync_error = exc
+    else:
+        raise AssertionError("backend sync failure must remain observable")
+
+    assert isinstance(sync_error, getattr(bibliothekar_service_module, "BibliothekarSyncError"))
+    assert sync_error.path.is_file()
+    assert sync_error.backend == "haystack"
+    assert "Lokal dauerhaft" in store.select("dauerhaft gespeicherte Quelle").prompt_text
+
+
+def test_haystack_sync_serializes_snapshot_capture_and_backend_write(tmp_path, monkeypatch):
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    library_dir = store.library_dir
+    library_dir.mkdir(parents=True)
+    (library_dir / "first.txt").write_text("Erste Quelle.", encoding="utf-8")
+    store.rebuild()
+    document_store = FakeDocumentStore()
+    first_backend = HaystackBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+        fallback_store=store,
+        document_store_factory=lambda: document_store,
+        document_class=FakeDocument,
+    )
+    second_backend = HaystackBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+        fallback_store=store,
+        document_store_factory=lambda: document_store,
+        document_class=FakeDocument,
+    )
+    assert first_backend._sync_lock is second_backend._sync_lock
+    first_sync_entered = threading.Event()
+    release_first_sync = threading.Event()
+    second_sync_entered = threading.Event()
+    first_original_sync = first_backend._sync_snapshot
+    second_original_sync = second_backend._sync_snapshot
+
+    def delayed_first_sync(index, chunks):
+        first_sync_entered.set()
+        assert release_first_sync.wait(2)
+        return first_original_sync(index, chunks)
+
+    def observed_second_sync(index, chunks):
+        second_sync_entered.set()
+        return second_original_sync(index, chunks)
+
+    monkeypatch.setattr(first_backend, "_sync_snapshot", delayed_first_sync)
+    monkeypatch.setattr(second_backend, "_sync_snapshot", observed_second_sync)
+    first = threading.Thread(target=first_backend.sync_current)
+    first.start()
+    assert first_sync_entered.wait(2)
+
+    (library_dir / "second.txt").write_text("Zweite Quelle.", encoding="utf-8")
+    store.rebuild()
+    second = threading.Thread(target=second_backend.sync_current)
+    second.start()
+    second_overtook_first = second_sync_entered.wait(0.2)
+    release_first_sync.set()
+    first.join(2)
+    second.join(2)
+
+    assert not first.is_alive()
+    assert not second.is_alive()
+    assert not second_overtook_first
+    assert {document.meta["relative_path"] for document in document_store.documents} == {"first.txt", "second.txt"}
+
+
 def test_llamaindex_artifact_ingest_reuses_current_local_snapshot(tmp_path, monkeypatch):
     store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
     rebuild_calls = 0

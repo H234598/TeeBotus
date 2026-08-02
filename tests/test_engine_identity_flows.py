@@ -30,6 +30,7 @@ from TeeBotus.runtime.accounts import (
 )
 from TeeBotus.runtime.actions import DelaySeconds, DeleteTrackedMessages, ExportFile, NotifyLinkedIdentity, SendAttachment, SendText, SendTyping
 from TeeBotus.runtime.admin_accounts import is_runtime_admin_account
+from TeeBotus.runtime.bibliothekar_service import BibliothekarSyncError
 from TeeBotus.runtime.status_auth import authorize_status_recipient, status_auth_instance_protected, status_auth_state_authorized
 from TeeBotus.runtime.engine import (
     ACCOUNT_EDIT_STATE_ERROR,
@@ -3354,6 +3355,32 @@ def test_engine_harvests_grounded_source_research_into_bibliothekar(tmp_path):
     assert metadata["source_type"] == "web-research-synthesis"
     assert metadata["source_urls"] == ["https://example.org/studie", "https://example.net/leitlinie"]
     assert any("2 Quellen lokal gespeichert" in action.text for action in text_actions)
+
+
+def test_engine_reports_local_source_success_when_backend_sync_fails(tmp_path):
+    artifact_path = tmp_path / "research.md"
+
+    class PartialBibliothekar:
+        def ingest_markdown_artifact(self, text, *, metadata=None):
+            artifact_path.write_text(text, encoding="utf-8")
+            raise BibliothekarSyncError(artifact_path, "haystack")
+
+    engine = TeeBotusEngine(
+        account_store=store(tmp_path),
+        bibliothekar_store=PartialBibliothekar(),
+    )
+    response = LLMResponse(
+        text="Rechercheergebnis.",
+        provider="fake-grounded",
+        model="fake-model",
+        citations=(LLMCitation(url="https://example.org/studie", title="Studie"),),
+    )
+
+    result = engine._persist_source_harvest_artifact("Recherche", response.text, response)
+
+    assert artifact_path.is_file()
+    assert "1 Quelle lokal gespeichert" in result
+    assert "Nebenindex konnte nicht synchronisiert" in result
 
 
 def test_engine_skips_bibliothekar_when_typed_route_requires_clarification(tmp_path):
