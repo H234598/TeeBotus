@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -6604,8 +6605,17 @@ def test_cinnamon_applet_run_timeout_kills_child_process_group(tmp_path) -> None
 
     assert result["returncode"] == 124
     child_pid = int(child_pid_file.read_text())
-    with pytest.raises(ProcessLookupError):
-        os.kill(child_pid, 0)
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        try:
+            status = Path(f"/proc/{child_pid}/status").read_text()
+        except FileNotFoundError:
+            break
+        if any(line.startswith("State:\tZ") for line in status.splitlines()):
+            break
+        time.sleep(0.01)
+    else:
+        pytest.fail(f"timed-out child process {child_pid} is still running")
 
 
 def test_cinnamon_applet_redaction_does_not_backtrack_on_large_url_without_credentials() -> None:
