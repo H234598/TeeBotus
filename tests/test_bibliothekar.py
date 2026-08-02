@@ -993,6 +993,40 @@ def test_bibliothekar_harvest_manifest_refuses_symlinked_external_snapshot(tmp_p
     assert signature["sha256"] == ""
 
 
+def test_bibliothekar_harvest_manifest_stale_fast_path_skips_payload_read(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    manifest_path = library_dir / "harvest_manifest.jsonl"
+    manifest_path.write_text('{"route":"accepted"}\n', encoding="utf-8")
+    index = {"harvest_manifest": bibliothekar_module._harvest_manifest_signature(library_dir)}
+
+    monkeypatch.setattr(
+        bibliothekar_module,
+        "_read_harvest_manifest_snapshot",
+        lambda _library_dir: (_ for _ in ()).throw(AssertionError("unchanged manifest must not be read")),
+    )
+
+    assert bibliothekar_module._harvest_manifest_is_stale(index, library_dir) is False
+
+
+def test_bibliothekar_harvest_manifest_detects_same_size_rewrite_with_restored_mtime(tmp_path):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    manifest_path = library_dir / "harvest_manifest.jsonl"
+    manifest_path.write_text('{"route":"accepted"}\n', encoding="utf-8")
+    index = {"harvest_manifest": bibliothekar_module._harvest_manifest_signature(library_dir)}
+    original_stat = manifest_path.stat()
+
+    manifest_path.write_text('{"route":"rejected"}\n', encoding="utf-8")
+    os.utime(manifest_path, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+    modified_stat = manifest_path.stat()
+    assert modified_stat.st_size == original_stat.st_size
+    assert modified_stat.st_ino == original_stat.st_ino
+    assert modified_stat.st_mtime_ns == original_stat.st_mtime_ns
+
+    assert bibliothekar_module._harvest_manifest_is_stale(index, library_dir) is True
+
+
 def test_bibliothekar_harvest_manifest_hash_fallback_uses_latest_accepted_review(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     book_dir = library_dir / "books"

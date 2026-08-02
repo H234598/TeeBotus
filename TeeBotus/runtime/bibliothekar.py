@@ -32,7 +32,7 @@ LIBRARY_META_DIRNAME = ".bibliothekar"
 LIBRARY_INDEX_FILENAME = "index.json"
 LIBRARY_CHUNKS_FILENAME = "chunks.jsonl"
 LIBRARY_LOCK_FILENAME = "storage.lock"
-LIBRARY_SCHEMA_VERSION = 5
+LIBRARY_SCHEMA_VERSION = 6
 LIBRARY_STAGING_DIRNAMES = frozenset({"inbox", "accepted", "quarantine", "rejected"})
 HARVEST_MANIFEST_FILENAME = "harvest_manifest.jsonl"
 DEFAULT_EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
@@ -1171,27 +1171,54 @@ def _harvest_manifest_signature_from_snapshot(
     snapshot: tuple[bytes, os.stat_result] | None,
 ) -> dict[str, Any]:
     if snapshot is None:
-        return {"exists": False, "size_bytes": 0, "mtime_ns": 0, "sha256": ""}
+        return {"exists": False, "size_bytes": 0, "mtime_ns": 0, "ctime_ns": 0, "inode": 0, "sha256": ""}
     payload, source_stat = snapshot
     return {
         "exists": True,
         "size_bytes": int(source_stat.st_size),
         "mtime_ns": int(source_stat.st_mtime_ns),
+        "ctime_ns": int(source_stat.st_ctime_ns),
+        "inode": int(source_stat.st_ino),
         "sha256": hashlib.sha256(payload).hexdigest(),
     }
 
 
 def _harvest_manifest_is_stale(index: dict[str, Any], library_dir: Path) -> bool:
-    current = _harvest_manifest_signature(library_dir)
     indexed = index.get("harvest_manifest")
     if not isinstance(indexed, dict):
         return True
-    return {
-        "exists": bool(indexed.get("exists")),
-        "size_bytes": _index_integer(indexed.get("size_bytes") or 0),
-        "mtime_ns": _index_integer(indexed.get("mtime_ns") or 0),
-        "sha256": str(indexed.get("sha256") or ""),
-    } != current
+    expected_exists = indexed.get("exists")
+    expected_size = _index_integer(indexed.get("size_bytes"))
+    expected_mtime = _index_integer(indexed.get("mtime_ns"))
+    expected_ctime = _index_integer(indexed.get("ctime_ns"))
+    expected_inode = _index_integer(indexed.get("inode"))
+    expected_sha256 = indexed.get("sha256")
+    if (
+        not isinstance(expected_exists, bool)
+        or expected_size is None
+        or expected_mtime is None
+        or expected_ctime is None
+        or expected_inode is None
+        or not isinstance(expected_sha256, str)
+    ):
+        return True
+    try:
+        with _open_library_document(library_dir / HARVEST_MANIFEST_FILENAME, library_dir) as (source, source_stat):
+            if not expected_exists or re.fullmatch(r"[0-9a-f]{64}", expected_sha256.casefold()) is None:
+                return True
+            signature_matches = (
+                expected_size == int(source_stat.st_size)
+                and expected_mtime == int(source_stat.st_mtime_ns)
+                and expected_ctime == int(source_stat.st_ctime_ns)
+                and expected_inode == int(source_stat.st_ino)
+            )
+            if signature_matches:
+                return False
+            return _binary_stream_sha256(source).casefold() != expected_sha256.casefold()
+    except FileNotFoundError:
+        return expected_exists or any((expected_size, expected_mtime, expected_ctime, expected_inode, expected_sha256))
+    except OSError:
+        return True
 
 
 def _chunk_store_is_stale(index: dict[str, Any], chunks_path: Path) -> bool:
