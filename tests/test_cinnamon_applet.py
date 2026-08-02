@@ -5294,7 +5294,7 @@ def test_cinnamon_applet_payload_keeps_structured_runtime_output_after_timeout(m
         "_runtime_status",
         lambda *_args, **_kwargs: {
             "returncode": 124,
-            "stdout": "[Start]\nstatus=warning phase=partial\n",
+            "stdout": "[Start]\nstatus=ready phase=partial\n",
             "stderr": "TimeoutExpired: command timed out after 1 seconds",
         },
     )
@@ -5311,9 +5311,12 @@ def test_cinnamon_applet_payload_keeps_structured_runtime_output_after_timeout(m
     )
 
     assert payload["ok"] is False
-    assert payload["health"]["status"] == "broken"
+    assert payload["command_ok"] is False
+    assert payload["health"]["status"] == "warning"
+    assert payload["health"]["command_problem_count"] == 1
+    assert payload["health"]["total_problem_count"] == 1
     assert payload["runtime"]["returncode"] == 124
-    assert payload["runtime"]["sections"]["Start"] == ["status=warning phase=partial"]
+    assert payload["runtime"]["sections"]["Start"] == ["status=ready phase=partial"]
     assert "TimeoutExpired" in payload["runtime"]["stderr"]
 
 

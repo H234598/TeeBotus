@@ -401,13 +401,16 @@ def build_status_payload(
     qdrant = _qdrant_status(qdrant_url)
     repo = _repo_status(root)
     runtime_output_ok = _runtime_status_output_is_structured(runtime.get("stdout", ""))
-    command_ok = (
-        _status_query_ok(runtime)
-        and runtime_output_ok
-        and _status_query_ok(unit)
-        and _unit_state_ok(unit)
+    unit_ok = _status_query_ok(unit) and _unit_state_ok(unit)
+    command_ok = _status_query_ok(runtime) and runtime_output_ok and unit_ok
+    command_degraded = _status_query_timed_out(runtime) and runtime_output_ok and unit_ok
+    health = _health_summary(
+        command_ok=command_ok,
+        command_degraded=command_degraded,
+        parsed_runtime=parsed_runtime,
+        qdrant=qdrant,
+        qdrant_unit=qdrant_unit,
     )
-    health = _health_summary(command_ok=command_ok, parsed_runtime=parsed_runtime, qdrant=qdrant, qdrant_unit=qdrant_unit)
     return {
         "ok": health["status"] == "ok",
         "command_ok": command_ok,
@@ -434,7 +437,14 @@ def build_status_payload(
     }
 
 
-def _health_summary(*, command_ok: bool, parsed_runtime: dict[str, Any], qdrant: dict[str, Any], qdrant_unit: dict[str, Any]) -> dict[str, Any]:
+def _health_summary(
+    *,
+    command_ok: bool,
+    parsed_runtime: dict[str, Any],
+    qdrant: dict[str, Any],
+    qdrant_unit: dict[str, Any],
+    command_degraded: bool = False,
+) -> dict[str, Any]:
     runtime_summary = parsed_runtime.get("summary", {}) if isinstance(parsed_runtime, dict) else {}
     status_counts = parsed_runtime.get("status_counts", {}) if isinstance(parsed_runtime, dict) else {}
     command_problem_count = 0 if command_ok else 1
@@ -543,7 +553,7 @@ def _health_summary(*, command_ok: bool, parsed_runtime: dict[str, Any], qdrant:
     runtime_problem_count = max(0, actionable_problem_count - qdrant_runtime_problem_count)
     total_problem_count = command_problem_count + runtime_problem_count + qdrant_problem_count
     status = "ok"
-    if not command_ok or severe_count > 0:
+    if severe_count > 0 or (not command_ok and not command_degraded):
         status = "broken"
     elif total_problem_count > 0:
         status = "warning"
@@ -600,6 +610,15 @@ def _status_query_ok(unit: dict[str, Any]) -> bool:
     if isinstance(value, int):
         return value == 0
     return isinstance(value, str) and value.strip() == "0"
+
+
+def _status_query_timed_out(result: dict[str, Any]) -> bool:
+    if not isinstance(result, dict):
+        return False
+    value = result.get("returncode")
+    if isinstance(value, bool):
+        return False
+    return value == 124 or (isinstance(value, str) and value.strip() == "124")
 
 
 def _unit_state_ok(unit: dict[str, Any]) -> bool:
