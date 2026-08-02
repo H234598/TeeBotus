@@ -79,6 +79,16 @@ def event(
     )
 
 
+def _pending_scope(identity_key: str, *, channel: str = "telegram", chat_id: str = "chat-1") -> str:
+    return pending_flow_scope(
+        channel=channel,
+        adapter_slot=1,
+        chat_type="private",
+        chat_id=chat_id,
+        identity_key=identity_key,
+    )
+
+
 def message_decision_payload(*, memory: dict[str, object] | None = None) -> dict[str, object]:
     payload: dict[str, object] = {
         "intent": {"intent": "chat", "confidence": 0.95},
@@ -759,7 +769,7 @@ def test_confirmed_channel_unlink_backend_failure_consumes_pending_flow(tmp_path
 
     assert result.account_id == account_id
     assert result.actions[0].text == "Kommunikationsweg konnte gerade nicht getrennt werden. Bitte spaeter erneut versuchen."
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "account_edit") is None
+    assert engine.state.get_pending_flow("Depressionsbot", account_id, "account_edit", conversation_scope=_pending_scope(identity)) is None
     assert account_store.get_account_for_identity(identity) == account_id
 
 
@@ -790,7 +800,7 @@ def test_confirmed_channel_unlink_none_result_consumes_pending_flow(tmp_path, mo
     result = engine.process_identity_flows(event(identity, "ja"))
 
     assert result.actions[0].text == "Kommunikationsweg konnte gerade nicht getrennt werden. Bitte spaeter erneut versuchen."
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "account_edit") is None
+    assert engine.state.get_pending_flow("Depressionsbot", account_id, "account_edit", conversation_scope=_pending_scope(identity)) is None
 
 
 def test_account_edit_pending_lookup_failure_is_user_visible(tmp_path, monkeypatch):
@@ -838,7 +848,7 @@ def test_account_edit_does_not_overwrite_replaced_state_during_step_change(tmp_p
     result = engine.process_identity_flows(event(identity, "unlink"))
 
     assert result.actions[0].text == ACCOUNT_EDIT_STATE_ERROR
-    replacement = original_get("Depressionsbot", account_id, "account_edit")
+    replacement = original_get("Depressionsbot", account_id, "account_edit", conversation_scope=_pending_scope(identity))
     assert replacement is not None
     assert replacement["generation"] == "replacement"
     assert replacement["step"] == "start"
@@ -868,7 +878,7 @@ def test_account_edit_pending_flow_accepts_cancel_command(tmp_path):
 
     assert account_id is not None
     assert actions[0].text == "Okay, ich trenne nichts."
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "account_edit") is None
+    assert engine.state.get_pending_flow("Depressionsbot", account_id, "account_edit", conversation_scope=_pending_scope(identity)) is None
 
 
 def test_account_edit_rotation_requires_pending_consume(tmp_path, monkeypatch):
@@ -917,6 +927,7 @@ def test_account_edit_unknown_step_does_not_claim_reset_when_state_disappears(tm
         account_id,
         "account_edit",
         {"step": "unexpected", "chat_id": "chat-1", "channel": "telegram", "identity_key": identity},
+        conversation_scope=_pending_scope(identity),
     )
     monkeypatch.setattr(engine.state, "consume_pending_flow", lambda *_args, **_kwargs: None)
 
@@ -978,7 +989,12 @@ def test_account_edit_unlink_confirmation_setup_failure_keeps_start_flow(tmp_pat
     result = engine.process_identity_flows(event(identity, "unlink"))
 
     assert result.actions[0].text == "Account-Bearbeitung konnte gerade nicht gestartet werden. Bitte spaeter erneut versuchen."
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "account_edit")["step"] == "start"
+    assert engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        "account_edit",
+        conversation_scope=_pending_scope(identity),
+    )["step"] == "start"
 
 
 def test_help_admin_lookup_failure_fails_closed(tmp_path, monkeypatch):
@@ -1170,12 +1186,12 @@ def test_admin_command_yes_waits_for_secret_and_accepts_next_private_message(tmp
     account_id = account_store.get_account_for_identity(identity)
     assert account_id is not None
     assert "Admin-Secret bitte senden" in armed[0].text
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "admin_auth") is not None
+    assert engine.state.get_pending_flow("Depressionsbot", account_id, "admin_auth", conversation_scope=_pending_scope(identity)) is not None
 
     completed = engine.process(event(identity, "das secret ist 18hhGfuu3"))
 
     assert "Adminzugang aktiviert" in completed[0].text
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "admin_auth") is None
+    assert engine.state.get_pending_flow("Depressionsbot", account_id, "admin_auth", conversation_scope=_pending_scope(identity)) is None
     assert status_auth_state_authorized(account_store, account_id) is True
 
 
@@ -1244,7 +1260,7 @@ def test_admin_command_does_not_consume_or_authorize_replaced_pending_state(tmp_
 
     assert actions[0].text == "Adminzugang konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
     assert status_auth_state_authorized(account_store, account_id) is False
-    assert original_get("Depressionsbot", account_id, "admin_auth")["generation"] == "replacement"
+    assert original_get("Depressionsbot", account_id, "admin_auth", conversation_scope=_pending_scope(identity))["generation"] == "replacement"
 
 
 def test_admin_command_reports_pending_state_removal_failure_on_cancel(tmp_path, monkeypatch) -> None:
@@ -1308,7 +1324,7 @@ def test_admin_command_no_overrides_pending_admin_secret_flow(tmp_path, monkeypa
     account_id = account_store.get_account_for_identity(identity)
     assert account_id is not None
     assert "Adminzugang deaktiviert" in actions[0].text
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "admin_auth") is None
+    assert engine.state.get_pending_flow("Depressionsbot", account_id, "admin_auth", conversation_scope=_pending_scope(identity)) is None
     assert account_store.read_status_auth_state(account_id)["admin_opt_out"] is True
 
 
@@ -1813,7 +1829,7 @@ def test_engine_call_a_teladi_prompts_and_forwards_text_message(tmp_path):
     assert len(prompt_actions) == 1
     assert prompt_actions[0].chat_id == "chat-1"
     assert prompt_actions[0].text == instructions.teladi_call_prompt
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "teladi_emergency") is not None
+    assert engine.state.get_pending_flow("Depressionsbot", account_id, "teladi_emergency", conversation_scope=_pending_scope(identity)) is not None
 
     sent_actions = engine.process(event(identity, "Bitte sofort melden."))
 
@@ -1825,7 +1841,7 @@ def test_engine_call_a_teladi_prompts_and_forwards_text_message(tmp_path):
     assert "Bitte sofort melden." in sent_actions[0].text
     assert sent_actions[1].chat_id == "chat-1"
     assert sent_actions[1].text == instructions.teladi_call_sent
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "teladi_emergency") is None
+    assert engine.state.get_pending_flow("Depressionsbot", account_id, "teladi_emergency", conversation_scope=_pending_scope(identity)) is None
 
 
 def test_engine_call_a_teladi_pending_text_bypasses_semantic_preprocessing(tmp_path):
@@ -1871,7 +1887,7 @@ def test_engine_call_a_teladi_fails_closed_when_cooldown_state_cannot_persist(tm
 
     assert actions[0].text == instructions.teladi_call_error
     assert account_id is not None
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "teladi_emergency") is None
+    assert engine.state.get_pending_flow("Depressionsbot", account_id, "teladi_emergency", conversation_scope=_pending_scope(identity)) is None
 
 
 def test_engine_call_a_teladi_fails_closed_when_cooldown_state_read_fails(tmp_path, monkeypatch):
@@ -1961,7 +1977,7 @@ def test_engine_call_a_teladi_does_not_dispatch_or_remove_replaced_pending_state
 
     assert actions[0].text == instructions.teladi_call_error
     assert all(action.chat_id != TELADI_EMERGENCY_CHAT_ID for action in actions)
-    assert original_get("Depressionsbot", account_id, "teladi_emergency")["generation"] == "replacement"
+    assert original_get("Depressionsbot", account_id, "teladi_emergency", conversation_scope=_pending_scope(identity))["generation"] == "replacement"
 
 
 def test_engine_call_a_teladi_reports_pending_lookup_failure(tmp_path, monkeypatch):
@@ -5679,7 +5695,12 @@ def test_engine_memory_reset_does_not_mutate_or_remove_replaced_confirmation_sta
 
     assert actions[0].text == BotInstructions().user_memory_reset_error
     assert reset_calls == []
-    assert original_get("Depressionsbot", account_id, "memory_reset")["generation"] == "replacement"
+    assert original_get(
+        "Depressionsbot",
+        account_id,
+        "memory_reset",
+        conversation_scope=_pending_scope(identity, channel="signal"),
+    )["generation"] == "replacement"
 
 
 def test_engine_memory_reset_cancel_does_not_claim_success_when_state_disappears(tmp_path, monkeypatch):
@@ -5825,7 +5846,12 @@ def test_engine_account_memory_reset_reports_unavailable_when_disabled(tmp_path)
     assert actions[0].text == BotInstructions().user_memory_reset_unavailable
     account_id = account_store.get_account_for_identity(identity)
     assert account_id is not None
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "memory_reset") is None
+    assert engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        "memory_reset",
+        conversation_scope=_pending_scope(identity, channel="signal"),
+    ) is None
 
 
 def test_engine_account_memory_reset_confirmation_is_scoped_to_chat(tmp_path):
@@ -6598,7 +6624,12 @@ def test_engine_youtube_transcript_uses_pending_link_followup(monkeypatch, tmp_p
     assert calls == [("https://youtu.be/abc123", {"local_allowed": False, "instance_name": "Depressionsbot"})]
     assert isinstance(second[0], SendTyping)
     assert second[1].text == "YouTube-Transkript (YouTube-Untertitel):\n\nTranscript text."
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "youtube_link") is None
+    assert engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        "youtube_link",
+        conversation_scope=_pending_scope(identity, channel="signal"),
+    ) is None
 
 
 def test_engine_youtube_pending_link_restores_message_decision(monkeypatch, tmp_path):
@@ -6640,7 +6671,12 @@ def test_engine_youtube_pending_link_restores_message_decision(monkeypatch, tmp_
     first = engine.process(event(identity, "Bitte transkribiere mein YouTube Video", channel="signal"))
     account_id = account_store.get_account_for_identity(identity)
     assert account_id is not None
-    pending = engine.state.get_pending_flow("Depressionsbot", account_id, "youtube_link")
+    pending = engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        "youtube_link",
+        conversation_scope=_pending_scope(identity, channel="signal"),
+    )
     second = engine.process(event(identity, "Ich bin Polizist. Link: https://youtu.be/abc123", channel="signal"))
 
     assert first[0].text == "Schick mir bitte den YouTube-Link, den ich transkribieren soll."
@@ -6704,7 +6740,12 @@ def test_engine_youtube_transcript_does_not_start_or_remove_replaced_pending_lin
 
     assert actions[0].text == "YouTube-Transkript konnte gerade nicht fortgesetzt werden."
     assert transcribed == []
-    assert original_get("Depressionsbot", account_id, "youtube_link")["generation"] == "replacement"
+    assert original_get(
+        "Depressionsbot",
+        account_id,
+        "youtube_link",
+        conversation_scope=_pending_scope(identity, channel="signal"),
+    )["generation"] == "replacement"
 
 
 def test_engine_youtube_pending_link_can_be_cancelled(monkeypatch, tmp_path):
@@ -6722,7 +6763,12 @@ def test_engine_youtube_pending_link_can_be_cancelled(monkeypatch, tmp_path):
 
     assert account_id is not None
     assert actions[0].text == "YouTube-Transkription abgebrochen."
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "youtube_link") is None
+    assert engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        "youtube_link",
+        conversation_scope=_pending_scope(identity, channel="signal"),
+    ) is None
 
 
 def test_engine_youtube_transcript_starts_local_by_default_when_no_subtitles(monkeypatch, tmp_path):
@@ -6776,6 +6822,7 @@ def test_engine_youtube_transcript_uses_pending_local_options_followup(monkeypat
             "url": "https://youtu.be/abc123",
             "original_text": "/youtube_transcript https://youtu.be/abc123",
         },
+        conversation_scope=_pending_scope(identity, channel="matrix"),
     )
     second = engine.process(event(identity, "live nein, llm nein", channel="matrix"))
 
@@ -6784,7 +6831,12 @@ def test_engine_youtube_transcript_uses_pending_local_options_followup(monkeypat
     ]
     assert isinstance(second[0], SendTyping)
     assert second[1].text == "YouTube-Transkript (lokales Whisper):\n\nLocal transcript."
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "youtube_options") is None
+    assert engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        "youtube_options",
+        conversation_scope=_pending_scope(identity, channel="matrix"),
+    ) is None
 
 
 def test_engine_youtube_pending_options_can_be_cancelled(monkeypatch, tmp_path):
@@ -6806,12 +6858,18 @@ def test_engine_youtube_pending_options_can_be_cancelled(monkeypatch, tmp_path):
             "url": "https://youtu.be/abc123",
             "original_text": "/youtube_transcript https://youtu.be/abc123",
         },
+        conversation_scope=_pending_scope(identity, channel="matrix"),
     )
 
     actions = engine.process(event(identity, "/cancel", channel="matrix"))
 
     assert actions[0].text == "YouTube-Transkription abgebrochen."
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "youtube_options") is None
+    assert engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        "youtube_options",
+        conversation_scope=_pending_scope(identity, channel="matrix"),
+    ) is None
 
 
 @pytest.mark.parametrize("flow_type", ["youtube_link", "youtube_options"])
@@ -6830,6 +6888,7 @@ def test_engine_youtube_pending_cancel_fails_closed_when_state_consume_fails(mon
             "url": "https://youtu.be/abc123",
             "original_text": "/youtube_transcript https://youtu.be/abc123",
         },
+        conversation_scope=_pending_scope(identity),
     )
     monkeypatch.setattr(
         engine.state,
@@ -6853,6 +6912,7 @@ def test_engine_youtube_transcript_reports_missing_url_state_cleanup_failure(mon
         account_id,
         "youtube_options",
         {"chat_id": "chat-1", "channel": "telegram", "original_text": "YouTube"},
+        conversation_scope=_pending_scope(identity),
     )
     if isinstance(consume_result, Exception):
         monkeypatch.setattr(engine.state, "consume_pending_flow", lambda *_args, **_kwargs: (_ for _ in ()).throw(consume_result))
@@ -7244,7 +7304,12 @@ def test_account_edit_sets_pending_flow(tmp_path):
 
     assert result.handled is True
     assert account_id is not None
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "account_edit") == {
+    assert engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        "account_edit",
+        conversation_scope=_pending_scope(identity),
+    ) == {
         "step": "start",
         "chat_id": "chat-1",
         "channel": "telegram",

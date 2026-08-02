@@ -15,6 +15,7 @@ from TeeBotus.runtime.crisis_location import (
 from TeeBotus.runtime.events import IncomingEvent, IncomingLocation
 from TeeBotus.runtime.engine import CRISIS_LOCATION_STATE_ERROR, TeeBotusEngine
 from TeeBotus.runtime.sqlite_memory import SQLiteAccountMemoryBackend, SQLiteMemoryConfig
+from TeeBotus.runtime.state import pending_flow_scope
 
 
 def _store(tmp_path) -> tuple[AccountStore, str]:
@@ -45,6 +46,16 @@ def _event(text: str, *, location: IncomingLocation | None = None, chat_id: str 
         text=text,
         message_ref="1",
         location=location,
+    )
+
+
+def _pending_scope() -> str:
+    return pending_flow_scope(
+        channel="telegram",
+        adapter_slot=1,
+        chat_type="private",
+        chat_id="123",
+        identity_key=telegram_identity_key(1),
     )
 
 
@@ -433,12 +444,18 @@ def test_engine_pending_crisis_location_accepts_standard_cancel_command(tmp_path
             "longitude": 13.4,
             "request_id": "a" * 32,
         },
+        conversation_scope=_pending_scope(),
     )
 
     actions = engine.process(_event("/cancel"))
 
     assert actions[0].text == "Verstanden. Der Standort wird nicht weitergeleitet."
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "crisis_location") is None
+    assert engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        "crisis_location",
+        conversation_scope=_pending_scope(),
+    ) is None
     assert store.read_crisis_location_outbox(account_id) == []
 
 

@@ -197,16 +197,7 @@ class RuntimeState:
         flow_type: str,
         conversation_scope: str = "",
     ) -> PendingFlowStateKey:
-        key = self._pending_flow_key(instance_name, account_id, flow_type, conversation_scope)
-        if key in self.pending_flows:
-            return key
-        if len(key) == 4:
-            legacy_key = key[:3]
-            if legacy_key in self.pending_flows:
-                return legacy_key
-            return key
-        scoped_keys = [candidate for candidate in self.pending_flows if len(candidate) == 4 and candidate[:3] == key]
-        return scoped_keys[0] if len(scoped_keys) == 1 else key
+        return self._pending_flow_key(instance_name, account_id, flow_type, conversation_scope)
 
     def set_pending_flow(
         self,

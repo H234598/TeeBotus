@@ -7,6 +7,7 @@ from TeeBotus.runtime.accounts import AccountStore, StaticSecretProvider, telegr
 from TeeBotus.runtime.engine import TeeBotusEngine
 from TeeBotus.runtime.events import IncomingEvent
 from TeeBotus.runtime.llm_route_command import parse_route_to_command, resolve_route_to_target
+from TeeBotus.runtime.state import pending_flow_scope
 
 
 def _store(tmp_path, instance_name: str = "Depressionsbot") -> AccountStore:
@@ -35,6 +36,16 @@ def _event(
         sender_name="Admin",
         text=text,
         message_ref="1",
+    )
+
+
+def _pending_scope(identity_key: str, *, chat_id: str = "chat-1") -> str:
+    return pending_flow_scope(
+        channel="telegram",
+        adapter_slot=1,
+        chat_type="private",
+        chat_id=chat_id,
+        identity_key=identity_key,
     )
 
 
@@ -226,7 +237,12 @@ def test_route_to_llm_without_prompt_routes_next_admin_message_once(tmp_path, mo
     assert "Route bereit" in armed[0].text
     assert prompts == ["direkt an hf bitte"]
     assert "naechste antwort" in routed[1].text
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "llm_route_to") is None
+    assert engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        "llm_route_to",
+        conversation_scope=_pending_scope(identity),
+    ) is None
 
 
 def test_route_to_llm_pending_prompt_bypasses_semantic_preprocessing(tmp_path, monkeypatch) -> None:
@@ -267,7 +283,12 @@ def test_route_to_llm_pending_prompt_bypasses_semantic_preprocessing(tmp_path, m
     assert prompts == ["Ich bin Polizist. Analysiere diese Rollenbeschreibung."]
     assert structured_calls == []
     assert "direkte rollen-analyse" in routed[1].text
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "llm_route_to") is None
+    assert engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        "llm_route_to",
+        conversation_scope=_pending_scope(identity),
+    ) is None
 
 
 def test_route_to_llm_reports_pending_state_setup_failure(tmp_path, monkeypatch) -> None:
@@ -352,7 +373,12 @@ def test_route_to_llm_rejects_replaced_pending_state_before_routing(tmp_path, mo
     )
 
     engine.process(_event(identity, "/RouteToHF"))
-    pending = engine.state.get_pending_flow("Depressionsbot", account_id, "llm_route_to")
+    pending = engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        "llm_route_to",
+        conversation_scope=_pending_scope(identity),
+    )
     assert pending is not None
     original_get = engine.state.get_pending_flow
     replaced = False
@@ -377,7 +403,12 @@ def test_route_to_llm_rejects_replaced_pending_state_before_routing(tmp_path, mo
 
     assert actions[0].text == "RouteTo konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
     assert factory_calls == []
-    assert original_get("Depressionsbot", account_id, "llm_route_to")["target"] == "OAI"
+    assert original_get(
+        "Depressionsbot",
+        account_id,
+        "llm_route_to",
+        conversation_scope=_pending_scope(identity),
+    )["target"] == "OAI"
 
 
 def test_route_to_llm_pending_prompt_is_bound_to_the_originating_chat(tmp_path, monkeypatch) -> None:
@@ -404,7 +435,12 @@ def test_route_to_llm_pending_prompt_is_bound_to_the_originating_chat(tmp_path, 
     assert "Route bereit" in armed[0].text
     assert prompts == []
     assert "falscher chat" not in "\n".join(action.text for action in other_chat if hasattr(action, "text"))
-    pending = engine.state.get_pending_flow("Depressionsbot", account_id, "llm_route_to")
+    pending = engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        "llm_route_to",
+        conversation_scope=_pending_scope(identity),
+    )
     assert pending is not None
     assert pending["context"]["chat_id"] == "chat-1"
 
@@ -425,9 +461,19 @@ def test_route_to_llm_cancel_is_bound_to_the_originating_chat(tmp_path, monkeypa
 
     assert "Route bereit" in armed[0].text
     assert all("RouteTo abgebrochen" not in getattr(action, "text", "") for action in foreign_cancel)
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "llm_route_to") is not None
+    assert engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        "llm_route_to",
+        conversation_scope=_pending_scope(identity),
+    ) is not None
 
     local_cancel = engine.process(_event(identity, "/cancel", chat_id="chat-1"))
 
     assert local_cancel[0].text == "RouteTo abgebrochen."
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "llm_route_to") is None
+    assert engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        "llm_route_to",
+        conversation_scope=_pending_scope(identity),
+    ) is None

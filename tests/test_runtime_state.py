@@ -1250,6 +1250,21 @@ def test_runtime_state_store_keeps_same_pending_flow_in_multiple_scopes(tmp_path
     assert state.get_pending_flow("Bot", ACCOUNT_ID, "route", conversation_scope="scope-b") == {"step": "b"}
 
 
+def test_runtime_state_store_does_not_cross_between_scoped_and_unscoped_pending_flows(tmp_path):
+    state = RuntimeStateStore(tmp_path / "Bot" / "data", instance_name="Bot", secret_provider=StaticSecretProvider(b"s" * 32))
+    state.set_pending_flow("Bot", ACCOUNT_ID, "route", {"step": "unscoped"})
+
+    assert state.get_pending_flow("Bot", ACCOUNT_ID, "route", conversation_scope="scope-a") is None
+    assert state.pop_pending_flow("Bot", ACCOUNT_ID, "route", conversation_scope="scope-a") is None
+    assert state.get_pending_flow("Bot", ACCOUNT_ID, "route") == {"step": "unscoped"}
+
+    state.set_pending_flow("Bot", ACCOUNT_ID, "route", {"step": "scoped"}, conversation_scope="scope-a")
+
+    state.pop_pending_flow("Bot", ACCOUNT_ID, "route")
+    assert state.get_pending_flow("Bot", ACCOUNT_ID, "route") is None
+    assert state.get_pending_flow("Bot", ACCOUNT_ID, "route", conversation_scope="scope-a") == {"step": "scoped"}
+
+
 def test_runtime_state_store_does_not_consume_replaced_pending_flow(tmp_path):
     state = RuntimeStateStore(tmp_path / "Bot" / "data", instance_name="Bot", secret_provider=StaticSecretProvider(b"s" * 32))
     state.set_pending_flow("Bot", ACCOUNT_ID, "route", {"step": "first"})

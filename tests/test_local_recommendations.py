@@ -79,6 +79,16 @@ def _event(
     )
 
 
+def _pending_scope() -> str:
+    return pending_flow_scope(
+        channel="telegram",
+        adapter_slot=1,
+        chat_type="private",
+        chat_id="123",
+        identity_key=telegram_identity_key(1),
+    )
+
+
 def _set_city(store: AccountStore, account_id: str, city: str = "Berlin") -> None:
     store.write_agent_state(account_id, {"weather_context": {"city": city}})
 
@@ -733,12 +743,18 @@ def test_engine_cancels_pending_salon_route(tmp_path) -> None:
         account_id,
         MASSAGE_TRAVEL_FLOW,
         {"channel": "telegram", "chat_id": "123", "identity_key": telegram_identity_key(1)},
+        conversation_scope=_pending_scope(),
     )
 
     actions = engine.process(_event("/massage_route_cancel"))
 
     assert actions[0].text == "Reisezeitanfrage abgebrochen."
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, MASSAGE_TRAVEL_FLOW) is None
+    assert engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        MASSAGE_TRAVEL_FLOW,
+        conversation_scope=_pending_scope(),
+    ) is None
 
 
 def test_engine_salon_route_cancel_does_not_claim_success_without_pending_state(tmp_path, monkeypatch) -> None:
@@ -780,6 +796,7 @@ def test_route_location_with_message_keeps_crisis_priority(tmp_path) -> None:
             "salon_index": 0,
             "mode": "walking",
         },
+        conversation_scope=_pending_scope(),
     )
 
     actions = engine.process(
@@ -933,7 +950,13 @@ def test_active_crisis_pending_takes_precedence_over_protocol_only_route_locatio
         "salon_index": 0,
         "mode": "walking",
     }
-    engine.state.set_pending_flow("Depressionsbot", account_id, MASSAGE_TRAVEL_FLOW, route_state)
+    engine.state.set_pending_flow(
+        "Depressionsbot",
+        account_id,
+        MASSAGE_TRAVEL_FLOW,
+        route_state,
+        conversation_scope=_pending_scope(),
+    )
     engine.state.set_pending_flow(
         "Depressionsbot",
         account_id,
@@ -946,6 +969,7 @@ def test_active_crisis_pending_takes_precedence_over_protocol_only_route_locatio
             "longitude": 13.0,
             "request_id": "a" * 32,
         },
+        conversation_scope=_pending_scope(),
     )
 
     actions = engine.process(
@@ -991,6 +1015,7 @@ def test_route_location_reply_context_is_classified_before_travel(tmp_path) -> N
             "destination_address": "Ruhestrasse 1, 10115 Berlin",
             "mode": "walking",
         },
+        conversation_scope=_pending_scope(),
     )
 
     actions = engine.process(
