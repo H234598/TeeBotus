@@ -43,6 +43,7 @@ DEFAULT_MAX_CHUNKS = 5
 DEFAULT_MAX_QUOTE_CHARS = 900
 MAX_GENERATED_ARTIFACT_BYTES = 2 * 1024 * 1024
 MAX_HARVEST_MANIFEST_LINE_BYTES = 8 * 1024 * 1024
+MAX_HARVEST_METADATA_FIELD_CHARS = 4096
 MAX_CHUNK_STORE_LINE_BYTES = 8 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES = 4096
 MAX_ARCHIVE_MEMBER_BYTES = 32 * 1024 * 1024
@@ -843,16 +844,22 @@ def _source_metadata_from_harvest_row(row: dict[str, Any]) -> dict[str, Any]:
     source = row.get("source") if isinstance(row.get("source"), dict) else {}
     source_metadata = source.get("metadata") if isinstance(source.get("metadata"), dict) else {}
     decision = row.get("decision") if isinstance(row.get("decision"), dict) else {}
-    status = str(decision.get("status") or "").strip()
+    status = _manifest_metadata_text(decision.get("status"))
     return {
-        "title": str(source_metadata.get("title") or "").strip(),
-        "license": str(source_metadata.get("license") or "").strip(),
+        "title": _manifest_metadata_text(source_metadata.get("title")),
+        "license": _manifest_metadata_text(source_metadata.get("license")),
         "source_quality": _source_quality_from_source_status(status),
         "citation_quality": _citation_quality_from_source_status(status),
-        "source_quality_reason": str(decision.get("reason") or "").strip(),
+        "source_quality_reason": _manifest_metadata_text(decision.get("reason")),
         "source_requires_human_review": _coerce_bool(decision.get("requires_human_review")),
         "source_harvest_route": _manifest_token(row.get("route")) or "accepted",
     }
+
+
+def _manifest_metadata_text(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    return value.strip()[:MAX_HARVEST_METADATA_FIELD_CHARS]
 
 
 def _manifest_token(value: object) -> str:

@@ -1737,6 +1737,37 @@ def test_bibliothekar_harvest_manifest_resolves_duplicate_promotions_once(tmp_pa
     assert resolved_values == [str(accepted_path), str(promoted_path), str(accepted_path)]
 
 
+def test_bibliothekar_harvest_manifest_bounds_source_metadata_fields(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    accepted_path = library_dir / "accepted" / "therapie.txt"
+    promoted_path = library_dir / "books" / "therapie.txt"
+    sha256 = "a" * 64
+    oversized = "x" * (bibliothekar_module.MAX_HARVEST_METADATA_FIELD_CHARS + 1)
+    rows = [
+        {
+            "accepted_for_ingest": True,
+            "decision": {"reason": oversized, "status": "usable"},
+            "route": "accepted",
+            "sha256": sha256,
+            "source": {"metadata": {"license": oversized, "title": oversized}},
+            "stored_path": str(accepted_path),
+        },
+        {
+            "event": "promoted",
+            "sha256": sha256,
+            "source_path": str(accepted_path),
+            "stored_path": str(promoted_path),
+        },
+    ]
+    monkeypatch.setattr(bibliothekar_module, "_manifest_file_matches_sha256", lambda *_args: True)
+
+    metadata = bibliothekar_module._harvest_source_metadata_from_rows(library_dir, rows)["books/therapie.txt"]
+
+    assert len(metadata["title"]) == bibliothekar_module.MAX_HARVEST_METADATA_FIELD_CHARS
+    assert len(metadata["license"]) == bibliothekar_module.MAX_HARVEST_METADATA_FIELD_CHARS
+    assert len(metadata["source_quality_reason"]) == bibliothekar_module.MAX_HARVEST_METADATA_FIELD_CHARS
+
+
 def test_bibliothekar_harvest_manifest_ignores_metadata_when_promoted_file_hash_changed(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     book_dir = library_dir / "books"
