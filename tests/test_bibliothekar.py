@@ -12,6 +12,8 @@ import weakref
 import zipfile
 from pathlib import Path
 
+import pytest
+
 import TeeBotus.runtime.bibliothekar as bibliothekar_module
 import TeeBotus.runtime.bibliothekar_service as bibliothekar_service_module
 from TeeBotus.bibliothekar.cli import main as bibliothekar_cli_main
@@ -556,6 +558,16 @@ def test_bibliothekar_read_json_refuses_symlinked_external_index(tmp_path):
     index_path.symlink_to(outside_index)
 
     assert bibliothekar_module._read_json(index_path) is None
+
+
+def test_bibliothekar_file_sha256_refuses_symlinked_external_file(tmp_path):
+    outside_file = tmp_path / "outside.txt"
+    outside_file.write_text("external content", encoding="utf-8")
+    linked_file = tmp_path / "linked.txt"
+    linked_file.symlink_to(outside_file)
+
+    with pytest.raises(OSError):
+        bibliothekar_module._file_sha256(linked_file)
 
 
 def test_bibliothekar_index_stale_check_handles_source_disappearing_after_discovery(tmp_path, monkeypatch):

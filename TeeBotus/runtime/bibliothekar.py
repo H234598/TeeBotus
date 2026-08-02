@@ -1290,11 +1290,8 @@ def _stable_id(prefix: str, value: str) -> str:
 
 
 def _file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as file:
-        for block in iter(lambda: file.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
+    with _open_regular_file_nofollow(path) as (source, _source_stat):
+        return _binary_stream_sha256(source)
 
 
 def _binary_stream_sha256(source: BinaryIO) -> str:
