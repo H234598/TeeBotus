@@ -13,8 +13,8 @@ def test_render_teebotus_systemd_unit_matches_plan2_shape(tmp_path: Path) -> Non
     assert "Description=TeeBotus multi-channel bot" in unit.service_text
     assert "PartOf=graphical-session.target" in unit.service_text
     assert "After=graphical-session.target network-online.target" in unit.service_text
-    assert "StartLimitIntervalSec=15min" in unit.service_text
-    assert "StartLimitBurst=3" in unit.service_text
+    assert "StartLimitIntervalSec=0" in unit.service_text
+    assert "StartLimitBurst=" not in unit.service_text
     assert f"WorkingDirectory={tmp_path.resolve()}" in unit.service_text
     assert f"EnvironmentFile={tmp_path.resolve() / '.env'}" in unit.service_text
     assert "EnvironmentFile=-" not in unit.service_text
@@ -24,6 +24,8 @@ def test_render_teebotus_systemd_unit_matches_plan2_shape(tmp_path: Path) -> Non
     assert "--channels telegram,signal,matrix" not in unit.service_text
     assert "Restart=on-failure" in unit.service_text
     assert "RestartSec=60s" in unit.service_text
+    assert "RestartSteps=5" in unit.service_text
+    assert "RestartMaxDelaySec=15min" in unit.service_text
     assert "NoNewPrivileges=true" in unit.service_text
     assert "PrivateTmp=true" in unit.service_text
     assert "WantedBy=graphical-session.target" in unit.service_text

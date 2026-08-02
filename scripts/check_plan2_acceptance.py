@@ -2302,14 +2302,15 @@ def _systemd_unit_errors(label: str, text: str) -> list[str]:
             "EnvironmentFile=": "TeeBotus EnvironmentFile missing",
             "PartOf=graphical-session.target": "TeeBotus graphical session binding missing",
             "After=graphical-session.target network-online.target": "TeeBotus graphical startup ordering missing",
-            "StartLimitIntervalSec=15min": "TeeBotus restart rate interval missing",
-            "StartLimitBurst=3": "TeeBotus restart burst limit missing",
+            "StartLimitIntervalSec=0": "TeeBotus restart recovery must not be rate-limited",
             "ExecCondition=/bin/sh -c 'test -n \"$DISPLAY$WAYLAND_DISPLAY\"'": "TeeBotus graphical environment condition missing",
             "ExecStartPre=": "TeeBotus env-file permission preflight missing",
             "--check-env-file": "TeeBotus env-file permission check missing",
             "NoNewPrivileges=true": "TeeBotus NoNewPrivileges hardening missing",
             "PrivateTmp=true": "TeeBotus PrivateTmp hardening missing",
             "RestartSec=60s": "TeeBotus restart delay missing",
+            "RestartSteps=5": "TeeBotus restart backoff steps missing",
+            "RestartMaxDelaySec=15min": "TeeBotus restart backoff ceiling missing",
             "WantedBy=graphical-session.target": "TeeBotus graphical install target missing",
             "ExecStart=": "TeeBotus ExecStart missing",
         }
@@ -2318,6 +2319,8 @@ def _systemd_unit_errors(label: str, text: str) -> list[str]:
                 errors.append(message)
         if any(line.startswith("EnvironmentFile=-") for line in lines):
             errors.append("TeeBotus EnvironmentFile must not be optional")
+        if any(line.startswith("StartLimitBurst=") for line in lines):
+            errors.append("TeeBotus transient startup failures must remain recoverable")
         execstart_lines = [line for line in lines if line.startswith("ExecStart=")]
         valid_execstart = False
         for line in execstart_lines:
