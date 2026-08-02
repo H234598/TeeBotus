@@ -164,7 +164,18 @@ class BibliothekarSelection:
 
 class BibliothekarStore:
     def __init__(self, instance_name: str, instances_dir: str | Path = "instances") -> None:
-        self.instance_name = str(instance_name or "default")
+        normalized_instance_name = str(instance_name or "default").strip() or "default"
+        instance_path = Path(normalized_instance_name)
+        if (
+            normalized_instance_name in {".", ".."}
+            or instance_path.is_absolute()
+            or instance_path.name != normalized_instance_name
+            or "/" in normalized_instance_name
+            or "\\" in normalized_instance_name
+            or "\0" in normalized_instance_name
+        ):
+            raise ValueError("Bibliothekar instance_name must be a single folder name")
+        self.instance_name = normalized_instance_name
         self.instances_dir = Path(instances_dir)
         self._storage_thread_lock = threading.RLock()
 

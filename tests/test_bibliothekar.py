@@ -349,6 +349,12 @@ def test_bibliothekar_instance_discovery_ignores_non_directory_root(tmp_path):
     assert tuple(bibliothekar_module._discover_instances(instances_dir)) == ()
 
 
+@pytest.mark.parametrize("instance_name", (".", "..", "../escape", "nested/escape", "nested\\escape", "/tmp/escape"))
+def test_bibliothekar_store_rejects_instance_paths(tmp_path, instance_name):
+    with pytest.raises(ValueError, match="single folder name"):
+        BibliothekarStore(instance_name, tmp_path / "instances")
+
+
 def test_bibliothekar_index_stale_check_rejects_malformed_numeric_metadata(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
