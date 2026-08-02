@@ -158,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--restart-sec", default=DEFAULT_RESTART_SEC, help="systemd RestartSec interval.")
     parser.add_argument("--print", action="store_true", dest="print_only", help="Print unit file instead of writing it.")
-    parser.add_argument("--enable", action="store_true", help="Run systemctl daemon-reload and enable --now the service after writing.")
+    parser.add_argument("--enable", action="store_true", help="Reload systemd, enable selected units, and restart them after writing.")
     args = parser.parse_args(argv)
 
     try:
@@ -301,11 +301,11 @@ def main(argv: list[str] | None = None) -> int:
         competing_collector = DEFAULT_SERVICE_NAME if collector_timer_units is not None else DEFAULT_COLLECTOR_TIMER_NAME
         _disable_unit_if_active_or_enabled(systemctl, competing_collector)
         if collector_timer_units is not None:
-            subprocess.run([*systemctl, "enable", "--now", collector_timer_units.timer_name], check=True)
+            _enable_and_restart_unit(systemctl, collector_timer_units.timer_name)
         elif unit is not None:
-            subprocess.run([*systemctl, "enable", "--now", unit.service_name], check=True)
+            _enable_and_restart_unit(systemctl, unit.service_name)
         if index_units is not None:
-            subprocess.run([*systemctl, "enable", "--now", index_units.timer_name], check=True)
+            _enable_and_restart_unit(systemctl, index_units.timer_name)
         if collector_timer_units is not None:
             print(f"enabled {collector_timer_units.timer_name}")
         elif unit is not None:
@@ -320,6 +320,11 @@ def _disable_unit_if_active_or_enabled(systemctl: list[str], unit_name: str) -> 
     active_or_enabled = active or subprocess.run([*systemctl, "is-enabled", "--quiet", unit_name], check=False).returncode == 0
     if active_or_enabled:
         subprocess.run([*systemctl, "disable", "--now", unit_name], check=True)
+
+
+def _enable_and_restart_unit(systemctl: list[str], unit_name: str) -> None:
+    subprocess.run([*systemctl, "enable", unit_name], check=True)
+    subprocess.run([*systemctl, "restart", unit_name], check=True)
 
 
 def render_codex_history_systemd_unit(

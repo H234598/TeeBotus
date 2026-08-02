@@ -442,7 +442,8 @@ def test_codex_history_systemd_enable_runs_system_systemctl(monkeypatch, tmp_pat
         ["systemctl", "is-active", "--quiet", "teebotus-codex-history-collector.timer"],
         ["systemctl", "is-enabled", "--quiet", "teebotus-codex-history-collector.timer"],
         ["systemctl", "disable", "--now", "teebotus-codex-history-collector.timer"],
-        ["systemctl", "enable", "--now", "teebotus-codex-history-collector.service"],
+        ["systemctl", "enable", "teebotus-codex-history-collector.service"],
+        ["systemctl", "restart", "teebotus-codex-history-collector.service"],
     ]
 
 
@@ -463,7 +464,8 @@ def test_codex_history_systemd_timer_mode_disables_persistent_collector(monkeypa
         ["systemctl", "daemon-reload"],
         ["systemctl", "is-active", "--quiet", "teebotus-codex-history-collector.service"],
         ["systemctl", "disable", "--now", "teebotus-codex-history-collector.service"],
-        ["systemctl", "enable", "--now", "teebotus-codex-history-collector.timer"],
+        ["systemctl", "enable", "teebotus-codex-history-collector.timer"],
+        ["systemctl", "restart", "teebotus-codex-history-collector.timer"],
     ]
 
 
@@ -487,7 +489,8 @@ def test_codex_history_systemd_user_unit_keeps_legacy_user_manager_mode(monkeypa
         ["systemctl", "--user", "daemon-reload"],
         ["systemctl", "--user", "is-active", "--quiet", "teebotus-codex-history-collector.timer"],
         ["systemctl", "--user", "disable", "--now", "teebotus-codex-history-collector.timer"],
-        ["systemctl", "--user", "enable", "--now", "teebotus-codex-history.service"],
+        ["systemctl", "--user", "enable", "teebotus-codex-history.service"],
+        ["systemctl", "--user", "restart", "teebotus-codex-history.service"],
     ]
 
 
@@ -511,8 +514,10 @@ def test_codex_history_systemd_enable_with_index_timer_writes_and_enables_timer(
         ["systemctl", "daemon-reload"],
         ["systemctl", "is-active", "--quiet", "teebotus-codex-history-collector.timer"],
         ["systemctl", "disable", "--now", "teebotus-codex-history-collector.timer"],
-        ["systemctl", "enable", "--now", "teebotus-codex-history-collector.service"],
-        ["systemctl", "enable", "--now", "teebotus-codex-history-index.timer"],
+        ["systemctl", "enable", "teebotus-codex-history-collector.service"],
+        ["systemctl", "restart", "teebotus-codex-history-collector.service"],
+        ["systemctl", "enable", "teebotus-codex-history-index.timer"],
+        ["systemctl", "restart", "teebotus-codex-history-index.timer"],
     ]
 
 
