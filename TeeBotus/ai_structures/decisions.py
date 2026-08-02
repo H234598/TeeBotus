@@ -57,7 +57,12 @@ def decide_intent(text: str, *, model_runner: ModelRunner | None = None) -> Inte
                     reason_short="Model intent below confidence threshold",
                     source="fallback",
                 )
-            return model_decision.model_copy(update={"source": "model"})
+            return model_decision.model_copy(
+                update={
+                    "source": "model",
+                    "extracted_entities": _grounded_entities(model_decision.extracted_entities, value),
+                }
+            )
         except Exception:  # noqa: BLE001 - optional semantic routing must preserve deterministic fallbacks.
             pass
     if _has_youtube_transcript_intent(value):
@@ -221,6 +226,11 @@ def _bounded_intent_text(text: str) -> str:
     available = MAX_INTENT_TEXT_CHARS - len(marker)
     head_chars = available * 3 // 4
     return f"{value[:head_chars]}{marker}{value[-(available - head_chars):]}"
+
+
+def _grounded_entities(entities: dict[str, str], source_text: str) -> dict[str, str]:
+    source = str(source_text or "").casefold()
+    return {key: value for key, value in entities.items() if value and value.casefold() in source}
 
 
 def _bibliothekar_query_prompt(text: str) -> str:

@@ -178,6 +178,24 @@ def test_model_cannot_route_into_account_security_flows() -> None:
         assert decision.source == "fallback"
 
 
+def test_model_intent_keeps_only_entities_grounded_in_user_text() -> None:
+    decision = decide_intent(
+        "Bitte suche im Handbuch nach Kapitel 4",
+        model_runner=lambda _prompt, _schema: {
+            "intent": "bibliothekar_query",
+            "destination": "bibliothekar",
+            "extracted_entities": {
+                "source": "Handbuch",
+                "section": "Kapitel 4",
+                "invented": "Kapitel 99",
+            },
+            "confidence": 0.94,
+        },
+    )
+
+    assert decision.extracted_entities == {"source": "Handbuch", "section": "Kapitel 4"}
+
+
 def test_model_decision_source_is_orchestrator_provenance() -> None:
     def runner(_prompt, schema):
         if schema is IntentDecision:
