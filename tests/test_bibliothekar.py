@@ -3614,6 +3614,24 @@ def test_bibliothekar_rebuild_skips_symlinked_library_files(tmp_path):
     assert "PRIVATE HOST SECRET" not in chunks_text
 
 
+def test_bibliothekar_rebuild_skips_hardlinked_external_files(tmp_path):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    outside_secret = tmp_path / "outside-secret.txt"
+    outside_secret.write_text("PRIVATE HARDLINK SECRET MUST NOT BE INDEXED", encoding="utf-8")
+    (library_dir / "therapie.txt").write_text("Depression Therapie Aktivierung.", encoding="utf-8")
+    os.link(outside_secret, library_dir / "hardlinked-secret.txt")
+
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+    chunks_text = store.chunks_path.read_text(encoding="utf-8")
+
+    assert index["chunk_count"] == 1
+    assert "therapie.txt" in chunks_text
+    assert "hardlinked-secret.txt" not in chunks_text
+    assert "PRIVATE HARDLINK SECRET" not in chunks_text
+
+
 def test_bibliothekar_rebuild_rejects_file_swapped_to_symlink_after_discovery(tmp_path, monkeypatch):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

@@ -623,8 +623,8 @@ def _open_library_document(
             raise
         with source:
             source_stat = os.fstat(source.fileno())
-            if not stat_module.S_ISREG(source_stat.st_mode):
-                raise OSError("Bibliothekar source is not a regular file")
+            if not stat_module.S_ISREG(source_stat.st_mode) or source_stat.st_nlink != 1:
+                raise OSError("Bibliothekar source is not an exclusive regular file")
             yield source, source_stat
 
 
@@ -648,8 +648,8 @@ def _open_regular_file_nofollow(
             raise
         with source:
             source_stat = os.fstat(source.fileno())
-            if not stat_module.S_ISREG(source_stat.st_mode):
-                raise OSError("path is not a regular file")
+            if not stat_module.S_ISREG(source_stat.st_mode) or source_stat.st_nlink != 1:
+                raise OSError("path is not an exclusive regular file")
             yield source, source_stat
     finally:
         os.close(parent_fd)
