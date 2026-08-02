@@ -730,6 +730,38 @@ def test_source_harvester_ignores_non_ingestable_accepted_duplicate_rows(tmp_pat
     assert rows[-1]["accepted_for_ingest"] is True
 
 
+@pytest.mark.parametrize("stored_path_kind", ["relative", "absolute"])
+def test_pinned_source_harvester_keeps_manifest_lookup_on_directory_fd(tmp_path, stored_path_kind):
+    library_dir = tmp_path / "library"
+    accepted_dir = library_dir / "accepted"
+    accepted_dir.mkdir(parents=True)
+    source = accepted_dir / "source.md"
+    source.write_text("Pinned source.", encoding="utf-8")
+    sha256 = hashlib.sha256(source.read_bytes()).hexdigest()
+    stored_path = "accepted/source.md" if stored_path_kind == "relative" else str(source)
+    (library_dir / "harvest_manifest.jsonl").write_text(
+        json.dumps(
+            {
+                "accepted_for_ingest": True,
+                "route": "accepted",
+                "sha256": sha256,
+                "stored_path": stored_path,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    library_fd = os.open(library_dir, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        harvester = SourceHarvester(library_dir, library_fd=library_fd)
+
+        duplicate = harvester._existing_path_for_hash(sha256, route="accepted")
+
+        assert duplicate == Path(f"/proc/self/fd/{library_fd}/accepted/source.md")
+    finally:
+        os.close(library_fd)
+
+
 def test_source_harvester_detects_duplicate_with_normalized_manifest_route_and_hash(tmp_path):
     instances_dir = tmp_path / "instances"
     source = tmp_path / "download" / "therapie.txt"

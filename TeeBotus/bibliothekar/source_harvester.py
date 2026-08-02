@@ -18,7 +18,14 @@ try:
 except ImportError:  # pragma: no cover - fcntl is unavailable on non-POSIX platforms.
     fcntl = None  # type: ignore[assignment]
 
-from TeeBotus.runtime.bibliothekar import _coerce_bool, _is_allowed_library_source_path, _manifest_library_path, _manifest_sha256, _manifest_token
+from TeeBotus.runtime.bibliothekar import (
+    _coerce_bool,
+    _is_allowed_library_source_path,
+    _manifest_library_path,
+    _manifest_relative_from_library_prefix,
+    _manifest_sha256,
+    _manifest_token,
+)
 from TeeBotus.runtime.source_quality import SourceQualityInput, SourceQualityPipeline, SourceQualityReport, SourceRoute
 
 
@@ -29,6 +36,59 @@ PROMOTED_DIR = "books"
 
 _HARVEST_LOCK_GUARD = threading.Lock()
 _HARVEST_LOCKS: dict[str, threading.RLock] = {}
+
+
+def _directory_identity(directory_fd: int) -> tuple[int, int]:
+    descriptor_stat = os.fstat(directory_fd)
+    if not stat.S_ISDIR(descriptor_stat.st_mode):
+        raise OSError("SourceHarvester library_fd must reference a directory")
+    return descriptor_stat.st_dev, descriptor_stat.st_ino
+
+
+def _pinned_directory_path(directory_fd: int) -> Path:
+    descriptor_identity = _directory_identity(directory_fd)
+    path = Path("/proc/self/fd") / str(directory_fd)
+    try:
+        path_stat = path.stat()
+    except OSError as exc:
+        raise OSError("SourceHarvester requires /proc/self/fd for pinned storage") from exc
+    if (path_stat.st_dev, path_stat.st_ino) != descriptor_identity:
+        raise OSError("SourceHarvester pinned storage descriptor changed")
+    return path
+
+
+def _manifest_relative_path(library_root: Path, value: object, required_parent: str | None = None) -> Path | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip().replace("\\", "/")
+    if not text or "\0" in text or _looks_like_uri_destination(text):
+        return None
+    raw_path = Path(text)
+    if any(part == ".." for part in raw_path.parts):
+        return None
+    root_absolute = library_root.absolute()
+    candidates: list[Path] = []
+    if raw_path.is_absolute():
+        try:
+            candidates.append(raw_path.relative_to(root_absolute))
+        except ValueError:
+            return None
+    else:
+        try:
+            candidates.append(raw_path.relative_to(library_root))
+        except ValueError:
+            pass
+        prefixed = _manifest_relative_from_library_prefix(raw_path, root_absolute)
+        if prefixed is not None:
+            candidates.append(prefixed)
+        candidates.append(raw_path)
+    for relative in dict.fromkeys(candidates):
+        if relative.is_absolute() or any(part in {"", ".."} for part in relative.parts):
+            continue
+        if required_parent is not None and (not relative.parts or relative.parts[0] != required_parent):
+            continue
+        return relative
+    return None
 
 
 @dataclass(frozen=True)
@@ -61,16 +121,29 @@ class SourceHarvester:
         library_root: str | Path,
         *,
         quality_pipeline: SourceQualityPipeline | None = None,
+        library_fd: int | None = None,
     ) -> None:
         self.library_root = Path(library_root)
+        self._library_fd = library_fd
+        self._library_identity = _directory_identity(library_fd) if library_fd is not None else None
+        self._io_root = _pinned_directory_path(library_fd) if library_fd is not None else self.library_root
         self.quality_pipeline = quality_pipeline or SourceQualityPipeline()
-        self.manifest_path = self.library_root / HARVEST_MANIFEST
+        self.manifest_path = self._io_root / HARVEST_MANIFEST
 
     def prepare(self) -> None:
-        _ensure_private_dir(self.library_root, label="library root")
+        if self._library_fd is None:
+            _ensure_private_dir(self.library_root, label="library root")
+        else:
+            try:
+                current_identity = _directory_identity(self._library_fd)
+                logical_stat = self.library_root.stat()
+            except OSError as exc:
+                raise OSError("SourceHarvester storage path changed") from exc
+            if current_identity != self._library_identity or (logical_stat.st_dev, logical_stat.st_ino) != current_identity:
+                raise OSError("SourceHarvester storage path changed")
         _refuse_symlink_manifest_file(self.manifest_path)
         for dirname in HARVEST_DIRS:
-            path = self.library_root / dirname
+            path = self._io_root / dirname
             _ensure_private_dir(path, label="harvest staging directory")
 
     def harvest_path(
@@ -83,26 +156,28 @@ class SourceHarvester:
         copy: bool = True,
     ) -> SourceHarvestResult:
         self.prepare()
-        source = Path(source_path)
+        source = self._io_path(Path(source_path))
         if source.is_symlink():
             raise ValueError("SourceHarvester refuses symlink sources")
         if not source.is_file():
             raise FileNotFoundError(source)
 
         sha256 = _file_sha256(source)
-        source_input = SourceQualityInput.from_path(
-            source,
+        source_input = SourceQualityInput(
+            identifier=str(self._logical_path(source)),
+            size_bytes=source.stat().st_size,
+            suffix=source.suffix.strip(),
             metadata=dict(metadata or {}),
-            claims=claims,
-            evidence=evidence,
+            claims=tuple(str(item) for item in claims),
+            evidence=tuple(str(item) for item in evidence),
         )
         report = self.quality_pipeline.evaluate(source_input)
-        with _harvest_library_lock(self.library_root):
+        with _harvest_library_lock(self._io_root):
             duplicate = self._existing_path_for_hash(sha256, route=report.route)
             if duplicate is not None:
                 result = SourceHarvestResult(source, report.route, None, sha256, report, duplicate_of=duplicate)
                 self._append_manifest(result)
-                return result
+                return self._logical_harvest_result(result)
 
             stored_path = self._stored_path(source, sha256, report.route)
             _refuse_symlink_destination_file(stored_path)
@@ -118,7 +193,7 @@ class SourceHarvester:
                 raise
             if not copy:
                 _unlink_if_same_file(source, source_stat, expected_sha256=sha256)
-            return result
+            return self._logical_harvest_result(result)
 
     def promote_accepted(
         self,
@@ -128,27 +203,33 @@ class SourceHarvester:
         copy: bool = True,
     ) -> SourcePromoteResult:
         self.prepare()
-        staged = Path(staged_path)
+        staged = self._io_path(Path(staged_path))
         if staged.is_symlink():
             raise ValueError("SourceHarvester refuses symlink sources")
         if not staged.is_file():
             raise FileNotFoundError(staged)
-        accepted_root = (self.library_root / "accepted").resolve()
-        try:
-            resolved_staged = staged.resolve(strict=True)
-            resolved_staged.relative_to(accepted_root)
-        except ValueError as exc:
-            raise ValueError("Only files from the accepted harvest staging directory can be promoted") from exc
+        if self._library_fd is None:
+            accepted_root = (self._io_root / "accepted").resolve()
+            try:
+                resolved_staged = staged.resolve(strict=True)
+                resolved_staged.relative_to(accepted_root)
+            except ValueError as exc:
+                raise ValueError("Only files from the accepted harvest staging directory can be promoted") from exc
+        else:
+            try:
+                staged.relative_to(self._io_root / "accepted")
+            except ValueError as exc:
+                raise ValueError("Only files from the accepted harvest staging directory can be promoted") from exc
 
         sha256 = _file_sha256(staged)
-        target_dir = self.library_root / _safe_destination_dir(destination_dir)
+        target_dir = self._io_root / _safe_destination_dir(destination_dir)
         candidate_path = target_dir / staged.name
-        if not _is_allowed_library_source_path(candidate_path, self.library_root):
+        if not _is_allowed_library_source_path(candidate_path, self._io_root):
             raise ValueError("destination_dir must resolve to an indexed Bibliothek source path")
-        with _harvest_library_lock(self.library_root):
+        with _harvest_library_lock(self._io_root):
             if not self._manifest_accepts_hash(sha256, staged):
                 raise ValueError("Accepted source is not marked accepted_for_ingest in the harvest manifest")
-            _ensure_private_dir(target_dir, label="promote destination directory", root=self.library_root)
+            self._ensure_private_target_dir(target_dir)
             promoted_path = _unique_destination(candidate_path, sha256=sha256)
             promoted_existed = promoted_path.exists()
             source_stat = _copy_file_private(staged, promoted_path)
@@ -162,11 +243,16 @@ class SourceHarvester:
                 raise
             if not copy:
                 _unlink_if_same_file(staged, source_stat, expected_sha256=sha256)
-            return result
+            return SourcePromoteResult(
+                self._logical_path(result.staged_path),
+                self._logical_path(result.promoted_path),
+                result.sha256,
+                copied=result.copied,
+            )
 
     def _stored_path(self, source: Path, sha256: str, route: SourceRoute) -> Path:
         safe_name = _safe_filename(source.name)
-        return self.library_root / _route_dir(route) / f"{sha256[:16]}-{safe_name}"
+        return self._io_root / _route_dir(route) / f"{sha256[:16]}-{safe_name}"
 
     def _existing_path_for_hash(self, sha256: str, *, route: SourceRoute) -> Path | None:
         for line in _read_manifest_lines_nofollow(self.manifest_path):
@@ -180,7 +266,7 @@ class SourceHarvester:
                 continue
             if route == "accepted" and not _coerce_bool(row.get("accepted_for_ingest")):
                 continue
-            stored = _manifest_library_path(self.library_root, row.get("stored_path"), _route_dir(route))
+            stored = self._manifest_storage_path(row.get("stored_path"), _route_dir(route))
             if stored is None:
                 continue
             if _file_matches_sha256(stored, sha256):
@@ -197,8 +283,9 @@ class SourceHarvester:
                 continue
             if _manifest_token(row.get("event")) == "promoted":
                 continue
-            stored = _manifest_library_path(self.library_root, row.get("stored_path"), "accepted")
-            if _manifest_sha256(row.get("sha256")) != sha256 or stored is None or not _same_path(stored, staged_path):
+            stored = self._manifest_storage_path(row.get("stored_path"), "accepted")
+            paths_match = stored == staged_path if self._library_fd is not None else _same_path(stored, staged_path)
+            if _manifest_sha256(row.get("sha256")) != sha256 or stored is None or not paths_match:
                 continue
             if _manifest_token(row.get("route")) == "accepted" and _coerce_bool(row.get("accepted_for_ingest")):
                 return True
@@ -207,9 +294,9 @@ class SourceHarvester:
     def _append_manifest(self, result: SourceHarvestResult) -> None:
         row = {
             "created_at": datetime.now(UTC).isoformat(),
-            "source_path": str(result.source_path),
-            "stored_path": str(result.stored_path or ""),
-            "duplicate_of": str(result.duplicate_of or ""),
+            "source_path": self._manifest_path_value(result.source_path),
+            "stored_path": self._manifest_path_value(result.stored_path),
+            "duplicate_of": self._manifest_path_value(result.duplicate_of),
             "sha256": result.sha256,
             "route": result.route,
             "accepted_for_ingest": result.accepted_for_ingest,
@@ -242,14 +329,68 @@ class SourceHarvester:
         row = {
             "created_at": datetime.now(UTC).isoformat(),
             "event": "promoted",
-            "source_path": str(result.staged_path),
-            "stored_path": str(result.promoted_path),
+            "source_path": self._manifest_path_value(result.staged_path),
+            "stored_path": self._manifest_path_value(result.promoted_path),
             "sha256": result.sha256,
             "route": "promoted",
             "accepted_for_ingest": False,
             "copied": result.copied,
         }
         _append_manifest_row(self.manifest_path, row)
+
+    def _io_path(self, path: Path) -> Path:
+        if self._library_fd is None:
+            return path
+        try:
+            relative = path.relative_to(self.library_root)
+        except ValueError:
+            return path
+        return self._io_root / relative
+
+    def _logical_path(self, path: Path) -> Path:
+        if self._library_fd is None:
+            return path
+        try:
+            relative = path.relative_to(self._io_root)
+        except ValueError:
+            return path
+        return self.library_root / relative
+
+    def _logical_harvest_result(self, result: SourceHarvestResult) -> SourceHarvestResult:
+        return SourceHarvestResult(
+            self._logical_path(result.source_path),
+            result.route,
+            self._logical_path(result.stored_path) if result.stored_path is not None else None,
+            result.sha256,
+            result.report,
+            duplicate_of=self._logical_path(result.duplicate_of) if result.duplicate_of is not None else None,
+        )
+
+    def _manifest_path_value(self, path: Path | None) -> str:
+        if path is None:
+            return ""
+        if self._library_fd is not None:
+            try:
+                return path.relative_to(self._io_root).as_posix()
+            except ValueError:
+                pass
+        return str(path)
+
+    def _manifest_storage_path(self, value: object, required_parent: str | None = None) -> Path | None:
+        if self._library_fd is None:
+            return _manifest_library_path(self.library_root, value, required_parent)
+        relative = _manifest_relative_path(self.library_root, value, required_parent)
+        return self._io_root / relative if relative is not None else None
+
+    def _ensure_private_target_dir(self, target_dir: Path) -> None:
+        if self._library_fd is None:
+            _ensure_private_dir(target_dir, label="promote destination directory", root=self.library_root)
+            return
+        relative = target_dir.relative_to(self._io_root)
+        cursor = self._io_root
+        for part in relative.parts:
+            cursor /= part
+            _ensure_private_dir(cursor, label="promote destination directory")
 
 
 def _route_dir(route: SourceRoute) -> str:

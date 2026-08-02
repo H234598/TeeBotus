@@ -977,6 +977,35 @@ def test_bibliothekar_generated_artifact_refuses_inbox_parent_swap(tmp_path, mon
     assert list(outside_dir.iterdir()) == []
 
 
+def test_bibliothekar_generated_artifact_refuses_instance_ancestor_swap(tmp_path, monkeypatch):
+    instances_dir = tmp_path / "instances"
+    instance_dir = instances_dir / "Depressionsbot"
+    library_dir = instance_dir / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    outside_instance = tmp_path / "outside-instance"
+    outside_library = outside_instance / "data" / "Bibliothek"
+    outside_library.mkdir(parents=True)
+    moved_instance = tmp_path / "original-instance"
+    store = BibliothekarStore("Depressionsbot", instances_dir)
+    original_prepare = SourceHarvester.prepare
+    swapped = False
+
+    def swap_instance_before_prepare(harvester):
+        nonlocal swapped
+        if not swapped:
+            swapped = True
+            instance_dir.rename(moved_instance)
+            instance_dir.symlink_to(outside_instance, target_is_directory=True)
+        original_prepare(harvester)
+
+    monkeypatch.setattr(SourceHarvester, "prepare", swap_instance_before_prepare)
+
+    with pytest.raises(OSError, match="storage path changed"):
+        store.ingest_markdown_artifact("Generated local reference.")
+
+    assert list(outside_library.iterdir()) == []
+
+
 def test_bibliothekar_file_sha256_refuses_symlinked_external_file(tmp_path):
     outside_file = tmp_path / "outside.txt"
     outside_file.write_text("external content", encoding="utf-8")

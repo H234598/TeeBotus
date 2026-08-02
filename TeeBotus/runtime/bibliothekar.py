@@ -191,6 +191,18 @@ def _open_or_create_storage_directory(parent_fd: int, name: str, flags: int) -> 
         raise
 
 
+def _directory_path_matches_fd(path: Path, directory_fd: int) -> bool:
+    try:
+        path_stat = path.stat()
+        descriptor_stat = os.fstat(directory_fd)
+    except OSError:
+        return False
+    return (
+        stat_module.S_ISDIR(path_stat.st_mode)
+        and (path_stat.st_dev, path_stat.st_ino) == (descriptor_stat.st_dev, descriptor_stat.st_ino)
+    )
+
+
 class BibliothekarStore:
     def __init__(self, instance_name: str, instances_dir: str | Path = "instances") -> None:
         normalized_instance_name = str(instance_name or "default").strip() or "default"
@@ -290,14 +302,14 @@ class BibliothekarStore:
         if len(data) > MAX_GENERATED_ARTIFACT_BYTES:
             raise ValueError("generated Bibliothekar artifact is too large")
         digest = hashlib.sha256(data).hexdigest()
-        harvester = SourceHarvester(self.library_dir)
         with self._storage_lock() as storage:
+            harvester = SourceHarvester(self.library_dir, library_fd=storage.library_fd)
             harvester.prepare()
             temporary_path = self.library_dir / "inbox" / f"generated-{digest[:24]}.md"
             if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
                 raise OSError("secure generated-artifact staging is unavailable")
             directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-            inbox_fd = os.open(temporary_path.parent, directory_flags)
+            inbox_fd = os.open("inbox", directory_flags, dir_fd=storage.library_fd)
             try:
                 existing_flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
                 try:
@@ -339,7 +351,11 @@ class BibliothekarStore:
             if result.route != "accepted" or staged_path is None:
                 raise ValueError(f"generated Bibliothekar artifact was routed to {result.route}")
             promoted = harvester.promote_accepted(staged_path, copy=False)
+            if not _directory_path_matches_fd(self.library_dir, storage.library_fd):
+                raise OSError("Bibliothekar storage path changed during generated-artifact ingest")
             self._rebuild_unlocked(storage)
+            if not _directory_path_matches_fd(self.library_dir, storage.library_fd):
+                raise OSError("Bibliothekar storage path changed during generated-artifact ingest")
             return promoted.promoted_path
 
     def rebuild(self) -> dict[str, Any]:
