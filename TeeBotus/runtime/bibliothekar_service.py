@@ -109,6 +109,9 @@ class BibliothekarBackend(Protocol):
     def rebuild(self) -> dict[str, Any]:
         ...
 
+    def sync_current(self) -> dict[str, Any]:
+        ...
+
 
 @dataclass(frozen=True)
 class BibliothekarServiceHealth:
@@ -145,6 +148,9 @@ class LocalBibliothekarBackend:
 
     def rebuild(self) -> dict[str, Any]:
         return self.store.rebuild()
+
+    def sync_current(self) -> dict[str, Any]:
+        return self.store.read_index()
 
 
 class HaystackBibliothekarBackend:
@@ -197,6 +203,13 @@ class HaystackBibliothekarBackend:
 
     def rebuild(self) -> dict[str, Any]:
         index, chunks = self.fallback_store.rebuild_snapshot()
+        return self._sync_snapshot(index, chunks)
+
+    def sync_current(self) -> dict[str, Any]:
+        index, chunks = self.fallback_store.read_snapshot()
+        return self._sync_snapshot(index, chunks)
+
+    def _sync_snapshot(self, index: dict[str, Any], chunks: list[dict[str, Any]]) -> dict[str, Any]:
         if not self.available:
             return index
         documents = [self._document_from_chunk(chunk) for chunk in chunks]
@@ -434,6 +447,12 @@ class LlamaIndexBibliothekarBackend:
 
     def rebuild(self) -> dict[str, Any]:
         index = self.fallback_store.rebuild()
+        return self._sync_current_index(index)
+
+    def sync_current(self) -> dict[str, Any]:
+        return self._sync_current_index(self.fallback_store.read_index())
+
+    def _sync_current_index(self, index: dict[str, Any]) -> dict[str, Any]:
         self._query_engine_cache = None
         self._query_engine_cache_signature = None
         return index
@@ -577,7 +596,7 @@ class BibliothekarService:
             raise RuntimeError("Bibliothekar backend has no local artifact store")
         path = store.ingest_markdown_artifact(text, metadata=metadata)
         if not isinstance(self.backend, LocalBibliothekarBackend):
-            self.backend.rebuild()
+            self.backend.sync_current()
         return path
 
     def select(

@@ -939,6 +939,69 @@ def test_bibliothekar_service_factory_uses_instruction_backend(tmp_path):
     assert qdrant.backend.qdrant_url == "http://localhost:6334"
 
 
+def test_haystack_artifact_ingest_reuses_current_local_snapshot(tmp_path, monkeypatch):
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    rebuild_calls = 0
+    original_rebuild = store._rebuild_unlocked
+
+    def counted_rebuild():
+        nonlocal rebuild_calls
+        rebuild_calls += 1
+        return original_rebuild()
+
+    monkeypatch.setattr(store, "_rebuild_unlocked", counted_rebuild)
+    document_store = FakeDocumentStore()
+    service = BibliothekarService(
+        HaystackBibliothekarBackend(
+            instance_name="Depressionsbot",
+            instances_dir=tmp_path / "instances",
+            fallback_store=store,
+            document_store_factory=lambda: document_store,
+            document_class=FakeDocument,
+        )
+    )
+
+    path = service.ingest_markdown_artifact(
+        "# Recherche\n\nBelastbare Quelle fuer den Bibliothekar.",
+        metadata={"title": "Recherche", "license": "private-generated-reference"},
+    )
+
+    assert path.is_file()
+    assert rebuild_calls == 1
+    assert document_store.documents
+
+
+def test_llamaindex_artifact_ingest_reuses_current_local_snapshot(tmp_path, monkeypatch):
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    rebuild_calls = 0
+    original_rebuild = store._rebuild_unlocked
+
+    def counted_rebuild():
+        nonlocal rebuild_calls
+        rebuild_calls += 1
+        return original_rebuild()
+
+    monkeypatch.setattr(store, "_rebuild_unlocked", counted_rebuild)
+    backend = LlamaIndexBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+    )
+    backend.fallback_store = store
+    backend._query_engine_cache = object()
+    backend._query_engine_cache_signature = (1, 1, 1, 1)
+    service = BibliothekarService(backend)
+
+    path = service.ingest_markdown_artifact(
+        "# Recherche\n\nBelastbare Quelle fuer den Bibliothekar.",
+        metadata={"title": "Recherche", "license": "private-generated-reference"},
+    )
+
+    assert path.is_file()
+    assert rebuild_calls == 1
+    assert backend._query_engine_cache is None
+    assert backend._query_engine_cache_signature is None
+
+
 def test_haystack_backend_rebuilds_document_store_and_searches_from_it(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
