@@ -295,6 +295,40 @@ def test_bibliothekar_rebuilds_legacy_schema_without_plan2_metadata(tmp_path):
     assert payload["selected_library_chunks"][0]["source_id"].startswith("sha256:")
 
 
+def test_bibliothekar_index_stale_check_rejects_malformed_numeric_metadata(tmp_path):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "therapie.txt").write_text("Depression Therapie Aktivierung.", encoding="utf-8")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+    document = next(iter(index["documents"].values()))
+
+    index["schema_version"] = "broken"
+    assert bibliothekar_module._index_is_stale(index, library_dir) is True
+
+    index["schema_version"] = LIBRARY_SCHEMA_VERSION
+    index["harvest_manifest"]["size_bytes"] = "broken"
+    assert bibliothekar_module._index_is_stale(index, library_dir) is True
+
+    index["harvest_manifest"] = bibliothekar_module._harvest_manifest_signature(library_dir)
+    document["size_bytes"] = "broken"
+    assert bibliothekar_module._index_is_stale(index, library_dir) is True
+
+
+def test_bibliothekar_read_index_rebuilds_malformed_chunk_count(tmp_path):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "therapie.txt").write_text("Depression Therapie Aktivierung.", encoding="utf-8")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+    index["chunk_count"] = "broken"
+    store.index_path.write_text(json.dumps(index, ensure_ascii=False), encoding="utf-8")
+
+    rebuilt = store.read_index()
+
+    assert rebuilt["chunk_count"] == 1
+
+
 def test_bibliothekar_selection_waits_for_atomic_rebuild_snapshot(tmp_path, monkeypatch):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

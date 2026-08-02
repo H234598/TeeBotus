@@ -1047,8 +1047,21 @@ def _prompt_payload(index: dict[str, Any], chunks: list[dict[str, Any]]) -> dict
     }
 
 
+def _index_integer(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if not isinstance(value, str):
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
 def _index_is_stale(index: dict[str, Any], library_dir: Path) -> bool:
-    if int(index.get("schema_version") or 0) != LIBRARY_SCHEMA_VERSION:
+    if _index_integer(index.get("schema_version") or 0) != LIBRARY_SCHEMA_VERSION:
         return True
     if _harvest_manifest_is_stale(index, library_dir):
         return True
@@ -1069,7 +1082,11 @@ def _index_is_stale(index: dict[str, Any], library_dir: Path) -> bool:
             continue
         relative = str(document.get("relative_path") or "")
         if relative:
-            indexed[relative] = (int(document.get("size_bytes") or -1), int(document.get("mtime_ns") or -1))
+            size_bytes = _index_integer(document.get("size_bytes") or -1)
+            mtime_ns = _index_integer(document.get("mtime_ns") or -1)
+            if size_bytes is None or mtime_ns is None:
+                return True
+            indexed[relative] = (size_bytes, mtime_ns)
     return current != indexed
 
 
@@ -1102,15 +1119,15 @@ def _harvest_manifest_is_stale(index: dict[str, Any], library_dir: Path) -> bool
         return bool(current.get("exists"))
     return {
         "exists": bool(indexed.get("exists")),
-        "size_bytes": int(indexed.get("size_bytes") or 0),
-        "mtime_ns": int(indexed.get("mtime_ns") or 0),
+        "size_bytes": _index_integer(indexed.get("size_bytes") or 0),
+        "mtime_ns": _index_integer(indexed.get("mtime_ns") or 0),
         "sha256": str(indexed.get("sha256") or ""),
     } != current
 
 
 def _chunk_store_is_stale(index: dict[str, Any], chunks_path: Path) -> bool:
-    expected_count = int(index.get("chunk_count") or 0)
-    if expected_count < 0:
+    expected_count = _index_integer(index.get("chunk_count") or 0)
+    if expected_count is None or expected_count < 0:
         return True
     expected_sha256 = str(index.get("chunk_store_sha256") or "").strip().casefold()
     if re.fullmatch(r"[0-9a-f]{64}", expected_sha256) is None:
@@ -1122,9 +1139,9 @@ def _chunk_store_is_stale(index: dict[str, Any], chunks_path: Path) -> bool:
             if expected_count > 0 and source_stat.st_size == 0:
                 return True
             signature_matches = (
-                int(index.get("chunk_store_size_bytes") or -1) == int(source_stat.st_size)
-                and int(index.get("chunk_store_mtime_ns") or -1) == int(source_stat.st_mtime_ns)
-                and int(index.get("chunk_store_inode") or -1) == int(source_stat.st_ino)
+                _index_integer(index.get("chunk_store_size_bytes") or -1) == int(source_stat.st_size)
+                and _index_integer(index.get("chunk_store_mtime_ns") or -1) == int(source_stat.st_mtime_ns)
+                and _index_integer(index.get("chunk_store_inode") or -1) == int(source_stat.st_ino)
             )
             if signature_matches:
                 return False
