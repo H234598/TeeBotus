@@ -283,6 +283,7 @@ class MessageDecision(BaseModel):
 
     intent: IntentDecision
     reminder: ReminderDecision | None = None
+    youtube_options: YouTubeOptionsDecision | None = None
     bibliothekar: BibliothekarQueryDecision | None = None
     executive: ExecutiveOccupationDecision | None = None
     crisis_location: CrisisLocationDecision | None = None
@@ -292,6 +293,8 @@ class MessageDecision(BaseModel):
     def _require_reminder_destination_for_reminder_action(self) -> "MessageDecision":
         if self.intent.destination != "reminder_service" or self.intent.requires_clarification:
             self.reminder = None
+        if self.intent.destination != "youtube_service":
+            self.youtube_options = None
         return self
 
 

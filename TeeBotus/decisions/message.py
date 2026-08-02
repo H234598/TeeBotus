@@ -55,6 +55,7 @@ def _message_prompt(text: str, *, reply_to_text: str, has_location: bool, now_is
         "intent selects exactly one semantic destination. Never select account, register, login, or memory_reset; "
         "authentication and exact commands are handled outside this model. "
         "Set reminder only for an explicit request for a later notification, using now_iso for relative time and an explicit UTC offset. "
+        "Set youtube_options only for explicit live-output or post-transcription LLM preferences on a YouTube transcript request. "
         "Set bibliothekar only for a request to search stored books, documents, sources, citations, or library knowledge. "
         "Set executive only for an explicit current public law-enforcement or executive-authority occupation. "
         "Set crisis_location only when has_location is true; classify crisis only for immediate danger or urgent in-person help. "

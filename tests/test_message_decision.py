@@ -108,3 +108,20 @@ def test_message_decision_discards_reminder_action_when_clarification_is_require
 
     assert decision.intent.destination == "reminder_service"
     assert decision.reminder is None
+
+
+def test_message_decision_carries_youtube_options_for_youtube_destination() -> None:
+    decision = MessageDecision.model_validate(
+        {
+            "intent": {"intent": "youtube_transcript", "confidence": 0.97},
+            "youtube_options": {
+                "live_output": False,
+                "send_to_llm": True,
+                "confidence": 0.93,
+            },
+        }
+    )
+
+    assert decision.youtube_options is not None
+    assert decision.youtube_options.live_output is False
+    assert decision.youtube_options.send_to_llm is True

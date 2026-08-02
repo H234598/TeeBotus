@@ -7279,6 +7279,54 @@ def test_engine_youtube_local_options_uses_llm_fallback(monkeypatch, tmp_path):
     assert actions[1].text == "AI summary."
 
 
+def test_engine_youtube_natural_request_reuses_typed_options_without_second_classifier(monkeypatch, tmp_path):
+    from TeeBotus.core.youtube import YouTubeTranscriptError
+
+    class FakeOpenAIClient:
+        def __init__(self) -> None:
+            self.reply_inputs: list[str] = []
+
+        def create_reply(self, user_text, _instructions, previous_response_id=None):
+            self.reply_inputs.append(user_text)
+            if "Klassifiziere ausschliesslich die Optionen" in user_text:
+                raise AssertionError("typed message decision must prevent a second option classifier")
+            return OpenAIResponse("AI summary.", "resp-youtube", None)
+
+    def decision_runner(_prompt, schema):
+        assert schema is MessageDecision
+        return {
+            "intent": {"intent": "youtube_transcript", "confidence": 0.98},
+            "youtube_options": {
+                "live_output": False,
+                "send_to_llm": True,
+                "confidence": 0.93,
+            },
+        }
+
+    def fake_transcribe(_url, **kwargs):
+        if kwargs.get("local_allowed") is False:
+            raise YouTubeTranscriptError("keine Untertitel", needs_local_transcription=True)
+        return "Local transcript.", "lokales Whisper"
+
+    monkeypatch.setattr("TeeBotus.runtime.engine.transcribe_youtube_video", fake_transcribe)
+    monkeypatch.setattr("TeeBotus.runtime.engine._parse_youtube_local_options", lambda _text, **_kwargs: (None, None))
+    client = FakeOpenAIClient()
+    engine = TeeBotusEngine(
+        account_store=store(tmp_path),
+        instructions=BotInstructions(openai_enabled=True, youtube_option_llm_fallback=True),
+        llm_client=client,
+        structured_decision_runner=decision_runner,
+    )
+
+    actions = engine.process(
+        event(telegram_identity_key(1), "Transkribiere https://youtu.be/abc123 und fasse es passend zusammen", channel="signal")
+    )
+
+    assert len(client.reply_inputs) == 1
+    assert "YouTube-Transkript:" in client.reply_inputs[0]
+    assert actions[1].text == "AI summary."
+
+
 def test_engine_youtube_local_options_fall_back_when_llm_inference_fails(monkeypatch, tmp_path):
     from TeeBotus.core.youtube import YouTubeTranscriptError
 

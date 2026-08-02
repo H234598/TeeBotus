@@ -3098,7 +3098,20 @@ class TeeBotusEngine:
     ) -> list[OutgoingAction]:
         request_text = user_text or event.text
         live_enabled, llm_enabled = _parse_youtube_local_options(request_text, instance_name=event.instance)
-        if live_enabled is None or llm_enabled is None:
+        parser_options = (live_enabled, llm_enabled)
+        typed_options = message_decision.youtube_options if message_decision is not None else None
+        if typed_options is not None and typed_options.confidence >= 0.7:
+            live_enabled = live_enabled if live_enabled is not None else typed_options.live_output
+            llm_enabled = llm_enabled if llm_enabled is not None else typed_options.send_to_llm
+            if live_enabled is not None and llm_enabled is not None:
+                _record_youtube_parser_miss(
+                    event.instance,
+                    request_text,
+                    parser_options,
+                    (live_enabled, llm_enabled),
+                    "message-decision",
+                )
+        if message_decision is None and (live_enabled is None or llm_enabled is None):
             inferred_options = self._infer_youtube_local_options_with_llm(request_text, instructions)
             if inferred_options is not None:
                 _record_youtube_parser_miss(event.instance, request_text, (live_enabled, llm_enabled), inferred_options, "engine-initial-request")
