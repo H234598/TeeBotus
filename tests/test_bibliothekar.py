@@ -363,7 +363,8 @@ def test_bibliothekar_read_index_rebuilds_malformed_chunk_count(tmp_path):
     assert rebuilt["chunk_count"] == 1
 
 
-def test_bibliothekar_select_handles_malformed_chunk_count_after_current_check(tmp_path, monkeypatch):
+@pytest.mark.parametrize("operation", ["read_index", "read_snapshot", "select"])
+def test_bibliothekar_public_reads_reuse_validated_index(tmp_path, monkeypatch, operation):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
     (library_dir / "therapie.txt").write_text("Depression Therapie Aktivierung.", encoding="utf-8")
@@ -372,17 +373,21 @@ def test_bibliothekar_select_handles_malformed_chunk_count_after_current_check(t
     original_read_json = bibliothekar_module._read_json
     read_count = 0
 
-    def corrupt_second_read(path):
+    def count_index_reads(path):
         nonlocal read_count
         read_count += 1
-        index = original_read_json(path)
-        if read_count == 2 and isinstance(index, dict):
-            return {**index, "chunk_count": "broken"}
-        return index
+        return original_read_json(path)
 
-    monkeypatch.setattr(bibliothekar_module, "_read_json", corrupt_second_read)
+    monkeypatch.setattr(bibliothekar_module, "_read_json", count_index_reads)
 
-    assert store.select("Therapie").prompt_text == ""
+    if operation == "read_index":
+        store.read_index()
+    elif operation == "read_snapshot":
+        store.read_snapshot()
+    else:
+        store.select("Therapie")
+
+    assert read_count == 1
 
 
 def test_bibliothekar_selection_waits_for_atomic_rebuild_snapshot(tmp_path, monkeypatch):

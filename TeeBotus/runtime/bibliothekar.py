@@ -305,10 +305,11 @@ class BibliothekarStore:
         with self._storage_lock():
             self._ensure_current_unlocked()
 
-    def _ensure_current_unlocked(self) -> None:
+    def _ensure_current_unlocked(self) -> dict[str, Any]:
         index = _read_json(self.index_path)
         if not isinstance(index, dict) or _index_is_stale(index, self.library_dir) or _chunk_store_is_stale(index, self.chunks_path):
-            self._rebuild_unlocked()
+            return self._rebuild_unlocked()
+        return index
 
     def read_chunks(self) -> list[dict[str, Any]]:
         with self._storage_lock():
@@ -317,16 +318,13 @@ class BibliothekarStore:
 
     def read_index(self) -> dict[str, Any]:
         with self._storage_lock():
-            self._ensure_current_unlocked()
-            index = _read_json(self.index_path)
-            return index if isinstance(index, dict) else {}
+            return self._ensure_current_unlocked()
 
     def read_snapshot(self) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         with self._storage_lock():
-            self._ensure_current_unlocked()
-            index = _read_json(self.index_path)
+            index = self._ensure_current_unlocked()
             chunks = _read_chunks(self.chunks_path)
-            return (index if isinstance(index, dict) else {}, chunks)
+            return index, chunks
 
     def select(
         self,
@@ -339,10 +337,7 @@ class BibliothekarStore:
         if max_prompt_chars < 1 or max_chunks < 1:
             return BibliothekarSelection("", ())
         with self._storage_lock():
-            self._ensure_current_unlocked()
-            index = _read_json(self.index_path)
-            if not isinstance(index, dict):
-                return BibliothekarSelection("", ())
+            index = self._ensure_current_unlocked()
             chunk_count = _index_integer(index.get("chunk_count"))
             if chunk_count is None or chunk_count < 1:
                 return BibliothekarSelection("", ())
