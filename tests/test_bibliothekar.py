@@ -333,6 +333,15 @@ def test_bibliothekar_ensure_rebuilds_existing_stale_index(tmp_path):
     assert rebuilt["schema_version"] == LIBRARY_SCHEMA_VERSION
 
 
+def test_bibliothekar_instance_discovery_ignores_data_files(tmp_path):
+    instances_dir = tmp_path / "instances"
+    (instances_dir / "Good" / "data").mkdir(parents=True)
+    (instances_dir / "Broken").mkdir(parents=True)
+    (instances_dir / "Broken" / "data").write_text("not a directory", encoding="utf-8")
+
+    assert list(bibliothekar_module._discover_instances(instances_dir)) == ["Good"]
+
+
 def test_bibliothekar_index_stale_check_rejects_malformed_numeric_metadata(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

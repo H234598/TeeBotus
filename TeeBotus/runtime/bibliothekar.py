@@ -488,7 +488,7 @@ def _discover_instances(instances_dir: Path) -> Iterable[str]:
     return (
         path.name
         for path in sorted(instances_dir.iterdir())
-        if path.is_dir() and (path / "data").exists()
+        if path.is_dir() and (path / "data").is_dir()
     )
 
 
