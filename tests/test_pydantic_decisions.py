@@ -48,6 +48,17 @@ def test_classic_slash_commands_are_not_sent_to_model_runner() -> None:
     assert decision.source == "classic"
 
 
+def test_empty_intent_does_not_call_model_runner() -> None:
+    def fail_model_runner(_prompt, _schema):
+        raise AssertionError("model runner must not be called for empty input")
+
+    decision = decide_intent("  \n", model_runner=fail_model_runner)
+
+    assert decision.intent == "unknown"
+    assert decision.destination == "none"
+    assert decision.source == "fallback"
+
+
 def test_classic_registration_and_reminder_intents_are_detected_before_model() -> None:
     assert decide_intent("/login").intent == "login"
     reminder = decide_intent("Erinnere mich morgen um 9 an den Zahnarzt")

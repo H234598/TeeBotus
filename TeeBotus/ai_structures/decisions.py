@@ -28,6 +28,8 @@ COMMAND_INTENTS = {
 def decide_intent(text: str, *, model_runner: ModelRunner | None = None) -> IntentDecision:
     """Classify user intent without letting model output override slash commands."""
     value = str(text or "").strip()
+    if not value:
+        return IntentDecision(intent="unknown", confidence=0.0, reason_short="Empty input", source="fallback")
     command = _command_name(value)
     if command:
         return _classic_command_intent(command)
