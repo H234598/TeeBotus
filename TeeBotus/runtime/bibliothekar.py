@@ -44,6 +44,8 @@ MAX_ARCHIVE_TEXT_BYTES = 64 * 1024 * 1024
 MAX_ARCHIVE_COMPRESSION_RATIO = 200.0
 MIN_ARCHIVE_RATIO_CHECK_BYTES = 1024 * 1024
 MAX_TEXT_SOURCE_BYTES = 64 * 1024 * 1024
+MAX_PDF_PAGES = 5000
+MAX_PDF_TEXT_BYTES = 64 * 1024 * 1024
 SUPPORTED_SUFFIXES = {".pdf", ".epub", ".docx", ".txt", ".md", ".markdown"}
 REQUIRED_CITATION_CHUNK_FIELDS = (
     "chunk_id",
@@ -795,9 +797,15 @@ def _extract_pdf_sections(source: BinaryIO) -> list[tuple[str, str]]:
         except Exception as exc:
             raise RuntimeError("Kein PDF-Textparser installiert (pypdf oder PyPDF2).") from exc
     reader = PdfReader(source)
+    if len(reader.pages) > MAX_PDF_PAGES:
+        raise ValueError("pdf page budget exceeded")
     sections = []
+    extracted_bytes = 0
     for index, page in enumerate(reader.pages, start=1):
         text = page.extract_text() or ""
+        extracted_bytes += len(text.encode("utf-8", errors="replace"))
+        if extracted_bytes > MAX_PDF_TEXT_BYTES:
+            raise ValueError("pdf text budget exceeded")
         if text.strip():
             sections.append((f"Seite {index}", _normalize_text(text)))
     return sections

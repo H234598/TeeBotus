@@ -3,8 +3,10 @@ from __future__ import annotations
 import gc
 import hashlib
 import json
+import sys
 import threading
 import time
+import types
 import weakref
 import zipfile
 from pathlib import Path
@@ -156,6 +158,64 @@ def test_bibliothekar_rebuild_rejects_text_beyond_source_budget(tmp_path, monkey
     assert oversized_marker not in chunks_text
     assert index["chunk_count"] == 1
     assert "text source budget" in document["error"]
+
+
+def test_bibliothekar_rebuild_rejects_pdf_beyond_page_budget(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    marker = "PDF_PAGE_BUDGET_PAYLOAD"
+    (library_dir / "oversized.pdf").write_bytes(b"%PDF fake")
+
+    class FakePage:
+        def extract_text(self):
+            return marker
+
+    class FakePdfReader:
+        def __init__(self, _source):
+            self.pages = [FakePage(), FakePage(), FakePage()]
+
+    fake_pypdf = types.ModuleType("pypdf")
+    fake_pypdf.PdfReader = FakePdfReader
+    monkeypatch.setitem(sys.modules, "pypdf", fake_pypdf)
+    monkeypatch.setattr(bibliothekar_module, "MAX_PDF_PAGES", 2, raising=False)
+
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+    chunks_text = store.chunks_path.read_text(encoding="utf-8")
+    document = next(iter(index["documents"].values()))
+
+    assert marker not in chunks_text
+    assert index["chunk_count"] == 0
+    assert "pdf page budget" in document["error"]
+
+
+def test_bibliothekar_rebuild_rejects_pdf_text_beyond_text_budget(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    marker = "PDF_TEXT_BUDGET_PAYLOAD"
+    (library_dir / "oversized.pdf").write_bytes(b"%PDF fake")
+
+    class FakePage:
+        def extract_text(self):
+            return marker * 32
+
+    class FakePdfReader:
+        def __init__(self, _source):
+            self.pages = [FakePage()]
+
+    fake_pypdf = types.ModuleType("pypdf")
+    fake_pypdf.PdfReader = FakePdfReader
+    monkeypatch.setitem(sys.modules, "pypdf", fake_pypdf)
+    monkeypatch.setattr(bibliothekar_module, "MAX_PDF_TEXT_BYTES", 128, raising=False)
+
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+    chunks_text = store.chunks_path.read_text(encoding="utf-8")
+    document = next(iter(index["documents"].values()))
+
+    assert marker not in chunks_text
+    assert index["chunk_count"] == 0
+    assert "pdf text budget" in document["error"]
 
 
 def test_bibliothekar_indexes_plan2_source_metadata_and_prompt_payload(tmp_path):
