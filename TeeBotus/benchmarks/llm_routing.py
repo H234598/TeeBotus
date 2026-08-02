@@ -824,13 +824,7 @@ def _decision_scenario_ok(
 ) -> bool:
     if not scenario.decision_layer:
         return not decision_counts
-    if decision_counts.get("ReminderDecision", 0) < repetitions:
-        return False
-    if scenario.memory_mode != "none" and decision_counts.get("MemoryCandidate", 0) < repetitions:
-        return False
-    if scenario.bibliothekar and decision_counts.get("BibliothekarQueryDecision", 0) < repetitions:
-        return False
-    return True
+    return decision_counts == {"MessageDecision": repetitions}
 
 
 class _BenchmarkStructuredDecisionRunner:
@@ -840,25 +834,26 @@ class _BenchmarkStructuredDecisionRunner:
     def __call__(self, prompt: str, schema: type[Any]) -> dict[str, Any]:
         schema_name = getattr(schema, "__name__", str(schema))
         self.calls.append((str(prompt or ""), schema_name))
-        if schema_name == "ReminderDecision":
-            return {"should_create": False, "text": "", "datetime_iso": None, "recurrence": None, "confidence": 0.0}
-        if schema_name == "MemoryCandidate":
+        if schema_name == "MessageDecision":
             return {
-                "should_store": True,
-                "memory_type": "therapy_goal",
-                "text": "User arbeitet an Schlaf und Tagesstruktur.",
-                "sensitivity": "low",
-                "confidence": 0.9,
-            }
-        if schema_name == "BibliothekarQueryDecision":
-            return {
-                "should_search": True,
-                "query": "Schlaf Tagesstruktur Depression",
-                "filters": {},
-                "requires_sources": True,
-                "confidence": 0.92,
-                "reason_short": "benchmark decision",
-                "source": "model",
+                "intent": {"intent": "bibliothekar_query", "destination": "bibliothekar", "confidence": 0.92},
+                "reminder": {"should_create": False, "text": "", "datetime_iso": None, "recurrence": None, "confidence": 0.0},
+                "memory": {
+                    "should_store": True,
+                    "memory_type": "therapy_goal",
+                    "text": "User arbeitet an Schlaf und Tagesstruktur.",
+                    "sensitivity": "low",
+                    "confidence": 0.9,
+                },
+                "bibliothekar": {
+                    "should_search": True,
+                    "query": "Schlaf Tagesstruktur Depression",
+                    "filters": {},
+                    "requires_sources": True,
+                    "confidence": 0.92,
+                    "reason_short": "benchmark decision",
+                    "source": "model",
+                },
             }
         raise KeyError(f"unexpected benchmark decision schema: {schema_name}")
 
