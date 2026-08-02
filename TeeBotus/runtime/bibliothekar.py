@@ -702,7 +702,7 @@ def _harvest_source_metadata_from_rows(
             continue
         sha256 = _manifest_sha256(row.get("sha256"))
         stored_path = str(row.get("stored_path") or "").strip()
-        if not sha256 or not stored_path or not _coerce_bool(row.get("accepted_for_ingest")):
+        if not sha256 or not stored_path or not _manifest_ingest_accepted(row.get("accepted_for_ingest")):
             continue
         accepted_path = _manifest_library_path(library_dir, stored_path, "accepted")
         if accepted_path is None:
@@ -808,6 +808,14 @@ def _manifest_sha256(value: object) -> str:
     if any(character not in "0123456789abcdef" for character in normalized):
         return ""
     return normalized
+
+
+def _manifest_ingest_accepted(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if not isinstance(value, str):
+        return False
+    return _manifest_token(value) in {"1", "true", "wahr", "yes", "ja", "j", "y", "on"}
 
 
 def _source_quality_from_source_status(status: str) -> str:

@@ -1610,6 +1610,30 @@ def test_bibliothekar_harvest_manifest_rejects_malformed_sha256_before_file_hash
     assert metadata == {}
 
 
+def test_bibliothekar_harvest_manifest_rejects_ambiguous_ingest_flag(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    accepted_path = library_dir / "accepted" / "therapie.txt"
+    promoted_path = library_dir / "books" / "therapie.txt"
+    sha256 = "a" * 64
+    rows = [
+        {
+            "accepted_for_ingest": "pending",
+            "route": "accepted",
+            "sha256": sha256,
+            "stored_path": str(accepted_path),
+        },
+        {
+            "event": "promoted",
+            "sha256": sha256,
+            "source_path": str(accepted_path),
+            "stored_path": str(promoted_path),
+        },
+    ]
+    monkeypatch.setattr(bibliothekar_module, "_manifest_file_matches_sha256", lambda *_args: True)
+
+    assert bibliothekar_module._harvest_source_metadata_from_rows(library_dir, rows) == {}
+
+
 def test_bibliothekar_harvest_manifest_ignores_metadata_when_promoted_file_hash_changed(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     book_dir = library_dir / "books"
