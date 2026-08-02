@@ -32,6 +32,9 @@ def main(argv: list[str] | None = None, *, runner: Runner = subprocess.run) -> i
     parser.add_argument("--service-name", default="teebotus.service", help="User systemd service filename.")
     parser.add_argument("--channels", default=DEFAULT_CHANNELS, help="Comma-separated channels for the systemd unit.")
     args = parser.parse_args(argv)
+    if args.enable_systemd and not args.install_systemd:
+        print("--enable-systemd requires --install-systemd.", file=sys.stderr)
+        return 2
 
     python = _resolve_python(args.python)
     if python is None:
@@ -63,9 +66,6 @@ def main(argv: list[str] | None = None, *, runner: Runner = subprocess.run) -> i
         install_adapter_deps=not args.skip_adapter_deps,
         dry_run=args.dry_run,
     )
-    if args.enable_systemd and not args.install_systemd:
-        print("--enable-systemd requires --install-systemd.", file=sys.stderr)
-        return 2
     try:
         for command in commands:
             print(shlex.join(command), flush=True)

@@ -100,9 +100,8 @@ def test_python313_runtime_setup_rejects_repo_as_venv_target(monkeypatch, capsys
 def test_python313_runtime_setup_rejects_enable_without_install(monkeypatch, capsys) -> None:
     monkeypatch.setattr(setup_python313.shutil, "which", lambda _name: "/usr/bin/python3.13")
 
-    def runner(command, **_kwargs):
-        assert command[:2] == ["/usr/bin/python3.13", "-c"]
-        return subprocess.CompletedProcess(command, 0, stdout="3.13.13\n", stderr="")
+    def runner(_command, **_kwargs):
+        raise AssertionError("static option validation must not invoke Python")
 
     result = setup_python313.main(["--enable-systemd"], runner=runner)
 
