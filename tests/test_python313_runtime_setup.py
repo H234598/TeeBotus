@@ -168,6 +168,23 @@ def test_python313_runtime_setup_runs_expected_commands(monkeypatch, tmp_path: P
     assert "--skip-post-check" in calls[6]
 
 
+def test_python313_runtime_setup_contains_setup_command_failure(monkeypatch, capsys, tmp_path: Path) -> None:
+    monkeypatch.setattr(setup_python313.shutil, "which", lambda _name: "/usr/bin/python3.13")
+
+    def runner(command, **_kwargs):
+        if command[:2] == ["/usr/bin/python3.13", "-c"]:
+            return subprocess.CompletedProcess(command, 0, stdout="3.13.13\n", stderr="")
+        raise subprocess.CalledProcessError(1, command)
+
+    result = setup_python313.main(["--venv", str(tmp_path / "venv")], runner=runner)
+
+    captured = capsys.readouterr()
+    assert result == 1
+    assert "Python 3.13 runtime setup command failed" in captured.err
+    assert "python313_runtime=ready" not in captured.out
+    assert "Traceback" not in captured.err
+
+
 def test_python313_runtime_setup_can_skip_requirements(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(setup_python313.shutil, "which", lambda _name: "/usr/bin/python3.13")
     calls: list[list[str]] = []

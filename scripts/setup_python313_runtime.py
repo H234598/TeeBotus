@@ -66,20 +66,24 @@ def main(argv: list[str] | None = None, *, runner: Runner = subprocess.run) -> i
     if args.enable_systemd and not args.install_systemd:
         print("--enable-systemd requires --install-systemd.", file=sys.stderr)
         return 2
-    for command in commands:
-        print(shlex.join(command), flush=True)
-        if not args.dry_run:
-            runner(command, check=True, cwd=REPO_ROOT, text=True)
-    if args.install_systemd:
-        systemd_command = _systemd_command(
-            venv=venv,
-            service_name=args.service_name,
-            channels=args.channels,
-            enable=args.enable_systemd,
-        )
-        print(shlex.join(systemd_command), flush=True)
-        if not args.dry_run:
-            runner(systemd_command, check=True, cwd=REPO_ROOT, text=True)
+    try:
+        for command in commands:
+            print(shlex.join(command), flush=True)
+            if not args.dry_run:
+                runner(command, check=True, cwd=REPO_ROOT, text=True)
+        if args.install_systemd:
+            systemd_command = _systemd_command(
+                venv=venv,
+                service_name=args.service_name,
+                channels=args.channels,
+                enable=args.enable_systemd,
+            )
+            print(shlex.join(systemd_command), flush=True)
+            if not args.dry_run:
+                runner(systemd_command, check=True, cwd=REPO_ROOT, text=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"Python 3.13 runtime setup command failed: {type(exc).__name__}", file=sys.stderr)
+        return 1
     status = "dry_run" if args.dry_run else "ready"
     print(f"python313_runtime={status} venv={venv} python={venv / 'bin' / 'python'}", flush=True)
     return 0
