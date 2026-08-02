@@ -2811,9 +2811,6 @@ def test_bibliothekar_service_rebuild_delegates_to_backend(tmp_path):
         def __init__(self):
             self.rebuilt = False
 
-        def search(self, _query):
-            return SimpleSelection("")
-
         def rebuild(self):
             self.rebuilt = True
             return {"chunk_count": 2}
