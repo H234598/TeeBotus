@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -15,6 +16,7 @@ def _write_private_env(repo_root: Path) -> Path:
 
 def test_render_teebotus_systemd_unit_matches_plan2_shape(tmp_path: Path) -> None:
     unit = render_teebotus_systemd_unit(repo_root=tmp_path)
+    python = Path(shutil.which("python3") or "")
 
     assert unit.service_name == "teebotus.service"
     assert "Description=TeeBotus multi-channel bot" in unit.service_text
@@ -26,8 +28,8 @@ def test_render_teebotus_systemd_unit_matches_plan2_shape(tmp_path: Path) -> Non
     assert f"EnvironmentFile={tmp_path.resolve() / '.env'}" in unit.service_text
     assert "EnvironmentFile=-" not in unit.service_text
     assert "ExecCondition=" not in unit.service_text
-    assert f"ExecStartPre=python3 -m TeeBotus.systemd --check-env-file {tmp_path.resolve() / '.env'}" in unit.service_text
-    assert "ExecStart=python3 -m TeeBotus --all --channels telegram,signal" in unit.service_text
+    assert f"ExecStartPre={python} -m TeeBotus.systemd --check-env-file {tmp_path.resolve() / '.env'}" in unit.service_text
+    assert f"ExecStart={python} -m TeeBotus --all --channels telegram,signal" in unit.service_text
     assert "--channels telegram,signal,matrix" not in unit.service_text
     assert "Restart=on-failure" in unit.service_text
     assert "RestartSec=60s" in unit.service_text
@@ -98,12 +100,14 @@ def test_render_teebotus_systemd_unit_rejects_nonexecutable_explicit_python(tmp_
         raise AssertionError("expected unusable explicit Python executable rejection")
 
 
-def test_render_teebotus_systemd_unit_keeps_bare_python_executable_on_path(tmp_path: Path) -> None:
+def test_render_teebotus_systemd_unit_resolves_bare_python_executable_on_path(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("TeeBotus.systemd.shutil.which", lambda _name: "/opt/python/bin/python3")
+
     unit = render_teebotus_systemd_unit(repo_root=tmp_path, python_executable="python3")
 
-    assert "ExecStart=python3 -m TeeBotus --all --channels telegram,signal" in unit.service_text
+    assert "ExecStart=/opt/python/bin/python3 -m TeeBotus --all --channels telegram,signal" in unit.service_text
     assert f"ExecStart={tmp_path.resolve() / 'python3'}" not in unit.service_text
-    assert "ExecStartPre=python3 -m TeeBotus.systemd" in unit.service_text
+    assert "ExecStartPre=/opt/python/bin/python3 -m TeeBotus.systemd" in unit.service_text
 
 
 def test_render_teebotus_systemd_unit_rejects_missing_bare_python(monkeypatch, tmp_path: Path) -> None:
@@ -261,11 +265,12 @@ def test_render_teebotus_systemd_unit_preserves_env_symlink_path(tmp_path: Path)
 
 def test_teebotus_systemd_print_mode_outputs_service(tmp_path: Path, capsys) -> None:
     result = main(["--repo-root", str(tmp_path), "--print"])
+    python = Path(shutil.which("python3") or "")
 
     captured = capsys.readouterr()
     assert result == 0
     assert "# teebotus.service" in captured.out
-    assert "ExecStart=python3 -m TeeBotus --all --channels telegram,signal" in captured.out
+    assert f"ExecStart={python} -m TeeBotus --all --channels telegram,signal" in captured.out
 
 
 def test_teebotus_systemd_default_repo_root_is_project_root(tmp_path: Path, monkeypatch, capsys) -> None:

@@ -147,9 +147,10 @@ def _python_path(repo_root: Path, value: str) -> Path | str:
         if path.name == raw:
             if raw[0] in SYSTEMD_EXEC_PREFIX_CHARS:
                 raise ValueError("systemd python executable must not start with a special ExecStart prefix")
-            if shutil.which(raw) is None:
+            resolved = shutil.which(raw)
+            if resolved is None:
                 raise ValueError("systemd python executable was not found or not executable")
-            return raw
+            return _absolute_without_symlink_resolution(Path(resolved))
         resolved = _absolute_without_symlink_resolution(path if path.is_absolute() else repo_root / path)
         if not resolved.is_file() or not os.access(resolved, os.X_OK):
             raise ValueError("systemd python executable was not found or not executable")
@@ -158,9 +159,10 @@ def _python_path(repo_root: Path, value: str) -> Path | str:
         venv_python = repo_root / venv_name / "bin" / "python"
         if venv_python.is_file() and os.access(venv_python, os.X_OK):
             return _absolute_without_symlink_resolution(venv_python)
-    if shutil.which("python3") is None:
+    fallback = shutil.which("python3")
+    if fallback is None:
         raise ValueError("systemd python executable was not found or not executable")
-    return Path("python3")
+    return _absolute_without_symlink_resolution(Path(fallback))
 
 
 def _absolute_without_symlink_resolution(path: Path) -> Path:
