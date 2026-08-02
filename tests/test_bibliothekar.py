@@ -697,6 +697,46 @@ def test_bibliothekar_rebuilds_when_harvest_manifest_quality_changes(tmp_path):
     assert second_payload["selected_library_chunks"][0]["source_quality_reason"] == "manual review downgraded source"
 
 
+def test_bibliothekar_harvest_manifest_refuses_symlinked_external_snapshot(tmp_path):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    book_dir = library_dir / "books"
+    book_dir.mkdir(parents=True)
+    source = book_dir / "therapie.txt"
+    source.write_text("Depression Therapie Aktivierung.", encoding="utf-8")
+    sha256 = hashlib.sha256(source.read_bytes()).hexdigest()
+    accepted_path = library_dir / "accepted" / "therapie.txt"
+    outside_manifest = tmp_path / "outside-manifest.jsonl"
+    rows = [
+        {
+            "accepted_for_ingest": True,
+            "decision": {"reason": "external metadata", "status": "usable"},
+            "route": "accepted",
+            "sha256": sha256,
+            "source": {"metadata": {"title": "External title"}},
+            "stored_path": str(accepted_path),
+        },
+        {
+            "event": "promoted",
+            "route": "promoted",
+            "sha256": sha256,
+            "source_path": str(accepted_path),
+            "stored_path": str(source),
+        },
+    ]
+    outside_manifest.write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False, sort_keys=True) for row in rows) + "\n",
+        encoding="utf-8",
+    )
+    manifest_path = library_dir / "harvest_manifest.jsonl"
+    manifest_path.symlink_to(outside_manifest)
+
+    metadata = bibliothekar_module._read_harvest_source_metadata(library_dir)
+    signature = bibliothekar_module._harvest_manifest_signature(library_dir)
+
+    assert metadata == {}
+    assert signature["sha256"] == ""
+
+
 def test_bibliothekar_harvest_manifest_hash_fallback_uses_latest_accepted_review(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     book_dir = library_dir / "books"

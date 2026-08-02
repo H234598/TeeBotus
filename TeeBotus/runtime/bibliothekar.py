@@ -334,7 +334,11 @@ class BibliothekarStore:
     def _rebuild_unlocked(self) -> dict[str, Any]:
         self.library_dir.mkdir(parents=True, exist_ok=True)
         now = _utc_timestamp()
-        source_metadata = _read_harvest_source_metadata(self.library_dir)
+        try:
+            manifest_snapshot = _read_harvest_manifest_snapshot(self.library_dir)
+        except OSError:
+            manifest_snapshot = None
+        source_metadata = _harvest_source_metadata_from_snapshot(self.library_dir, manifest_snapshot)
         documents: dict[str, Any] = {}
         chunk_count = 0
         category_counts: dict[str, int] = {}
@@ -380,7 +384,7 @@ class BibliothekarStore:
             "library_dir": str(self.library_dir),
             "created_at": now,
             "updated_at": now,
-            "harvest_manifest": _harvest_manifest_signature(self.library_dir),
+            "harvest_manifest": _harvest_manifest_signature_from_snapshot(manifest_snapshot),
             "documents": documents,
             "chunk_store": LIBRARY_CHUNKS_FILENAME,
             "chunk_store_sha256": chunk_store_digest.hexdigest(),
@@ -524,20 +528,36 @@ def _is_allowed_library_source_path(path: Path, library_dir: Path) -> bool:
 
 
 def _read_harvest_source_metadata(library_dir: Path) -> dict[str, dict[str, Any]]:
-    manifest_path = library_dir / HARVEST_MANIFEST_FILENAME
-    if not manifest_path.exists():
-        return {}
-    rows: list[dict[str, Any]] = []
     try:
-        for line in manifest_path.read_text(encoding="utf-8").splitlines():
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(row, dict):
-                rows.append(row)
+        snapshot = _read_harvest_manifest_snapshot(library_dir)
     except OSError:
         return {}
+    return _harvest_source_metadata_from_snapshot(library_dir, snapshot)
+
+
+def _read_harvest_manifest_snapshot(library_dir: Path) -> tuple[bytes, os.stat_result] | None:
+    manifest_path = library_dir / HARVEST_MANIFEST_FILENAME
+    try:
+        with _open_library_document(manifest_path, library_dir) as (source, source_stat):
+            return source.read(), source_stat
+    except FileNotFoundError:
+        return None
+
+
+def _harvest_source_metadata_from_snapshot(
+    library_dir: Path,
+    snapshot: tuple[bytes, os.stat_result] | None,
+) -> dict[str, dict[str, Any]]:
+    if snapshot is None:
+        return {}
+    rows: list[dict[str, Any]] = []
+    for line in snapshot[0].decode("utf-8", errors="replace").splitlines():
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
     accepted_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     accepted_by_hash: dict[str, dict[str, Any]] = {}
     for row in rows:
@@ -1036,20 +1056,24 @@ def _index_is_stale(index: dict[str, Any], library_dir: Path) -> bool:
 
 
 def _harvest_manifest_signature(library_dir: Path) -> dict[str, Any]:
-    manifest_path = library_dir / HARVEST_MANIFEST_FILENAME
     try:
-        stat = manifest_path.stat()
-    except FileNotFoundError:
-        return {"exists": False, "size_bytes": 0, "mtime_ns": 0, "sha256": ""}
-    try:
-        digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+        snapshot = _read_harvest_manifest_snapshot(library_dir)
     except OSError:
-        digest = ""
+        snapshot = None
+    return _harvest_manifest_signature_from_snapshot(snapshot)
+
+
+def _harvest_manifest_signature_from_snapshot(
+    snapshot: tuple[bytes, os.stat_result] | None,
+) -> dict[str, Any]:
+    if snapshot is None:
+        return {"exists": False, "size_bytes": 0, "mtime_ns": 0, "sha256": ""}
+    payload, source_stat = snapshot
     return {
         "exists": True,
-        "size_bytes": int(stat.st_size),
-        "mtime_ns": int(stat.st_mtime_ns),
-        "sha256": digest,
+        "size_bytes": int(source_stat.st_size),
+        "mtime_ns": int(source_stat.st_mtime_ns),
+        "sha256": hashlib.sha256(payload).hexdigest(),
     }
 
 
