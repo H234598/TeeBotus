@@ -246,6 +246,8 @@ class BibliothekarStore:
                 stack.callback(os.close, library_fd)
                 meta_fd = _open_or_create_storage_directory(library_fd, LIBRARY_META_DIRNAME, directory_flags)
                 stack.callback(os.close, meta_fd)
+                if stat_module.S_IMODE(os.fstat(meta_fd).st_mode) != 0o700:
+                    os.fchmod(meta_fd, 0o700)
                 storage = _BibliothekarStorage(library_fd=library_fd, meta_fd=meta_fd)
                 if fcntl is None:
                     yield storage

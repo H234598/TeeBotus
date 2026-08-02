@@ -478,6 +478,16 @@ def test_bibliothekar_storage_lock_enforces_private_permissions(tmp_path):
     assert store.lock_path.stat().st_mode & 0o777 == 0o600
 
 
+def test_bibliothekar_storage_enforces_private_meta_directory(tmp_path):
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    store.meta_dir.mkdir(parents=True)
+    store.meta_dir.chmod(0o777)
+
+    store.ensure()
+
+    assert store.meta_dir.stat().st_mode & 0o777 == 0o700
+
+
 def test_bibliothekar_index_stale_check_rejects_malformed_numeric_metadata(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
