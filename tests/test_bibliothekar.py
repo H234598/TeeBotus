@@ -138,6 +138,26 @@ def test_bibliothekar_rebuild_rejects_epub_compression_bomb_before_extraction(tm
     assert "archive compression ratio" in document["error"]
 
 
+def test_bibliothekar_rebuild_rejects_text_beyond_source_budget(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    safe_marker = "SAFE_TEXT_NEIGHBOR"
+    oversized_marker = "OVERSIZED_TEXT_PAYLOAD"
+    (library_dir / "safe.txt").write_text(safe_marker, encoding="utf-8")
+    (library_dir / "oversized.md").write_text(oversized_marker * 32, encoding="utf-8")
+    monkeypatch.setattr(bibliothekar_module, "MAX_TEXT_SOURCE_BYTES", 128, raising=False)
+
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+    chunks_text = store.chunks_path.read_text(encoding="utf-8")
+    document = next(item for item in index["documents"].values() if item["relative_path"] == "oversized.md")
+
+    assert safe_marker in chunks_text
+    assert oversized_marker not in chunks_text
+    assert index["chunk_count"] == 1
+    assert "text source budget" in document["error"]
+
+
 def test_bibliothekar_indexes_plan2_source_metadata_and_prompt_payload(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

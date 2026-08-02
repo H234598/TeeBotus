@@ -43,6 +43,7 @@ MAX_ARCHIVE_MEMBER_BYTES = 32 * 1024 * 1024
 MAX_ARCHIVE_TEXT_BYTES = 64 * 1024 * 1024
 MAX_ARCHIVE_COMPRESSION_RATIO = 200.0
 MIN_ARCHIVE_RATIO_CHECK_BYTES = 1024 * 1024
+MAX_TEXT_SOURCE_BYTES = 64 * 1024 * 1024
 SUPPORTED_SUFFIXES = {".pdf", ".epub", ".docx", ".txt", ".md", ".markdown"}
 REQUIRED_CITATION_CHUNK_FIELDS = (
     "chunk_id",
@@ -866,7 +867,10 @@ def _read_archive_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo, remain
 
 
 def _extract_text_sections(source: BinaryIO) -> list[tuple[str, str]]:
-    text = source.read().decode("utf-8", errors="replace")
+    payload = source.read(MAX_TEXT_SOURCE_BYTES + 1)
+    if len(payload) > MAX_TEXT_SOURCE_BYTES:
+        raise ValueError("text source budget exceeded")
+    text = payload.decode("utf-8", errors="replace")
     lines = text.splitlines()
     if not lines:
         return []
