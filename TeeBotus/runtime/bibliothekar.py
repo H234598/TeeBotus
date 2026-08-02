@@ -253,6 +253,9 @@ class BibliothekarStore:
                 lock_flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
                 lock_fd = os.open(self.lock_path.name, lock_flags, 0o600, dir_fd=meta_fd)
                 try:
+                    lock_stat = os.fstat(lock_fd)
+                    if not stat_module.S_ISREG(lock_stat.st_mode) or lock_stat.st_nlink != 1:
+                        raise OSError("unsafe Bibliothekar storage lock")
                     with os.fdopen(lock_fd, "a+b") as handle:
                         lock_fd = -1
                         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)

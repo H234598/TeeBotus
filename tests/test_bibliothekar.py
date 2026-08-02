@@ -433,6 +433,40 @@ def test_bibliothekar_rebuild_keeps_meta_writes_on_pinned_storage_after_path_swa
     assert not external_meta.exists()
 
 
+def test_bibliothekar_storage_lock_rejects_non_regular_file(tmp_path):
+    meta_dir = (
+        tmp_path
+        / "instances"
+        / "Depressionsbot"
+        / "data"
+        / "Bibliothek"
+        / bibliothekar_module.LIBRARY_META_DIRNAME
+    )
+    meta_dir.mkdir(parents=True)
+    os.mkfifo(meta_dir / bibliothekar_module.LIBRARY_LOCK_FILENAME)
+
+    with pytest.raises(OSError, match="unsafe Bibliothekar storage lock"):
+        BibliothekarStore("Depressionsbot", tmp_path / "instances").ensure()
+
+
+def test_bibliothekar_storage_lock_rejects_hardlinks(tmp_path):
+    meta_dir = (
+        tmp_path
+        / "instances"
+        / "Depressionsbot"
+        / "data"
+        / "Bibliothek"
+        / bibliothekar_module.LIBRARY_META_DIRNAME
+    )
+    meta_dir.mkdir(parents=True)
+    external_lock = tmp_path / "external-lock"
+    external_lock.write_bytes(b"")
+    os.link(external_lock, meta_dir / bibliothekar_module.LIBRARY_LOCK_FILENAME)
+
+    with pytest.raises(OSError, match="unsafe Bibliothekar storage lock"):
+        BibliothekarStore("Depressionsbot", tmp_path / "instances").ensure()
+
+
 def test_bibliothekar_index_stale_check_rejects_malformed_numeric_metadata(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
