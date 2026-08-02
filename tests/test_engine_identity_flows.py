@@ -2271,6 +2271,26 @@ def test_status_api_budget_accepts_gemini_key_ring_without_single_key(tmp_path):
     assert "Key: GEMINI_API_KEY fehlt" not in text
 
 
+def test_status_vertex_route_does_not_accept_gemini_api_key_ring(tmp_path):
+    class VertexClient:
+        provider_name = "litellm"
+        model = "vertex_ai/gemini-3.5-flash"
+
+    text = build_status_reply(
+        instance_name="Demo",
+        project_root=tmp_path,
+        llm_enabled=True,
+        llm_client=VertexClient(),
+        bibliothekar_enabled=False,
+        env={"GEMINI_API_KEYS_ACCOUNT_1": "gemini-a,gemini-b"},
+        include_admin_details=True,
+    )
+
+    chat_budget_line = next(line for line in text.splitlines() if line.startswith("- Chat/Text:") and "; Key:" in line)
+    assert "Key: GOOGLE_APPLICATION_CREDENTIALS fehlt" in chat_budget_line
+    assert "Gemini-Keyring gesetzt" not in chat_budget_line
+
+
 def test_status_bibliothekar_service_tier_uses_instance_override(tmp_path):
     text = build_status_reply(
         instance_name="Depressionsbot",

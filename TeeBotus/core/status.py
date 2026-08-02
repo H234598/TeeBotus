@@ -19,6 +19,7 @@ from TeeBotus.core.version_notifications import DEFAULT_REPO_URL, github_repo_ur
 from TeeBotus.llm.free_tier import (
     provider_is_paid_google_gemini,
     provider_is_stateful_google_gemini,
+    route_uses_gemini_api,
     route_uses_google_gemini,
 )
 from TeeBotus.llm.profiles import resolve_profile_api_key
@@ -551,7 +552,7 @@ def _api_key_status_label(key_env: str, *, env: Mapping[str, str], provider: str
         return "nicht noetig"
     if provider == "hf_pool":
         return "ueber Pool/Target"
-    if _model_uses_google(provider, model):
+    if route_uses_gemini_api(provider=provider, model=model):
         key_ring_size = _gemini_key_ring_size(env, instance_name=instance_name)
         if key_ring_size > 1:
             return f"Gemini-Keyring gesetzt ({key_ring_size})"
