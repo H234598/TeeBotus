@@ -3130,6 +3130,43 @@ def test_engine_routes_history_candidate_through_one_typed_decision(tmp_path):
     assert calls[0][1] is MessageDecision
 
 
+def test_engine_routes_late_typed_history_decision_after_prefilter_miss(monkeypatch, tmp_path):
+    calls = []
+
+    monkeypatch.setattr("TeeBotus.runtime.engine.is_program_history_candidate", lambda _text: False)
+
+    class FakeLLMClient:
+        def create_reply(self, _user_text, _instructions, previous_response_id=None):
+            return OpenAIResponse("Normale Antwort.", "resp-late-history", None)
+
+    def decision_runner(prompt, schema):
+        calls.append((prompt, schema))
+        return {
+            "intent": {
+                "intent": "program_history",
+                "confidence": 0.94,
+                "reason_short": "asks what changed in the project",
+            },
+        }
+
+    engine = TeeBotusEngine(
+        account_store=store(tmp_path),
+        instructions=BotInstructions(openai_enabled=True, user_memory_enabled=True),
+        llm_client=FakeLLMClient(),
+        project_root=tmp_path,
+        structured_decision_runner=decision_runner,
+    )
+
+    actions = engine.process(event(telegram_identity_key(1), "Was hat sich am Projekt getan?"))
+
+    text_actions = [action for action in actions if isinstance(action, SendText)]
+    assert text_actions
+    assert "GitHub" in text_actions[0].text
+    assert text_actions[0].text_mode == "html"
+    assert len(calls) == 1
+    assert calls[0][1] is MessageDecision
+
+
 def test_engine_reuses_rejected_history_decision_for_bibliothekar_routing(tmp_path):
     calls = []
 
@@ -3515,6 +3552,49 @@ def test_engine_typed_reminder_route_without_facet_asks_for_required_fields(tmp_
     assert actions[0].text == "Woran und wann soll ich dich erinnern? Beispiel: Erinnere mich morgen um 9 an den Termin."
     assert account_id is not None
     assert account_store.read_proactive_outbox(account_id) == []
+
+
+def test_engine_routes_late_typed_reminder_decision_after_prefilter_miss(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEEBOTUS_PROACTIVE_AGENT_INSTANCES", "Depressionsbot")
+    monkeypatch.setattr("TeeBotus.runtime.engine.is_semantic_reminder_candidate", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr("TeeBotus.runtime.reminder_intent.is_semantic_reminder_candidate", lambda _text: False)
+    account_store = store(tmp_path)
+    identity = telegram_identity_key(1)
+    account_id = account_store.resolve_or_create_account(identity)
+    account_store.update_identity_route(identity, channel="telegram", chat_id="chat-1", chat_type="private", adapter_slot=1)
+    calls = []
+
+    class FakeLLMClient:
+        def create_reply(self, _user_text, _instructions, previous_response_id=None):
+            return OpenAIResponse("Normale Antwort.", "resp-late-reminder", None)
+
+    def decision_runner(_prompt, schema):
+        calls.append(schema)
+        return {
+            "intent": {"intent": "reminder", "confidence": 0.96},
+            "reminder": {
+                "should_create": True,
+                "text": "Termin",
+                "datetime_iso": "2030-01-01T09:00:00+01:00",
+                "confidence": 0.95,
+            },
+        }
+
+    engine = TeeBotusEngine(
+        account_store=account_store,
+        instructions=BotInstructions(openai_enabled=True, user_memory_enabled=True),
+        llm_client=FakeLLMClient(),
+        structured_decision_runner=decision_runner,
+    )
+
+    actions = engine.process(event(identity, "Stups mich zu dem Zeitpunkt wegen des Termins an."))
+
+    text_actions = [action for action in actions if isinstance(action, SendText)]
+    assert text_actions and "Okay, ich erinnere dich" in text_actions[0].text
+    assert calls == [MessageDecision]
+    rows = account_store.read_proactive_outbox(account_id)
+    assert len(rows) == 1
+    assert rows[0]["intent"] == "user_requested_reminder"
 
 
 @pytest.mark.parametrize(

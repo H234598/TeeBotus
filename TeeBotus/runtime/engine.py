@@ -771,30 +771,18 @@ class TeeBotusEngine:
         youtube_candidate = _has_youtube_transcript_intent(text)
         if youtube_candidate or is_program_history_candidate(text):
             resolve_message_decision()
-        decision_destination = message_decision.intent.destination if message_decision is not None else None
-        if decision_destination == "youtube_service" or (message_decision is None and youtube_candidate):
+        destination_actions = self._message_destination_actions(
+            event,
+            result.account_id,
+            instructions,
+            message_decision=message_decision,
+            classic_reminder_intent=classic_reminder_intent,
+            youtube_fallback=youtube_candidate,
+        )
+        if destination_actions is not None:
             return EngineResult(
                 result.account_id,
-                self._youtube_transcript_actions(
-                    event,
-                    result.account_id,
-                    instructions,
-                    message_decision=message_decision,
-                ),
-                handled=True,
-            )
-        if decision_destination == "program_history":
-            history_text = build_program_history_reply(self.project_root)
-            return EngineResult(
-                result.account_id,
-                [
-                    SendText(
-                        event.chat_id,
-                        history_text,
-                        text_mode="html",
-                        formatted_text=build_program_history_reply_html(history_text),
-                    )
-                ],
+                destination_actions,
                 handled=True,
             )
         include_admin_help = is_admin_help_request(text) and self._account_is_help_admin(event.instance, result.account_id)
@@ -815,6 +803,15 @@ class TeeBotusEngine:
                 or (instructions.bibliothekar_enabled and self.bibliothekar_store is not None)
             ):
                 resolve_message_decision()
+            destination_actions = self._message_destination_actions(
+                event,
+                result.account_id,
+                instructions,
+                message_decision=message_decision,
+                classic_reminder_intent=classic_reminder_intent,
+            )
+            if destination_actions is not None:
+                return EngineResult(result.account_id, destination_actions, handled=True)
             llm_actions = self._llm_actions(event, result.account_id, instructions, message_decision=message_decision)
             if llm_actions:
                 return EngineResult(result.account_id, llm_actions, handled=True)
@@ -843,6 +840,44 @@ class TeeBotusEngine:
             [SendText(event.chat_id, reply, buttons=self._reply_buttons(command, result.account_id, instructions))],
             handled=True,
         )
+
+    def _message_destination_actions(
+        self,
+        event: IncomingEvent,
+        account_id: str,
+        instructions: BotInstructions,
+        *,
+        message_decision: MessageDecision | None,
+        classic_reminder_intent: ReminderIntent | None,
+        youtube_fallback: bool = False,
+    ) -> list[OutgoingAction] | None:
+        destination = message_decision.intent.destination if message_decision is not None else None
+        if destination == "reminder_service":
+            reminder_reply = self._natural_reminder_reply(
+                event,
+                account_id,
+                message_decision=message_decision,
+                classic_intent=classic_reminder_intent,
+            )
+            return [SendText(event.chat_id, reminder_reply, track=False)] if reminder_reply is not None else None
+        if destination == "youtube_service" or (message_decision is None and youtube_fallback):
+            return self._youtube_transcript_actions(
+                event,
+                account_id,
+                instructions,
+                message_decision=message_decision,
+            )
+        if destination == "program_history":
+            history_text = build_program_history_reply(self.project_root)
+            return [
+                SendText(
+                    event.chat_id,
+                    history_text,
+                    text_mode="html",
+                    formatted_text=build_program_history_reply_html(history_text),
+                )
+            ]
+        return None
 
     def _natural_reminder_reply(
         self,
