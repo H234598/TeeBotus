@@ -2738,6 +2738,51 @@ def test_llamaindex_shared_query_engine_is_not_called_concurrently(tmp_path):
     assert query_engine.max_active == 1
 
 
+def test_llamaindex_broken_query_engine_rebuilds_once_after_backoff(tmp_path, monkeypatch):
+    now = [100.0]
+
+    class Clock:
+        @staticmethod
+        def monotonic():
+            return now[0]
+
+    class BrokenQueryEngine:
+        def search(self, _query_text):
+            raise RuntimeError("llama query failed")
+
+    class EmptyQueryEngine:
+        def search(self, _query_text):
+            return []
+
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "therapie.txt").write_text("Depression Therapie Aktivierung Schlaf.", encoding="utf-8")
+    created = []
+
+    def factory(_store):
+        engine = BrokenQueryEngine() if not created else EmptyQueryEngine()
+        created.append(engine)
+        return engine
+
+    monkeypatch.setattr(bibliothekar_service_module, "time", Clock)
+    backend = LlamaIndexBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+        query_engine_factory=factory,
+    )
+
+    first = backend.search(BibliothekarQuery(text="Therapie", max_chunks=1))
+    second = backend.search(BibliothekarQuery(text="Therapie", max_chunks=1))
+    now[0] += 60.0
+    recovered = backend.search(BibliothekarQuery(text="Therapie", max_chunks=1))
+
+    assert first.selected_ids
+    assert second.selected_ids
+    assert recovered.selected_ids
+    assert len(created) == 2
+    assert backend._query_engine_state.failed is False
+
+
 def test_llamaindex_backend_filters_foreign_instance_chunks(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

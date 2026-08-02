@@ -30,6 +30,7 @@ DEFAULT_BIBLIOTHEKAR_COLLECTION = QDRANT_BIBLIOTHEKAR_COLLECTION
 DEFAULT_QDRANT_URL = "http://127.0.0.1:6333"
 LOCAL_QDRANT_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 HAYSTACK_SYNC_RETRY_SECONDS = 60.0
+LLAMAINDEX_QUERY_RETRY_SECONDS = 60.0
 _HAYSTACK_DUPLICATE_POLICY_OVERWRITE: Any | None = None
 
 
@@ -49,6 +50,8 @@ class _LlamaIndexQueryState:
         self.lock = threading.RLock()
         self.cache: Any | None = None
         self.signature: tuple[int, int, int, int] | None = None
+        self.failed = False
+        self.retry_at = 0.0
 
 
 _LLAMAINDEX_QUERY_STATES: dict[str, _LlamaIndexQueryState] = {}
@@ -540,15 +543,30 @@ class LlamaIndexBibliothekarBackend:
         return self._query_engine_factory is not None or _module_available("llama_index.core")
 
     def search(self, query: BibliothekarQuery) -> BibliothekarSelection:
+        local_backend = LocalBibliothekarBackend(self.fallback_store)
         if not self.available:
-            return LocalBibliothekarBackend(self.fallback_store).search(query)
-        try:
-            self.fallback_store.ensure_current()
-            chunks = self._chunks_from_query_engine(query)
-        except Exception:
-            return LocalBibliothekarBackend(self.fallback_store).search(query)
+            return local_backend.search(query)
+        use_local = False
+        with self._query_engine_lock:
+            if self._query_engine_state.failed and time.monotonic() < self._query_engine_state.retry_at:
+                use_local = True
+            else:
+                try:
+                    self.fallback_store.ensure_current()
+                    chunks = self._chunks_from_query_engine(query)
+                except Exception:
+                    self._query_engine_cache = None
+                    self._query_engine_cache_signature = None
+                    self._query_engine_state.failed = True
+                    self._query_engine_state.retry_at = time.monotonic() + LLAMAINDEX_QUERY_RETRY_SECONDS
+                    use_local = True
+                else:
+                    self._query_engine_state.failed = False
+                    self._query_engine_state.retry_at = 0.0
+        if use_local:
+            return local_backend.search(query)
         if not chunks:
-            return LocalBibliothekarBackend(self.fallback_store).search(query)
+            return local_backend.search(query)
         index = self.fallback_store.read_index()
         return _selection_from_chunks(index, _apply_chunk_filters(chunks, query.filters), query)
 
@@ -563,6 +581,8 @@ class LlamaIndexBibliothekarBackend:
         with self._query_engine_lock:
             self._query_engine_cache = None
             self._query_engine_cache_signature = None
+            self._query_engine_state.failed = False
+            self._query_engine_state.retry_at = 0.0
         return index
 
     def _query_engine(self, max_chunks: int = DEFAULT_MAX_CHUNKS) -> Any:
