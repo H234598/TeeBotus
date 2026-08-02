@@ -69,7 +69,7 @@ def test_bibliothekar_select_streams_ranked_chunk_candidates(tmp_path, monkeypat
     store.rebuild()
     seed_chunk = store.read_chunks()[0]
 
-    def iter_chunks(_path):
+    def iter_chunks(_path, **_kwargs):
         for index in range(100):
             yield {**seed_chunk, "chunk_id": f"chunk-{index}", "text": f"Needle candidate {index}"}
 
@@ -400,6 +400,39 @@ def test_bibliothekar_store_refuses_symlinked_storage_components(tmp_path, symli
     assert list(external.rglob(".bibliothekar")) == []
 
 
+def test_bibliothekar_rebuild_keeps_meta_writes_on_pinned_storage_after_path_swap(tmp_path, monkeypatch):
+    instances_dir = tmp_path / "instances"
+    instance_dir = instances_dir / "Depressionsbot"
+    library_dir = instance_dir / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "therapie.txt").write_text("Depression Therapie Aktivierung.", encoding="utf-8")
+    moved_instance = tmp_path / "moved-instance"
+    external_instance = tmp_path / "external-instance"
+    (external_instance / "data").mkdir(parents=True)
+    original_write = bibliothekar_module._write_text_atomically
+    swapped = False
+
+    def swap_then_write(path, text, **kwargs):
+        nonlocal swapped
+        if not swapped:
+            swapped = True
+            instance_dir.rename(moved_instance)
+            instance_dir.symlink_to(external_instance, target_is_directory=True)
+        return original_write(path, text, **kwargs)
+
+    monkeypatch.setattr(bibliothekar_module, "_write_text_atomically", swap_then_write)
+
+    index = BibliothekarStore("Depressionsbot", instances_dir).rebuild()
+
+    moved_meta = moved_instance / "data" / "Bibliothek" / ".bibliothekar"
+    external_meta = external_instance / "data" / "Bibliothek" / ".bibliothekar"
+    assert index["chunk_count"] == 1
+    assert (moved_meta / "chunks.jsonl").is_file()
+    assert (moved_meta / "index.json").is_file()
+    assert "Depression Therapie Aktivierung." in (moved_meta / "chunks.jsonl").read_text(encoding="utf-8")
+    assert not external_meta.exists()
+
+
 def test_bibliothekar_index_stale_check_rejects_malformed_numeric_metadata(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
@@ -477,10 +510,10 @@ def test_bibliothekar_public_reads_reuse_validated_index(tmp_path, monkeypatch, 
     original_read_json = bibliothekar_module._read_json
     read_count = 0
 
-    def count_index_reads(path):
+    def count_index_reads(path, **kwargs):
         nonlocal read_count
         read_count += 1
-        return original_read_json(path)
+        return original_read_json(path, **kwargs)
 
     monkeypatch.setattr(bibliothekar_module, "_read_json", count_index_reads)
 
@@ -507,8 +540,8 @@ def test_bibliothekar_selection_waits_for_atomic_rebuild_snapshot(tmp_path, monk
     release_rebuild = threading.Event()
     original_write_json = bibliothekar_module._write_json
 
-    def block_after_index_write(path, data):
-        original_write_json(path, data)
+    def block_after_index_write(path, data, **kwargs):
+        original_write_json(path, data, **kwargs)
         index_written.set()
         assert release_rebuild.wait(2)
 
@@ -545,12 +578,12 @@ def test_bibliothekar_rebuild_streams_chunk_jsonl_to_atomic_writer(tmp_path, mon
     original_write_text_atomically = bibliothekar_module._write_text_atomically
     chunk_writes = 0
 
-    def require_streaming_chunk_lines(path, text):
+    def require_streaming_chunk_lines(path, text, **kwargs):
         nonlocal chunk_writes
         if path == store.chunks_path:
             chunk_writes += 1
             assert not isinstance(text, str)
-        original_write_text_atomically(path, text)
+        original_write_text_atomically(path, text, **kwargs)
 
     monkeypatch.setattr(bibliothekar_module, "_write_text_atomically", require_streaming_chunk_lines)
 
@@ -584,7 +617,7 @@ def test_bibliothekar_atomic_writer_fsyncs_parent_directory_after_replace(tmp_pa
     assert events == ["replace", f"fsync:{tmp_path}"]
 
 
-def test_bibliothekar_atomic_writer_refuses_parent_swapped_to_external_symlink(tmp_path, monkeypatch):
+def test_bibliothekar_atomic_writer_keeps_pinned_parent_after_external_symlink_swap(tmp_path, monkeypatch):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
     (library_dir / "notes.txt").write_text("Local source.", encoding="utf-8")
@@ -594,19 +627,21 @@ def test_bibliothekar_atomic_writer_refuses_parent_swapped_to_external_symlink(t
     original_write_text_atomically = bibliothekar_module._write_text_atomically
     swapped = False
 
-    def swap_parent_before_write(path, text):
+    def swap_parent_before_write(path, text, **kwargs):
         nonlocal swapped
         if not swapped and path == store.chunks_path:
             swapped = True
             store.meta_dir.rename(store.library_dir / ".bibliothekar-original")
             store.meta_dir.symlink_to(outside_dir, target_is_directory=True)
-        return original_write_text_atomically(path, text)
+        return original_write_text_atomically(path, text, **kwargs)
 
     monkeypatch.setattr(bibliothekar_module, "_write_text_atomically", swap_parent_before_write)
 
-    with pytest.raises(OSError):
-        store.rebuild()
+    index = store.rebuild()
 
+    assert index["chunk_count"] == 1
+    assert (store.library_dir / ".bibliothekar-original" / "chunks.jsonl").is_file()
+    assert (store.library_dir / ".bibliothekar-original" / "index.json").is_file()
     assert list(outside_dir.iterdir()) == []
 
 
@@ -625,13 +660,13 @@ def test_bibliothekar_rebuild_indexes_documents_while_streaming_chunk_store(tmp_
         indexing_states.append(chunk_writer_active)
         return original_index_document(*args, **kwargs)
 
-    def track_chunk_writer(path, text):
+    def track_chunk_writer(path, text, **kwargs):
         nonlocal chunk_writer_active
         if path != store.chunks_path:
-            return original_write_text_atomically(path, text)
+            return original_write_text_atomically(path, text, **kwargs)
         chunk_writer_active = True
         try:
-            return original_write_text_atomically(path, text)
+            return original_write_text_atomically(path, text, **kwargs)
         finally:
             chunk_writer_active = False
 
@@ -656,7 +691,7 @@ def test_bibliothekar_rebuild_releases_document_chunks_before_indexing_next_docu
     class TrackedChunk(dict):
         __hash__ = object.__hash__
 
-    def fake_index_document(path, _library_dir, _now, _source_metadata):
+    def fake_index_document(path, _library_dir, _now, _source_metadata, **_kwargs):
         nonlocal index_calls
         index_calls += 1
         if index_calls == 2:
@@ -906,8 +941,8 @@ def test_bibliothekar_index_stale_check_handles_source_disappearing_after_discov
     index = store.rebuild()
     original_iter_document_paths = bibliothekar_module._iter_document_paths
 
-    def disappear_after_discovery(active_library_dir):
-        for path in original_iter_document_paths(active_library_dir):
+    def disappear_after_discovery(active_library_dir, **kwargs):
+        for path in original_iter_document_paths(active_library_dir, **kwargs):
             path.unlink()
             yield path
 
@@ -922,7 +957,7 @@ def test_bibliothekar_index_stale_check_handles_directory_traversal_failure(tmp_
     store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
     index = store.rebuild()
 
-    def fail_during_traversal(_library_dir):
+    def fail_during_traversal(_library_dir, **_kwargs):
         raise OSError("directory traversal failed")
         yield
 
@@ -984,8 +1019,8 @@ def test_bibliothekar_index_stale_check_rejects_symlink_swap_with_matching_stat(
     os.utime(outside, ns=(indexed_document["mtime_ns"], indexed_document["mtime_ns"]))
     original_iter_document_paths = bibliothekar_module._iter_document_paths
 
-    def swap_after_discovery(active_library_dir):
-        for path in original_iter_document_paths(active_library_dir):
+    def swap_after_discovery(active_library_dir, **kwargs):
+        for path in original_iter_document_paths(active_library_dir, **kwargs):
             path.unlink()
             path.symlink_to(outside)
             yield path
@@ -1221,7 +1256,7 @@ def test_bibliothekar_rebuild_preserves_generation_when_manifest_state_fails(tmp
     monkeypatch.setattr(
         bibliothekar_module,
         "_read_harvest_manifest_state",
-        lambda _library_dir: (_ for _ in ()).throw(OSError("manifest changed during read")),
+        lambda _library_dir, **_kwargs: (_ for _ in ()).throw(OSError("manifest changed during read")),
     )
 
     with pytest.raises(OSError, match="manifest changed"):
@@ -2063,10 +2098,10 @@ def test_haystack_artifact_ingest_reuses_current_local_snapshot(tmp_path, monkey
     rebuild_calls = 0
     original_rebuild = store._rebuild_unlocked
 
-    def counted_rebuild():
+    def counted_rebuild(storage):
         nonlocal rebuild_calls
         rebuild_calls += 1
-        return original_rebuild()
+        return original_rebuild(storage)
 
     monkeypatch.setattr(store, "_rebuild_unlocked", counted_rebuild)
     document_store = FakeDocumentStore()
@@ -2276,10 +2311,10 @@ def test_llamaindex_artifact_ingest_reuses_current_local_snapshot(tmp_path, monk
     rebuild_calls = 0
     original_rebuild = store._rebuild_unlocked
 
-    def counted_rebuild():
+    def counted_rebuild(storage):
         nonlocal rebuild_calls
         rebuild_calls += 1
-        return original_rebuild()
+        return original_rebuild(storage)
 
     monkeypatch.setattr(store, "_rebuild_unlocked", counted_rebuild)
     backend = LlamaIndexBibliothekarBackend(
@@ -3589,8 +3624,8 @@ def test_bibliothekar_rebuild_rejects_file_swapped_to_symlink_after_discovery(tm
     raced_path.write_text("ORIGINAL LIBRARY CONTENT", encoding="utf-8")
     original_iter_document_paths = bibliothekar_module._iter_document_paths
 
-    def swap_after_discovery(active_library_dir):
-        for path in original_iter_document_paths(active_library_dir):
+    def swap_after_discovery(active_library_dir, **kwargs):
+        for path in original_iter_document_paths(active_library_dir, **kwargs):
             if path == raced_path:
                 path.unlink()
                 path.symlink_to(outside_secret)
@@ -3672,10 +3707,10 @@ def test_haystack_empty_remote_sync_reuses_current_local_snapshot(tmp_path, monk
     rebuild_calls = 0
     original_rebuild = store._rebuild_unlocked
 
-    def counted_rebuild():
+    def counted_rebuild(storage):
         nonlocal rebuild_calls
         rebuild_calls += 1
-        return original_rebuild()
+        return original_rebuild(storage)
 
     monkeypatch.setattr(store, "_rebuild_unlocked", counted_rebuild)
     document_store = NonPersistingDocumentStore()

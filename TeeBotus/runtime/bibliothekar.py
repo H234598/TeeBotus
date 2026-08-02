@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import errno
 import hashlib
 import heapq
 import html
@@ -162,6 +163,32 @@ class BibliothekarSelection:
     selected_ids: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class _BibliothekarStorage:
+    library_fd: int
+    meta_fd: int
+
+
+def _open_or_create_storage_directory(parent_fd: int, name: str, flags: int) -> int:
+    try:
+        return os.open(name, flags, dir_fd=parent_fd)
+    except FileNotFoundError:
+        try:
+            os.mkdir(name, mode=0o700, dir_fd=parent_fd)
+        except FileExistsError:
+            pass
+        try:
+            return os.open(name, flags, dir_fd=parent_fd)
+        except OSError as exc:
+            if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+                raise OSError(f"Bibliothekar refuses symlinked storage component: {name}") from exc
+            raise
+    except OSError as exc:
+        if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+            raise OSError(f"Bibliothekar refuses symlinked storage component: {name}") from exc
+        raise
+
+
 class BibliothekarStore:
     def __init__(self, instance_name: str, instances_dir: str | Path = "instances") -> None:
         normalized_instance_name = str(instance_name or "default").strip() or "default"
@@ -203,19 +230,23 @@ class BibliothekarStore:
     def _storage_lock(self):
         if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
             raise OSError("secure no-follow Bibliothekar storage is unavailable")
-        self._reject_symlinked_storage_components()
-        self.library_dir.mkdir(parents=True, exist_ok=True)
-        self._reject_symlinked_storage_components()
-        try:
-            os.mkdir(self.meta_dir, mode=0o700)
-        except FileExistsError:
-            pass
         directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
         with self._storage_thread_lock:
-            meta_fd = os.open(self.meta_dir, directory_flags)
-            try:
+            self.instances_dir.mkdir(parents=True, exist_ok=True)
+            with contextlib.ExitStack() as stack:
+                instances_fd = os.open(self.instances_dir, directory_flags)
+                stack.callback(os.close, instances_fd)
+                instance_fd = _open_or_create_storage_directory(instances_fd, self.instance_name, directory_flags)
+                stack.callback(os.close, instance_fd)
+                data_fd = _open_or_create_storage_directory(instance_fd, "data", directory_flags)
+                stack.callback(os.close, data_fd)
+                library_fd = _open_or_create_storage_directory(data_fd, LIBRARY_DIRNAME, directory_flags)
+                stack.callback(os.close, library_fd)
+                meta_fd = _open_or_create_storage_directory(library_fd, LIBRARY_META_DIRNAME, directory_flags)
+                stack.callback(os.close, meta_fd)
+                storage = _BibliothekarStorage(library_fd=library_fd, meta_fd=meta_fd)
                 if fcntl is None:
-                    yield
+                    yield storage
                     return
                 lock_flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
                 lock_fd = os.open(self.lock_path.name, lock_flags, 0o600, dir_fd=meta_fd)
@@ -224,24 +255,16 @@ class BibliothekarStore:
                         lock_fd = -1
                         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
                         try:
-                            yield
+                            yield storage
                         finally:
                             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
                 finally:
                     if lock_fd >= 0:
                         os.close(lock_fd)
-            finally:
-                os.close(meta_fd)
-
-    def _reject_symlinked_storage_components(self) -> None:
-        instance_dir = self.instances_dir / self.instance_name
-        for path in (instance_dir, instance_dir / "data", self.library_dir):
-            if path.is_symlink():
-                raise OSError(f"Bibliothekar refuses symlinked storage: {path}")
 
     def ensure(self) -> Path:
-        with self._storage_lock():
-            self._ensure_current_unlocked()
+        with self._storage_lock() as storage:
+            self._ensure_current_unlocked(storage)
         return self.library_dir
 
     def ingest_markdown_artifact(
@@ -259,7 +282,7 @@ class BibliothekarStore:
             raise ValueError("generated Bibliothekar artifact is too large")
         digest = hashlib.sha256(data).hexdigest()
         harvester = SourceHarvester(self.library_dir)
-        with self._storage_lock():
+        with self._storage_lock() as storage:
             harvester.prepare()
             temporary_path = self.library_dir / "inbox" / f"generated-{digest[:24]}.md"
             if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
@@ -307,41 +330,45 @@ class BibliothekarStore:
             if result.route != "accepted" or staged_path is None:
                 raise ValueError(f"generated Bibliothekar artifact was routed to {result.route}")
             promoted = harvester.promote_accepted(staged_path, copy=False)
-            self._rebuild_unlocked()
+            self._rebuild_unlocked(storage)
             return promoted.promoted_path
 
     def rebuild(self) -> dict[str, Any]:
-        with self._storage_lock():
-            return self._rebuild_unlocked()
+        with self._storage_lock() as storage:
+            return self._rebuild_unlocked(storage)
 
     def rebuild_snapshot(self) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        with self._storage_lock():
-            index = self._rebuild_unlocked()
-            return index, _read_chunks(self.chunks_path)
+        with self._storage_lock() as storage:
+            index = self._rebuild_unlocked(storage)
+            return index, _read_chunks(self.chunks_path, directory_fd=storage.meta_fd)
 
     def ensure_current(self) -> None:
-        with self._storage_lock():
-            self._ensure_current_unlocked()
+        with self._storage_lock() as storage:
+            self._ensure_current_unlocked(storage)
 
-    def _ensure_current_unlocked(self) -> dict[str, Any]:
-        index = _read_json(self.index_path)
-        if not isinstance(index, dict) or _index_is_stale(index, self.library_dir) or _chunk_store_is_stale(index, self.chunks_path):
-            return self._rebuild_unlocked()
+    def _ensure_current_unlocked(self, storage: _BibliothekarStorage) -> dict[str, Any]:
+        index = _read_json(self.index_path, directory_fd=storage.meta_fd)
+        if (
+            not isinstance(index, dict)
+            or _index_is_stale(index, self.library_dir, library_fd=storage.library_fd)
+            or _chunk_store_is_stale(index, self.chunks_path, directory_fd=storage.meta_fd)
+        ):
+            return self._rebuild_unlocked(storage)
         return index
 
     def read_chunks(self) -> list[dict[str, Any]]:
-        with self._storage_lock():
-            self._ensure_current_unlocked()
-            return _read_chunks(self.chunks_path)
+        with self._storage_lock() as storage:
+            self._ensure_current_unlocked(storage)
+            return _read_chunks(self.chunks_path, directory_fd=storage.meta_fd)
 
     def read_index(self) -> dict[str, Any]:
-        with self._storage_lock():
-            return self._ensure_current_unlocked()
+        with self._storage_lock() as storage:
+            return self._ensure_current_unlocked(storage)
 
     def read_snapshot(self) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-        with self._storage_lock():
-            index = self._ensure_current_unlocked()
-            chunks = _read_chunks(self.chunks_path)
+        with self._storage_lock() as storage:
+            index = self._ensure_current_unlocked(storage)
+            chunks = _read_chunks(self.chunks_path, directory_fd=storage.meta_fd)
             return index, chunks
 
     def select(
@@ -354,12 +381,16 @@ class BibliothekarStore:
     ) -> BibliothekarSelection:
         if max_prompt_chars < 1 or max_chunks < 1:
             return BibliothekarSelection("", ())
-        with self._storage_lock():
-            index = self._ensure_current_unlocked()
+        with self._storage_lock() as storage:
+            index = self._ensure_current_unlocked(storage)
             chunk_count = _index_integer(index.get("chunk_count"))
             if chunk_count is None or chunk_count < 1:
                 return BibliothekarSelection("", ())
-            chunks = (chunk for chunk in _iter_chunks(self.chunks_path) if _chunk_has_required_citation_metadata(chunk))
+            chunks = (
+                chunk
+                for chunk in _iter_chunks(self.chunks_path, directory_fd=storage.meta_fd)
+                if _chunk_has_required_citation_metadata(chunk)
+            )
             selected = _rank_chunks(chunks, query_text, limit=max_chunks)
             prompt_items: list[dict[str, Any]] = []
             selected_ids: list[str] = []
@@ -383,10 +414,12 @@ class BibliothekarStore:
                 selected_ids=tuple(selected_ids),
             )
 
-    def _rebuild_unlocked(self) -> dict[str, Any]:
-        self.library_dir.mkdir(parents=True, exist_ok=True)
+    def _rebuild_unlocked(self, storage: _BibliothekarStorage) -> dict[str, Any]:
         now = _utc_timestamp()
-        source_metadata, harvest_manifest_signature = _read_harvest_manifest_state(self.library_dir)
+        source_metadata, harvest_manifest_signature = _read_harvest_manifest_state(
+            self.library_dir,
+            library_fd=storage.library_fd,
+        )
         documents: dict[str, Any] = {}
         chunk_count = 0
         category_counts: dict[str, int] = {}
@@ -397,7 +430,13 @@ class BibliothekarStore:
         def document_chunk_lines(path: Path) -> Iterator[str]:
             nonlocal chunk_count, topic_terms_seen
             try:
-                document, document_chunks = _index_document(path, self.library_dir, now, source_metadata)
+                document, document_chunks = _index_document(
+                    path,
+                    self.library_dir,
+                    now,
+                    source_metadata,
+                    library_fd=storage.library_fd,
+                )
             except OSError as exc:
                 LOGGER.warning("Skipped unsafe or unavailable Bibliothek document %s: %s", path, exc)
                 return
@@ -420,11 +459,11 @@ class BibliothekarStore:
                 yield line
 
         def chunk_lines() -> Iterator[str]:
-            for path in _iter_document_paths(self.library_dir):
+            for path in _iter_document_paths(self.library_dir, library_fd=storage.library_fd):
                 yield from document_chunk_lines(path)
 
-        _write_text_atomically(self.chunks_path, chunk_lines())
-        chunk_store_stat = self.chunks_path.stat()
+        _write_text_atomically(self.chunks_path, chunk_lines(), directory_fd=storage.meta_fd)
+        chunk_store_stat = os.stat(self.chunks_path.name, dir_fd=storage.meta_fd, follow_symlinks=False)
         index = {
             "schema_version": LIBRARY_SCHEMA_VERSION,
             "scope": "instance_library",
@@ -444,7 +483,7 @@ class BibliothekarStore:
             "categories": dict(sorted(category_counts.items(), key=lambda item: item[1], reverse=True)),
             "topics": _top_counted_keywords(topic_counts, limit=48),
         }
-        _write_json(self.index_path, index)
+        _write_json(self.index_path, index, directory_fd=storage.meta_fd)
         return index
 
 
@@ -514,7 +553,7 @@ def _discover_instances(instances_dir: Path) -> Iterable[str]:
     )
 
 
-def _iter_document_paths(library_dir: Path) -> Iterable[Path]:
+def _iter_document_paths(library_dir: Path, *, library_fd: int | None = None) -> Iterable[Path]:
     if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
         raise OSError("secure no-follow directory traversal is unavailable")
     directory_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -545,7 +584,7 @@ def _iter_document_paths(library_dir: Path) -> Iterable[Path]:
 
     def paths() -> Iterator[Path]:
         try:
-            root_fd = os.open(library_dir, directory_flags)
+            root_fd = os.dup(library_fd) if library_fd is not None else os.open(library_dir, directory_flags)
         except FileNotFoundError:
             return
         try:
@@ -557,7 +596,12 @@ def _iter_document_paths(library_dir: Path) -> Iterable[Path]:
 
 
 @contextlib.contextmanager
-def _open_library_document(path: Path, library_dir: Path) -> Iterator[tuple[BinaryIO, os.stat_result]]:
+def _open_library_document(
+    path: Path,
+    library_dir: Path,
+    *,
+    library_fd: int | None = None,
+) -> Iterator[tuple[BinaryIO, os.stat_result]]:
     if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
         raise OSError("secure no-follow file access is unavailable")
     if not _is_allowed_library_source_path(path, library_dir):
@@ -566,7 +610,7 @@ def _open_library_document(path: Path, library_dir: Path) -> Iterator[tuple[Bina
     directory_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW
     file_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
     with contextlib.ExitStack() as stack:
-        directory_fd = os.open(library_dir, directory_flags)
+        directory_fd = os.dup(library_fd) if library_fd is not None else os.open(library_dir, directory_flags)
         stack.callback(os.close, directory_fd)
         for part in relative_path.parts[:-1]:
             directory_fd = os.open(part, directory_flags, dir_fd=directory_fd)
@@ -585,12 +629,16 @@ def _open_library_document(path: Path, library_dir: Path) -> Iterator[tuple[Bina
 
 
 @contextlib.contextmanager
-def _open_regular_file_nofollow(path: Path) -> Iterator[tuple[BinaryIO, os.stat_result]]:
+def _open_regular_file_nofollow(
+    path: Path,
+    *,
+    directory_fd: int | None = None,
+) -> Iterator[tuple[BinaryIO, os.stat_result]]:
     if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
         raise OSError("secure no-follow file access is unavailable")
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     file_flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-    parent_fd = os.open(path.parent, directory_flags)
+    parent_fd = os.dup(directory_fd) if directory_fd is not None else os.open(path.parent, directory_flags)
     try:
         file_fd = os.open(path.name, file_flags, dir_fd=parent_fd)
         try:
@@ -639,10 +687,14 @@ def _read_harvest_source_metadata(library_dir: Path) -> dict[str, dict[str, Any]
     return metadata
 
 
-def _read_harvest_manifest_state(library_dir: Path) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+def _read_harvest_manifest_state(
+    library_dir: Path,
+    *,
+    library_fd: int | None = None,
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
     manifest_path = library_dir / HARVEST_MANIFEST_FILENAME
     try:
-        with _open_library_document(manifest_path, library_dir) as (source, source_stat):
+        with _open_library_document(manifest_path, library_dir, library_fd=library_fd) as (source, source_stat):
             digest = hashlib.sha256()
             metadata = _harvest_source_metadata_from_rows(
                 library_dir,
@@ -929,13 +981,15 @@ def _index_document(
     library_dir: Path,
     now: str,
     source_metadata: dict[str, dict[str, Any]] | None = None,
+    *,
+    library_fd: int | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     relative_path = path.relative_to(library_dir).as_posix()
     source_meta = dict((source_metadata or {}).get(relative_path) or {})
     document_id = _stable_id("doc", relative_path)
     error = ""
     sections: list[tuple[str, str]] = []
-    with _open_library_document(path, library_dir) as (source, source_stat):
+    with _open_library_document(path, library_dir, library_fd=library_fd) as (source, source_stat):
         file_sha256 = _binary_stream_sha256(source)
         try:
             sections = _extract_sections(path, source)
@@ -1260,19 +1314,23 @@ def _index_integer(value: object) -> int | None:
         return None
 
 
-def _index_is_stale(index: dict[str, Any], library_dir: Path) -> bool:
+def _index_is_stale(index: dict[str, Any], library_dir: Path, *, library_fd: int | None = None) -> bool:
     if _index_integer(index.get("schema_version") or 0) != LIBRARY_SCHEMA_VERSION:
         return True
-    if _harvest_manifest_is_stale(index, library_dir):
+    if _harvest_manifest_is_stale(index, library_dir, library_fd=library_fd):
         return True
     documents = index.get("documents")
     if not isinstance(documents, dict):
         return True
     current: dict[str, tuple[int, int]] = {}
     try:
-        for path in _iter_document_paths(library_dir):
+        for path in _iter_document_paths(library_dir, library_fd=library_fd):
             relative = path.relative_to(library_dir).as_posix()
-            source_stat = path.stat(follow_symlinks=False)
+            if library_fd is None:
+                source_stat = path.stat(follow_symlinks=False)
+            else:
+                with _open_library_document(path, library_dir, library_fd=library_fd) as (_source, source_stat):
+                    pass
             if not stat_module.S_ISREG(source_stat.st_mode):
                 return True
             current[relative] = (source_stat.st_size, source_stat.st_mtime_ns)
@@ -1325,7 +1383,12 @@ def _harvest_manifest_signature_from_stat(source_stat: os.stat_result, sha256: s
     }
 
 
-def _harvest_manifest_is_stale(index: dict[str, Any], library_dir: Path) -> bool:
+def _harvest_manifest_is_stale(
+    index: dict[str, Any],
+    library_dir: Path,
+    *,
+    library_fd: int | None = None,
+) -> bool:
     indexed = index.get("harvest_manifest")
     if not isinstance(indexed, dict):
         return True
@@ -1345,7 +1408,11 @@ def _harvest_manifest_is_stale(index: dict[str, Any], library_dir: Path) -> bool
     ):
         return True
     try:
-        with _open_library_document(library_dir / HARVEST_MANIFEST_FILENAME, library_dir) as (source, source_stat):
+        with _open_library_document(
+            library_dir / HARVEST_MANIFEST_FILENAME,
+            library_dir,
+            library_fd=library_fd,
+        ) as (source, source_stat):
             if not expected_exists or re.fullmatch(r"[0-9a-f]{64}", expected_sha256.casefold()) is None:
                 return True
             signature_matches = (
@@ -1363,7 +1430,12 @@ def _harvest_manifest_is_stale(index: dict[str, Any], library_dir: Path) -> bool
         return True
 
 
-def _chunk_store_is_stale(index: dict[str, Any], chunks_path: Path) -> bool:
+def _chunk_store_is_stale(
+    index: dict[str, Any],
+    chunks_path: Path,
+    *,
+    directory_fd: int | None = None,
+) -> bool:
     expected_count = _index_integer(index.get("chunk_count") or 0)
     if expected_count is None or expected_count < 0:
         return True
@@ -1371,7 +1443,7 @@ def _chunk_store_is_stale(index: dict[str, Any], chunks_path: Path) -> bool:
     if re.fullmatch(r"[0-9a-f]{64}", expected_sha256) is None:
         return True
     try:
-        with _open_regular_file_nofollow(chunks_path) as (source, source_stat):
+        with _open_regular_file_nofollow(chunks_path, directory_fd=directory_fd) as (source, source_stat):
             if expected_count == 0 and source_stat.st_size > 0:
                 return True
             if expected_count > 0 and source_stat.st_size == 0:
@@ -1389,9 +1461,9 @@ def _chunk_store_is_stale(index: dict[str, Any], chunks_path: Path) -> bool:
         return True
 
 
-def _iter_chunks(path: Path) -> Iterator[dict[str, Any]]:
+def _iter_chunks(path: Path, *, directory_fd: int | None = None) -> Iterator[dict[str, Any]]:
     try:
-        with _open_regular_file_nofollow(path) as (source, _source_stat):
+        with _open_regular_file_nofollow(path, directory_fd=directory_fd) as (source, _source_stat):
             for line in source:
                 try:
                     payload = json.loads(line)
@@ -1403,8 +1475,8 @@ def _iter_chunks(path: Path) -> Iterator[dict[str, Any]]:
         return
 
 
-def _read_chunks(path: Path) -> list[dict[str, Any]]:
-    return list(_iter_chunks(path))
+def _read_chunks(path: Path, *, directory_fd: int | None = None) -> list[dict[str, Any]]:
+    return list(_iter_chunks(path, directory_fd=directory_fd))
 
 
 def _chunk_has_required_citation_metadata(chunk: dict[str, Any]) -> bool:
@@ -1447,24 +1519,31 @@ def _path_contains_segments(parts: tuple[str, ...], needle: tuple[str, ...]) -> 
     return any(parts[index : index + len(needle)] == needle for index in range(len(parts) - len(needle) + 1))
 
 
-def _read_json(path: Path) -> Any:
+def _read_json(path: Path, *, directory_fd: int | None = None) -> Any:
     try:
-        with _open_regular_file_nofollow(path) as (source, _source_stat):
+        with _open_regular_file_nofollow(path, directory_fd=directory_fd) as (source, _source_stat):
             return json.load(source)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
 
 
-def _write_json(path: Path, data: dict[str, Any]) -> None:
-    _write_text_atomically(path, json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+def _write_json(path: Path, data: dict[str, Any], *, directory_fd: int | None = None) -> None:
+    _write_text_atomically(
+        path,
+        json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        directory_fd=directory_fd,
+    )
 
 
-def _write_text_atomically(path: Path, text: str | Iterable[str]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _write_text_atomically(path: Path, text: str | Iterable[str], *, directory_fd: int | None = None) -> None:
     if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
         raise OSError("secure no-follow atomic writes are unavailable")
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-    parent_fd = os.open(path.parent, directory_flags)
+    if directory_fd is None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        parent_fd = os.open(path.parent, directory_flags)
+    else:
+        parent_fd = os.dup(directory_fd)
     temporary_name = ""
     descriptor = -1
     try:
