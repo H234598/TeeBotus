@@ -6580,7 +6580,7 @@ def test_engine_youtube_pending_link_restores_message_decision(monkeypatch, tmp_
     assert searches == ["Mondvideo"]
 
 
-def test_engine_youtube_transcript_does_not_start_when_pending_link_pop_fails(monkeypatch, tmp_path):
+def test_engine_youtube_transcript_does_not_start_when_pending_link_consume_fails(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "TeeBotus.runtime.engine.transcribe_youtube_video",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("transcription must not start")),
@@ -6589,14 +6589,52 @@ def test_engine_youtube_transcript_does_not_start_when_pending_link_pop_fails(mo
     identity = telegram_identity_key(1)
     engine.process(event(identity, "/youtube_transcript", channel="signal"))
 
-    def broken_pop(*_args, **_kwargs):
+    def broken_consume(*_args, **_kwargs):
         raise RuntimeError("pending state unavailable")
 
-    monkeypatch.setattr(engine.state, "pop_pending_flow", broken_pop)
+    monkeypatch.setattr(engine.state, "consume_pending_flow", broken_consume)
 
     actions = engine.process(event(identity, "https://youtu.be/abc123", channel="signal"))
 
     assert actions[0].text == "YouTube-Transkript konnte gerade nicht fortgesetzt werden."
+
+
+def test_engine_youtube_transcript_does_not_start_or_remove_replaced_pending_link(monkeypatch, tmp_path):
+    transcribed: list[str] = []
+    monkeypatch.setattr(
+        "TeeBotus.runtime.engine.transcribe_youtube_video",
+        lambda url, **_kwargs: (transcribed.append(url) or "Transcript.", "fake"),
+    )
+    account_store = store(tmp_path)
+    engine = TeeBotusEngine(account_store=account_store, instructions=BotInstructions())
+    identity = telegram_identity_key(1)
+    engine.process(event(identity, "/youtube_transcript", channel="signal"))
+    account_id = account_store.get_account_for_identity(identity)
+    assert account_id is not None
+    original_get = engine.state.get_pending_flow
+    replaced = False
+
+    def replace_after_get(*args, **kwargs):
+        nonlocal replaced
+        pending = original_get(*args, **kwargs)
+        if args[2] == "youtube_link" and pending is not None and not replaced:
+            replaced = True
+            engine.state.set_pending_flow(
+                "Depressionsbot",
+                account_id,
+                "youtube_link",
+                {**pending, "generation": "replacement"},
+                conversation_scope=kwargs.get("conversation_scope", ""),
+            )
+        return pending
+
+    monkeypatch.setattr(engine.state, "get_pending_flow", replace_after_get)
+
+    actions = engine.process(event(identity, "https://youtu.be/abc123", channel="signal"))
+
+    assert actions[0].text == "YouTube-Transkript konnte gerade nicht fortgesetzt werden."
+    assert transcribed == []
+    assert original_get("Depressionsbot", account_id, "youtube_link")["generation"] == "replacement"
 
 
 def test_engine_youtube_pending_link_can_be_cancelled(monkeypatch, tmp_path):
@@ -6707,7 +6745,7 @@ def test_engine_youtube_pending_options_can_be_cancelled(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("flow_type", ["youtube_link", "youtube_options"])
-def test_engine_youtube_pending_cancel_fails_closed_when_state_pop_fails(monkeypatch, tmp_path, flow_type):
+def test_engine_youtube_pending_cancel_fails_closed_when_state_consume_fails(monkeypatch, tmp_path, flow_type):
     account_store = store(tmp_path)
     identity = telegram_identity_key(1)
     account_id = account_store.resolve_or_create_account(identity)
@@ -6725,7 +6763,7 @@ def test_engine_youtube_pending_cancel_fails_closed_when_state_pop_fails(monkeyp
     )
     monkeypatch.setattr(
         engine.state,
-        "pop_pending_flow",
+        "consume_pending_flow",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("pending state unavailable")),
     )
 
@@ -6734,8 +6772,8 @@ def test_engine_youtube_pending_cancel_fails_closed_when_state_pop_fails(monkeyp
     assert actions[0].text == "YouTube-Transkript konnte gerade nicht fortgesetzt werden."
 
 
-@pytest.mark.parametrize("pop_result", [None, RuntimeError("pending state unavailable")])
-def test_engine_youtube_transcript_reports_missing_url_state_cleanup_failure(monkeypatch, tmp_path, pop_result):
+@pytest.mark.parametrize("consume_result", [None, RuntimeError("pending state unavailable")])
+def test_engine_youtube_transcript_reports_missing_url_state_cleanup_failure(monkeypatch, tmp_path, consume_result):
     account_store = store(tmp_path)
     engine = TeeBotusEngine(account_store=account_store, instructions=BotInstructions())
     identity = telegram_identity_key(1)
@@ -6746,10 +6784,10 @@ def test_engine_youtube_transcript_reports_missing_url_state_cleanup_failure(mon
         "youtube_options",
         {"chat_id": "chat-1", "channel": "telegram", "original_text": "YouTube"},
     )
-    if isinstance(pop_result, Exception):
-        monkeypatch.setattr(engine.state, "pop_pending_flow", lambda *_args, **_kwargs: (_ for _ in ()).throw(pop_result))
+    if isinstance(consume_result, Exception):
+        monkeypatch.setattr(engine.state, "consume_pending_flow", lambda *_args, **_kwargs: (_ for _ in ()).throw(consume_result))
     else:
-        monkeypatch.setattr(engine.state, "pop_pending_flow", lambda *_args, **_kwargs: pop_result)
+        monkeypatch.setattr(engine.state, "consume_pending_flow", lambda *_args, **_kwargs: consume_result)
 
     actions = engine.process(event(identity, "live nein, llm nein"))
 

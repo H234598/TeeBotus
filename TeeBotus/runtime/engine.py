@@ -1161,7 +1161,7 @@ class TeeBotusEngine:
                     TELADI_EMERGENCY_FLOW,
                     conversation_scope=_pending_flow_conversation_scope(event),
                 )
-            except Exception:  # noqa: BLE001 - cancellation must not claim state cleanup on failure.
+            except Exception:  # noqa: BLE001 - follow-up processing must fail closed after a state failure.
                 LOGGER.exception("Teladi emergency cancellation cleanup failed instance=%s account=%s", event.instance, account_id)
                 return [SendText(event.chat_id, instructions.teladi_call_error, track=False)]
             if popped is None:
@@ -2949,19 +2949,24 @@ class TeeBotusEngine:
     def _pending_youtube_actions(self, event: IncomingEvent, account_id: str, instructions: BotInstructions) -> list[OutgoingAction] | None:
         command = _command_name(event.text)
 
-        def cancel_pending(flow_type: str) -> list[OutgoingAction]:
+        def consume_pending(flow_type: str, expected: dict[str, Any]) -> dict[str, Any] | None:
             try:
-                popped = self.state.pop_pending_flow(
+                consumed = self.state.consume_pending_flow(
                     event.instance,
                     account_id,
                     flow_type,
+                    expected=expected,
                     conversation_scope=_pending_flow_conversation_scope(event),
                 )
             except Exception:  # noqa: BLE001 - cancellation must not claim state cleanup on failure.
-                LOGGER.exception("YouTube pending-state cancellation failed instance=%s account=%s flow=%s", event.instance, account_id, flow_type)
-                return [SendText(event.chat_id, YOUTUBE_PENDING_STATE_ERROR, track=False)]
-            if popped is None:
-                LOGGER.error("YouTube pending state disappeared during cancellation instance=%s account=%s flow=%s", event.instance, account_id, flow_type)
+                LOGGER.exception("YouTube pending-state consumption failed instance=%s account=%s flow=%s", event.instance, account_id, flow_type)
+                return None
+            if consumed is None:
+                LOGGER.error("YouTube pending state disappeared or changed instance=%s account=%s flow=%s", event.instance, account_id, flow_type)
+            return consumed
+
+        def cancel_pending(flow_type: str, expected: dict[str, Any]) -> list[OutgoingAction]:
+            if consume_pending(flow_type, expected) is None:
                 return [SendText(event.chat_id, YOUTUBE_PENDING_STATE_ERROR, track=False)]
             return [SendText(event.chat_id, "YouTube-Transkription abgebrochen.", track=False)]
 
@@ -2977,28 +2982,18 @@ class TeeBotusEngine:
             return [SendText(event.chat_id, YOUTUBE_PENDING_STATE_ERROR, track=False)]
         if pending_link is not None and _pending_flow_matches_event(pending_link, event):
             if command == "/cancel":
-                return cancel_pending(YOUTUBE_LINK_FLOW)
+                return cancel_pending(YOUTUBE_LINK_FLOW, pending_link)
             url = _extract_youtube_url(event.text)
             if url:
-                try:
-                    popped = self.state.pop_pending_flow(
-                        event.instance,
-                        account_id,
-                        YOUTUBE_LINK_FLOW,
-                        conversation_scope=_pending_flow_conversation_scope(event),
-                    )
-                except Exception:  # noqa: BLE001 - do not start transcription with unknown follow-up state.
-                    LOGGER.exception("YouTube link pending-state removal failed instance=%s account=%s", event.instance, account_id)
-                    return [SendText(event.chat_id, YOUTUBE_PENDING_STATE_ERROR, track=False)]
-                if popped is None:
-                    LOGGER.error("YouTube link pending state disappeared before follow-up instance=%s account=%s", event.instance, account_id)
+                consumed_link = consume_pending(YOUTUBE_LINK_FLOW, pending_link)
+                if consumed_link is None:
                     return [SendText(event.chat_id, YOUTUBE_PENDING_STATE_ERROR, track=False)]
                 return self._youtube_transcript_actions(
                     event,
                     account_id,
                     instructions,
-                    user_text=str(pending_link.get("original_text") or event.text),
-                    message_decision=_pending_message_decision(pending_link),
+                    user_text=str(consumed_link.get("original_text") or event.text),
+                    message_decision=_pending_message_decision(consumed_link),
                 )
         try:
             pending_options = self.state.get_pending_flow(
@@ -3012,21 +3007,10 @@ class TeeBotusEngine:
             return [SendText(event.chat_id, YOUTUBE_PENDING_STATE_ERROR, track=False)]
         if pending_options is not None and _pending_flow_matches_event(pending_options, event):
             if command == "/cancel":
-                return cancel_pending(YOUTUBE_OPTIONS_FLOW)
+                return cancel_pending(YOUTUBE_OPTIONS_FLOW, pending_options)
             url = str(pending_options.get("url") or "").strip()
             if not url:
-                try:
-                    popped = self.state.pop_pending_flow(
-                        event.instance,
-                        account_id,
-                        YOUTUBE_OPTIONS_FLOW,
-                        conversation_scope=_pending_flow_conversation_scope(event),
-                    )
-                except Exception:  # noqa: BLE001 - malformed follow-up state must not claim cleanup.
-                    LOGGER.exception("YouTube options cleanup failed for missing URL instance=%s account=%s", event.instance, account_id)
-                    return [SendText(event.chat_id, YOUTUBE_PENDING_STATE_ERROR, track=False)]
-                if popped is None:
-                    LOGGER.error("YouTube options pending state disappeared with missing URL instance=%s account=%s", event.instance, account_id)
+                if consume_pending(YOUTUBE_OPTIONS_FLOW, pending_options) is None:
                     return [SendText(event.chat_id, YOUTUBE_PENDING_STATE_ERROR, track=False)]
                 reply = "YouTube-Transkript fehlgeschlagen: gespeicherte URL fehlt."
                 self._remember_youtube_interaction(event, account_id, instructions, event.text, reply)
@@ -3042,29 +3026,19 @@ class TeeBotusEngine:
                 reply = "Bitte antworte z. B. mit: live ja, llm ja"
                 self._remember_youtube_interaction(event, account_id, instructions, event.text, reply)
                 return [SendText(event.chat_id, reply, buttons=YOUTUBE_LOCAL_OPTIONS_BUTTONS)]
-            try:
-                popped = self.state.pop_pending_flow(
-                    event.instance,
-                    account_id,
-                    YOUTUBE_OPTIONS_FLOW,
-                    conversation_scope=_pending_flow_conversation_scope(event),
-                )
-            except Exception:  # noqa: BLE001 - do not start transcription with unknown options state.
-                LOGGER.exception("YouTube options pending-state removal failed instance=%s account=%s", event.instance, account_id)
+            consumed_options = consume_pending(YOUTUBE_OPTIONS_FLOW, pending_options)
+            if consumed_options is None:
                 return [SendText(event.chat_id, YOUTUBE_PENDING_STATE_ERROR, track=False)]
-            if popped is None:
-                LOGGER.error("YouTube options pending state disappeared before follow-up instance=%s account=%s", event.instance, account_id)
-                return [SendText(event.chat_id, YOUTUBE_PENDING_STATE_ERROR, track=False)]
-            original_text = str(pending_options.get("original_text") or event.text)
+            original_text = str(consumed_options.get("original_text") or event.text)
             return self._youtube_run_local_transcript_actions(
                 event,
                 account_id,
                 instructions,
-                url,
+                str(consumed_options.get("url") or "").strip(),
                 live_enabled=live_enabled,
                 llm_enabled=llm_enabled,
                 user_text=original_text,
-                message_decision=_pending_message_decision(pending_options),
+                message_decision=_pending_message_decision(consumed_options),
             )
         return None
 
