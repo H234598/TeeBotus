@@ -97,6 +97,26 @@ def test_python313_runtime_setup_rejects_repo_as_venv_target(monkeypatch, capsys
     assert " -m venv " not in captured.out
 
 
+def test_python313_runtime_setup_rejects_nonempty_nonvenv_target(monkeypatch, capsys, tmp_path: Path) -> None:
+    monkeypatch.setattr(setup_python313.shutil, "which", lambda _name: "/usr/bin/python3.13")
+    target = tmp_path / "documents"
+    target.mkdir()
+    sentinel = target / "keep.txt"
+    sentinel.write_text("keep\n", encoding="utf-8")
+
+    def runner(command, **_kwargs):
+        assert command[:2] == ["/usr/bin/python3.13", "-c"]
+        return subprocess.CompletedProcess(command, 0, stdout="3.13.13\n", stderr="")
+
+    result = setup_python313.main(["--dry-run", "--venv", str(target)], runner=runner)
+
+    captured = capsys.readouterr()
+    assert result == 2
+    assert "existing non-empty target is not a Python venv" in captured.err
+    assert " -m venv " not in captured.out
+    assert sentinel.read_text(encoding="utf-8") == "keep\n"
+
+
 def test_python313_runtime_setup_rejects_enable_without_install(monkeypatch, capsys) -> None:
     monkeypatch.setattr(setup_python313.shutil, "which", lambda _name: "/usr/bin/python3.13")
 

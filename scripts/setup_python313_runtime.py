@@ -110,6 +110,13 @@ def _resolve_venv(value: str) -> Path:
     repo = REPO_ROOT.resolve()
     if resolved == repo or resolved in repo.parents:
         raise ValueError("venv target must not be the repository or one of its parents")
+    try:
+        if resolved.exists() and not resolved.is_dir():
+            raise ValueError("venv target must be a directory")
+        if resolved.is_dir() and not (resolved / "pyvenv.cfg").is_file() and any(resolved.iterdir()):
+            raise ValueError("existing non-empty target is not a Python venv")
+    except OSError as exc:
+        raise ValueError("could not inspect venv target") from exc
     return resolved
 
 
