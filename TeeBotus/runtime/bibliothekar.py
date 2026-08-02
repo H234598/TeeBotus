@@ -503,6 +503,24 @@ def _open_library_document(path: Path, library_dir: Path) -> Iterator[tuple[Bina
             yield source, source_stat
 
 
+@contextlib.contextmanager
+def _open_regular_file_nofollow(path: Path) -> Iterator[tuple[BinaryIO, os.stat_result]]:
+    if not hasattr(os, "O_NOFOLLOW"):
+        raise OSError("secure no-follow file access is unavailable")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    file_fd = os.open(path, flags)
+    try:
+        source = os.fdopen(file_fd, "rb")
+    except Exception:
+        os.close(file_fd)
+        raise
+    with source:
+        source_stat = os.fstat(source.fileno())
+        if not stat_module.S_ISREG(source_stat.st_mode):
+            raise OSError("path is not a regular file")
+        yield source, source_stat
+
+
 def _is_allowed_library_source_path(path: Path, library_dir: Path) -> bool:
     try:
         relative_path = path.relative_to(library_dir)
@@ -1095,25 +1113,22 @@ def _chunk_store_is_stale(index: dict[str, Any], chunks_path: Path) -> bool:
     if expected_count < 0:
         return True
     expected_sha256 = str(index.get("chunk_store_sha256") or "").strip().casefold()
-    if re.fullmatch(r"[0-9a-f]{64}", expected_sha256) is None or chunks_path.is_symlink():
+    if re.fullmatch(r"[0-9a-f]{64}", expected_sha256) is None:
         return True
     try:
-        stat = chunks_path.stat()
-    except OSError:
-        return True
-    if expected_count == 0 and stat.st_size > 0:
-        return True
-    if expected_count > 0 and stat.st_size == 0:
-        return True
-    signature_matches = (
-        int(index.get("chunk_store_size_bytes") or -1) == int(stat.st_size)
-        and int(index.get("chunk_store_mtime_ns") or -1) == int(stat.st_mtime_ns)
-        and int(index.get("chunk_store_inode") or -1) == int(stat.st_ino)
-    )
-    if signature_matches:
-        return False
-    try:
-        return _file_sha256(chunks_path).casefold() != expected_sha256
+        with _open_regular_file_nofollow(chunks_path) as (source, source_stat):
+            if expected_count == 0 and source_stat.st_size > 0:
+                return True
+            if expected_count > 0 and source_stat.st_size == 0:
+                return True
+            signature_matches = (
+                int(index.get("chunk_store_size_bytes") or -1) == int(source_stat.st_size)
+                and int(index.get("chunk_store_mtime_ns") or -1) == int(source_stat.st_mtime_ns)
+                and int(index.get("chunk_store_inode") or -1) == int(source_stat.st_ino)
+            )
+            if signature_matches:
+                return False
+            return _binary_stream_sha256(source).casefold() != expected_sha256
     except OSError:
         return True
 
@@ -1121,15 +1136,15 @@ def _chunk_store_is_stale(index: dict[str, Any], chunks_path: Path) -> bool:
 def _read_chunks(path: Path) -> list[dict[str, Any]]:
     chunks: list[dict[str, Any]] = []
     try:
-        with path.open(encoding="utf-8") as file:
-            for line in file:
+        with _open_regular_file_nofollow(path) as (source, _source_stat):
+            for line in source:
                 try:
                     payload = json.loads(line)
                 except json.JSONDecodeError:
                     continue
                 if isinstance(payload, dict):
                     chunks.append(payload)
-    except FileNotFoundError:
+    except OSError:
         return []
     return chunks
 

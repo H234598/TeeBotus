@@ -515,6 +515,40 @@ def test_bibliothekar_chunk_store_signature_fast_path_skips_hash_and_parse(tmp_p
     assert bibliothekar_module._chunk_store_is_stale(index, store.chunks_path) is False
 
 
+def test_bibliothekar_chunk_store_hashes_pinned_descriptor_after_signature_change(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "notes.txt").write_text("Pinned chunk store source.", encoding="utf-8")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+    chunk_stat = store.chunks_path.stat()
+    os.utime(
+        store.chunks_path,
+        ns=(chunk_stat.st_atime_ns, chunk_stat.st_mtime_ns + 1_000_000),
+    )
+    monkeypatch.setattr(
+        bibliothekar_module,
+        "_file_sha256",
+        lambda _path: (_ for _ in ()).throw(AssertionError("chunk store must be hashed via pinned descriptor")),
+    )
+
+    assert bibliothekar_module._chunk_store_is_stale(index, store.chunks_path) is False
+
+
+def test_bibliothekar_read_chunks_refuses_symlinked_external_store(tmp_path):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "notes.txt").write_text("Local chunk source.", encoding="utf-8")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    store.rebuild()
+    outside_chunks = tmp_path / "outside-chunks.jsonl"
+    outside_chunks.write_bytes(store.chunks_path.read_bytes())
+    store.chunks_path.unlink()
+    store.chunks_path.symlink_to(outside_chunks)
+
+    assert bibliothekar_module._read_chunks(store.chunks_path) == []
+
+
 def test_bibliothekar_index_stale_check_handles_source_disappearing_after_discovery(tmp_path, monkeypatch):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
