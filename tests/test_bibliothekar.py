@@ -1003,15 +1003,28 @@ def test_artifact_ingest_reports_backend_sync_failure_after_local_success(tmp_pa
     assert "Lokal dauerhaft" in store.select("dauerhaft gespeicherte Quelle").prompt_text
 
 
-def test_haystack_search_uses_local_store_after_backend_sync_failure(tmp_path):
+def test_haystack_search_uses_local_store_after_backend_sync_failure(tmp_path, monkeypatch):
+    now = [100.0]
+
+    class Clock:
+        @staticmethod
+        def monotonic():
+            return now[0]
+
     class ToggleWriteDocumentStore(FakeDocumentStore):
         fail_writes = False
 
+        def __init__(self):
+            super().__init__()
+            self.write_attempts = 0
+
         def write_documents(self, documents, **kwargs):
+            self.write_attempts += 1
             if self.fail_writes:
                 raise RuntimeError("qdrant unavailable")
             super().write_documents(documents, **kwargs)
 
+    monkeypatch.setattr(bibliothekar_service_module, "time", Clock, raising=False)
     store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
     store.library_dir.mkdir(parents=True)
     (store.library_dir / "old.txt").write_text("Veraltete entfernte Quelle.", encoding="utf-8")
@@ -1048,9 +1061,21 @@ def test_haystack_search_uses_local_store_after_backend_sync_failure(tmp_path):
     selection = peer_backend.search(BibliothekarQuery(text="dauerhaft gespeicherte neue Quelle", max_chunks=3))
 
     assert "Lokal dauerhaft gespeicherte neue Quelle" in selection.prompt_text
+    assert document_store.write_attempts == 2
+    now[0] += 60.0
+    retry_selection = peer_backend.search(BibliothekarQuery(text="dauerhaft gespeicherte neue Quelle", max_chunks=3))
+    repeated_selection = backend.search(BibliothekarQuery(text="dauerhaft gespeicherte neue Quelle", max_chunks=3))
+
+    assert "Lokal dauerhaft gespeicherte neue Quelle" in retry_selection.prompt_text
+    assert "Lokal dauerhaft gespeicherte neue Quelle" in repeated_selection.prompt_text
+    assert document_store.write_attempts == 3
     document_store.fail_writes = False
-    peer_backend.sync_current()
+    now[0] += 60.0
+    recovered_selection = peer_backend.search(BibliothekarQuery(text="dauerhaft gespeicherte neue Quelle", max_chunks=3))
+
     assert backend._sync_state.dirty is False
+    assert document_store.write_attempts == 4
+    assert "Lokal dauerhaft gespeicherte neue Quelle" in recovered_selection.prompt_text
 
 
 def test_haystack_sync_serializes_snapshot_capture_and_backend_write(tmp_path, monkeypatch):
