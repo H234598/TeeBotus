@@ -2164,16 +2164,18 @@ class BotTests(unittest.TestCase):
                 return OpenAIResponse("Antwort.", "resp-telegram-memory", None)
 
         def structured_runner(_prompt, schema):
-            if schema.__name__ == "MemoryCandidate":
+            if schema.__name__ == "MessageDecision":
                 return {
-                    "should_store": True,
-                    "memory_type": "preference",
-                    "text": "User bevorzugt kurze Antworten.",
-                    "sensitivity": "low",
-                    "confidence": 0.95,
+                    "intent": {"intent": "chat", "destination": "chat", "confidence": 1.0},
+                    "bibliothekar": {"should_search": False, "query": "", "confidence": 0.95, "reason_short": "keine Quellenfrage"},
+                    "memory": {
+                        "should_store": True,
+                        "memory_type": "preference",
+                        "text": "User bevorzugt kurze Antworten.",
+                        "sensitivity": "low",
+                        "confidence": 0.95,
+                    },
                 }
-            if schema.__name__ == "BibliothekarQueryDecision":
-                return {"should_search": False, "query": "", "confidence": 0.95, "reason_short": "keine Quellenfrage"}
             raise AssertionError(f"unexpected structured schema: {schema.__name__}")
 
         api = FakeAPI()

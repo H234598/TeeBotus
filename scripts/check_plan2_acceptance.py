@@ -228,6 +228,7 @@ PLAN2_TEST_PATTERNS: tuple[str, ...] = (
     "tests/test_bibliothekar.py",
     "tests/test_bibliothekar_*.py",
     "tests/test_decision_schemas.py",
+    "tests/test_message_decision.py",
     "tests/test_embedding_rebuild.py",
     "tests/test_memory_search_service.py",
     "tests/test_pydantic_decisions.py",
