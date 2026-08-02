@@ -2294,6 +2294,26 @@ def test_status_api_budget_prefers_gemini_key_ring_when_single_key_is_also_set(t
     assert "Key: GEMINI_API_KEY gesetzt" not in text
 
 
+def test_status_api_budget_recognizes_instance_scoped_openai_key(tmp_path):
+    class OpenAIClient:
+        provider_name = "litellm"
+        model = "openai/gpt-5.5"
+
+    text = build_status_reply(
+        instance_name="Demo",
+        project_root=tmp_path,
+        llm_enabled=True,
+        llm_client=OpenAIClient(),
+        bibliothekar_enabled=False,
+        env={"OPENAI_API_KEY_DEMO": "instance-key"},
+        include_admin_details=True,
+    )
+
+    assert "Key: OPENAI_API_KEY gesetzt" in text
+    assert "Key: OPENAI_API_KEY fehlt" not in text
+    assert "instance-key" not in text
+
+
 def test_status_api_budget_uses_decision_route_metadata(tmp_path):
     class DecisionRunner:
         llm_provider = "litellm"

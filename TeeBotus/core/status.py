@@ -21,6 +21,7 @@ from TeeBotus.llm.free_tier import (
     provider_is_stateful_google_gemini,
     route_uses_google_gemini,
 )
+from TeeBotus.llm.profiles import resolve_profile_api_key
 from TeeBotus.llm_client import normalize_llm_provider
 from TeeBotus.mcp_tools import DEFAULT_MCP_TOOL_POLICIES, MCPToolPolicy, resolve_mcp_tool_policies
 from TeeBotus.runtime.accounts import (
@@ -561,7 +562,13 @@ def _api_key_status_label(key_env: str, *, env: Mapping[str, str], provider: str
         if key_ring_size:
             return f"Gemini-Keyring gesetzt ({key_ring_size})"
         return f"{key_env} fehlt" if key_env else "providerabhaengig"
-    if key_env and str(env.get(key_env, "") or "").strip():
+    if key_env and resolve_profile_api_key(
+        env,
+        key_env,
+        provider=provider,
+        model=model,
+        instance_name=instance_name,
+    ):
         return f"{key_env} gesetzt"
     if not key_env:
         return "providerabhaengig"
