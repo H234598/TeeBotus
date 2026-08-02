@@ -275,3 +275,44 @@ def test_teebotus_systemd_enable_runs_user_systemctl(monkeypatch, tmp_path: Path
         ["systemctl", "--user", "daemon-reload"],
         ["systemctl", "--user", "enable", "--now", "teebotus.service"],
     ]
+
+
+def test_teebotus_systemd_install_replaces_target_symlink_without_following_it(monkeypatch, tmp_path: Path) -> None:
+    user_dir = tmp_path / ".config" / "systemd" / "user"
+    user_dir.mkdir(parents=True)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep\n", encoding="utf-8")
+    target = user_dir / "teebotus.service"
+    target.symlink_to(victim)
+    monkeypatch.setattr("TeeBotus.systemd.Path.home", lambda: tmp_path)
+
+    result = main(["--repo-root", str(tmp_path)])
+
+    assert result == 0
+    assert victim.read_text(encoding="utf-8") == "keep\n"
+    assert target.is_file()
+    assert not target.is_symlink()
+    assert "ExecStart=" in target.read_text(encoding="utf-8")
+
+
+def test_teebotus_systemd_install_keeps_previous_unit_when_replace_fails(monkeypatch, tmp_path: Path) -> None:
+    user_dir = tmp_path / ".config" / "systemd" / "user"
+    user_dir.mkdir(parents=True)
+    target = user_dir / "teebotus.service"
+    target.write_text("old-unit\n", encoding="utf-8")
+    monkeypatch.setattr("TeeBotus.systemd.Path.home", lambda: tmp_path)
+
+    def fail_replace(_source, _target):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr("TeeBotus.systemd.os.replace", fail_replace)
+
+    try:
+        main(["--repo-root", str(tmp_path)])
+    except OSError as exc:
+        assert "replace failed" in str(exc)
+    else:
+        raise AssertionError("expected atomic replace failure")
+
+    assert target.read_text(encoding="utf-8") == "old-unit\n"
+    assert list(user_dir.glob(".teebotus.service.*.tmp")) == []

@@ -4,6 +4,7 @@ import argparse
 import os
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -58,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     user_dir = Path.home() / ".config" / "systemd" / "user"
     user_dir.mkdir(parents=True, exist_ok=True)
     target = user_dir / unit.service_name
-    target.write_text(unit.service_text, encoding="utf-8")
+    _write_unit_file(target, unit.service_text)
     print(f"wrote {target}")
     if args.enable:
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
@@ -172,6 +173,20 @@ def _check_env_file_permissions(path: Path) -> int:
         print(f"EnvironmentFile permission check failed for {path}: mode={mode:03o} expected=600-or-stricter", file=sys.stderr)
         return 1
     return 0
+
+
+def _write_unit_file(path: Path, text: str) -> None:
+    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _service_name(value: str) -> str:
