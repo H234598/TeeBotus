@@ -1254,6 +1254,50 @@ def test_haystack_backend_custom_document_store_write_avoids_haystack_policy_imp
     assert [document.meta["relative_path"] for document in document_store.documents] == ["therapie.txt"]
 
 
+def test_haystack_backend_does_not_retry_runtime_write_failure_without_policy(tmp_path, monkeypatch):
+    class RuntimeFailingStore:
+        __module__ = "haystack_integrations.document_stores.fake"
+
+        def __init__(self):
+            self.write_attempts = 0
+
+        def write_documents(self, _documents, **_kwargs):
+            self.write_attempts += 1
+            raise RuntimeError("qdrant unavailable")
+
+    monkeypatch.setattr(bibliothekar_service_module, "_HAYSTACK_DUPLICATE_POLICY_OVERWRITE", object())
+    document_store = RuntimeFailingStore()
+    backend = HaystackBibliothekarBackend(instance_name="Depressionsbot", instances_dir=tmp_path / "instances")
+
+    try:
+        backend._write_documents(document_store, [object()])
+    except RuntimeError as exc:
+        assert str(exc) == "qdrant unavailable"
+    else:
+        raise AssertionError("runtime write failure must remain observable")
+
+    assert document_store.write_attempts == 1
+
+
+def test_haystack_backend_retries_only_policy_signature_mismatch(tmp_path, monkeypatch):
+    class SignatureRejectingStore:
+        __module__ = "haystack_integrations.document_stores.fake"
+
+        def __init__(self):
+            self.write_attempts = 0
+
+        def write_documents(self, _documents):
+            self.write_attempts += 1
+
+    monkeypatch.setattr(bibliothekar_service_module, "_HAYSTACK_DUPLICATE_POLICY_OVERWRITE", object())
+    document_store = SignatureRejectingStore()
+    backend = HaystackBibliothekarBackend(instance_name="Depressionsbot", instances_dir=tmp_path / "instances")
+
+    backend._write_documents(document_store, [object()])
+
+    assert document_store.write_attempts == 1
+
+
 def test_haystack_backend_preserves_plan2_metadata_roundtrip(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

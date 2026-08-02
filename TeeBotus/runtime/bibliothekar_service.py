@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import json
 import threading
 import time
@@ -333,13 +334,20 @@ class HaystackBibliothekarBackend:
             return document_class(content=str(chunk.get("text", "")), meta=meta)
 
     def _write_documents(self, document_store: Any, documents: list[Any]) -> None:
+        write_documents = document_store.write_documents
         if not _document_store_needs_haystack_duplicate_policy(document_store):
-            document_store.write_documents(documents)
+            write_documents(documents)
             return
         try:
-            document_store.write_documents(documents, policy=_haystack_duplicate_policy_overwrite())
-        except Exception:
-            document_store.write_documents(documents)
+            parameters = inspect.signature(write_documents).parameters.values()
+        except (TypeError, ValueError):
+            accepts_policy = True
+        else:
+            accepts_policy = any(parameter.name == "policy" or parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters)
+        if accepts_policy:
+            write_documents(documents, policy=_haystack_duplicate_policy_overwrite())
+        else:
+            write_documents(documents)
 
     def _delete_stale_documents(self, document_store: Any, *, current_ids: set[str]) -> None:
         existing = self._existing_documents_for_cleanup(document_store)
