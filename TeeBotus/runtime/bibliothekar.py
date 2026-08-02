@@ -32,7 +32,7 @@ LIBRARY_META_DIRNAME = ".bibliothekar"
 LIBRARY_INDEX_FILENAME = "index.json"
 LIBRARY_CHUNKS_FILENAME = "chunks.jsonl"
 LIBRARY_LOCK_FILENAME = "storage.lock"
-LIBRARY_SCHEMA_VERSION = 4
+LIBRARY_SCHEMA_VERSION = 5
 LIBRARY_STAGING_DIRNAMES = frozenset({"inbox", "accepted", "quarantine", "rejected"})
 HARVEST_MANIFEST_FILENAME = "harvest_manifest.jsonl"
 DEFAULT_EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
@@ -410,6 +410,7 @@ class BibliothekarStore:
             "chunk_store_sha256": chunk_store_digest.hexdigest(),
             "chunk_store_size_bytes": int(chunk_store_stat.st_size),
             "chunk_store_mtime_ns": int(chunk_store_stat.st_mtime_ns),
+            "chunk_store_ctime_ns": int(chunk_store_stat.st_ctime_ns),
             "chunk_store_inode": int(chunk_store_stat.st_ino),
             "chunk_count": chunk_count,
             "categories": dict(sorted(category_counts.items(), key=lambda item: item[1], reverse=True)),
@@ -1209,6 +1210,7 @@ def _chunk_store_is_stale(index: dict[str, Any], chunks_path: Path) -> bool:
             signature_matches = (
                 _index_integer(index.get("chunk_store_size_bytes", -1)) == int(source_stat.st_size)
                 and _index_integer(index.get("chunk_store_mtime_ns", -1)) == int(source_stat.st_mtime_ns)
+                and _index_integer(index.get("chunk_store_ctime_ns", -1)) == int(source_stat.st_ctime_ns)
                 and _index_integer(index.get("chunk_store_inode", -1)) == int(source_stat.st_ino)
             )
             if signature_matches:

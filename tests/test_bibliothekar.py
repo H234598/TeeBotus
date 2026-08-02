@@ -632,6 +632,28 @@ def test_bibliothekar_chunk_store_hashes_pinned_descriptor_after_signature_chang
     assert bibliothekar_module._chunk_store_is_stale(index, store.chunks_path) is False
 
 
+def test_bibliothekar_chunk_store_detects_same_size_rewrite_with_restored_mtime(tmp_path):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "notes.txt").write_text("Integrity source generation.", encoding="utf-8")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+    original = store.chunks_path.read_bytes()
+    original_stat = store.chunks_path.stat()
+    modified = original.replace(b"Integrity", b"integrity", 1)
+    assert modified != original
+    assert len(modified) == len(original)
+
+    store.chunks_path.write_bytes(modified)
+    os.utime(store.chunks_path, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+    modified_stat = store.chunks_path.stat()
+    assert modified_stat.st_size == original_stat.st_size
+    assert modified_stat.st_ino == original_stat.st_ino
+    assert modified_stat.st_mtime_ns == original_stat.st_mtime_ns
+
+    assert bibliothekar_module._chunk_store_is_stale(index, store.chunks_path) is True
+
+
 def test_bibliothekar_read_chunks_refuses_symlinked_external_store(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
