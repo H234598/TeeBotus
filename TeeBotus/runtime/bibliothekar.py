@@ -711,11 +711,17 @@ def _harvest_source_metadata_from_rows(
         accepted_by_key[(sha256, _manifest_path_key(accepted_path))] = accepted_metadata
         accepted_by_hash[sha256] = accepted_metadata
     metadata: dict[str, dict[str, Any]] = {}
+    promoted_hash_matches: dict[tuple[str, str], bool] = {}
     for sha256, promoted_text, source_value in promoted_rows:
         promoted_path = _manifest_library_path(library_dir, promoted_text)
         if promoted_path is None:
             continue
-        if not _manifest_file_matches_sha256(promoted_path, sha256):
+        hash_match_key = (_manifest_path_key(promoted_path), sha256)
+        matches_hash = promoted_hash_matches.get(hash_match_key)
+        if matches_hash is None:
+            matches_hash = _manifest_file_matches_sha256(promoted_path, sha256)
+            promoted_hash_matches[hash_match_key] = matches_hash
+        if not matches_hash:
             continue
         source_path = _manifest_library_path(library_dir, source_value, "accepted")
         accepted = (

@@ -1634,6 +1634,39 @@ def test_bibliothekar_harvest_manifest_rejects_ambiguous_ingest_flag(tmp_path, m
     assert bibliothekar_module._harvest_source_metadata_from_rows(library_dir, rows) == {}
 
 
+def test_bibliothekar_harvest_manifest_hashes_duplicate_promotions_once(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    accepted_path = library_dir / "accepted" / "therapie.txt"
+    promoted_path = library_dir / "books" / "therapie.txt"
+    sha256 = "a" * 64
+    accepted_row = {
+        "accepted_for_ingest": True,
+        "route": "accepted",
+        "sha256": sha256,
+        "stored_path": str(accepted_path),
+    }
+    promoted_row = {
+        "event": "promoted",
+        "sha256": sha256,
+        "source_path": str(accepted_path),
+        "stored_path": str(promoted_path),
+    }
+    hash_checks: list[tuple[Path, str]] = []
+
+    def record_hash_check(path: Path, expected_sha256: str) -> bool:
+        hash_checks.append((path, expected_sha256))
+        return True
+
+    monkeypatch.setattr(bibliothekar_module, "_manifest_file_matches_sha256", record_hash_check)
+
+    bibliothekar_module._harvest_source_metadata_from_rows(
+        library_dir,
+        [accepted_row, promoted_row, dict(promoted_row), dict(promoted_row)],
+    )
+
+    assert hash_checks == [(promoted_path, sha256)]
+
+
 def test_bibliothekar_harvest_manifest_ignores_metadata_when_promoted_file_hash_changed(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     book_dir = library_dir / "books"
