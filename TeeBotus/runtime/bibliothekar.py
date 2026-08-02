@@ -362,8 +362,8 @@ class BibliothekarStore:
             "topics": _top_keywords(" ".join(" ".join(chunk.get("topics", [])) for chunk in chunks), limit=48),
         }
         _write_json(self.index_path, index)
-        chunk_text = "".join(json.dumps(chunk, ensure_ascii=False, sort_keys=True) + "\n" for chunk in chunks)
-        _write_text_atomically(self.chunks_path, chunk_text)
+        chunk_lines = (json.dumps(chunk, ensure_ascii=False, sort_keys=True) + "\n" for chunk in chunks)
+        _write_text_atomically(self.chunks_path, chunk_lines)
         return index
 
 
@@ -1115,13 +1115,16 @@ def _write_json(path: Path, data: dict[str, Any]) -> None:
     _write_text_atomically(path, json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
 
 
-def _write_text_atomically(path: Path, text: str) -> None:
+def _write_text_atomically(path: Path, text: str | Iterable[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_name = ""
     try:
         descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
         with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            file.write(text)
+            if isinstance(text, str):
+                file.write(text)
+            else:
+                file.writelines(text)
             file.flush()
             os.fsync(file.fileno())
         os.replace(temporary_name, path)

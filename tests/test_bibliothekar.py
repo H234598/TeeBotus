@@ -335,6 +335,29 @@ def test_bibliothekar_selection_waits_for_atomic_rebuild_snapshot(tmp_path, monk
     assert "Beta source text." in selection_result["prompt"]
 
 
+def test_bibliothekar_rebuild_streams_chunk_jsonl_to_atomic_writer(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "large.txt").write_text("Bibliothekar Streaming Inhalt. " * 500, encoding="utf-8")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    original_write_text_atomically = bibliothekar_module._write_text_atomically
+    chunk_writes = 0
+
+    def require_streaming_chunk_lines(path, text):
+        nonlocal chunk_writes
+        if path == store.chunks_path:
+            chunk_writes += 1
+            assert not isinstance(text, str)
+        original_write_text_atomically(path, text)
+
+    monkeypatch.setattr(bibliothekar_module, "_write_text_atomically", require_streaming_chunk_lines)
+
+    index = store.rebuild()
+
+    assert chunk_writes == 1
+    assert len(store.chunks_path.read_text(encoding="utf-8").splitlines()) == index["chunk_count"]
+
+
 def test_bibliothekar_rebuilds_nonempty_chunk_store_for_zero_chunk_index(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
