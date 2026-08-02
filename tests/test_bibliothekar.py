@@ -318,6 +318,21 @@ def test_bibliothekar_rebuilds_legacy_schema_without_plan2_metadata(tmp_path):
     assert payload["selected_library_chunks"][0]["source_id"].startswith("sha256:")
 
 
+def test_bibliothekar_ensure_rebuilds_existing_stale_index(tmp_path):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "therapie.txt").write_text("Depression Therapie Aktivierung.", encoding="utf-8")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+    index["schema_version"] = 1
+    store.index_path.write_text(json.dumps(index, ensure_ascii=False), encoding="utf-8")
+
+    store.ensure()
+
+    rebuilt = json.loads(store.index_path.read_text(encoding="utf-8"))
+    assert rebuilt["schema_version"] == LIBRARY_SCHEMA_VERSION
+
+
 def test_bibliothekar_index_stale_check_rejects_malformed_numeric_metadata(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

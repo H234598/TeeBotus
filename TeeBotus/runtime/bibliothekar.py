@@ -222,9 +222,7 @@ class BibliothekarStore:
 
     def ensure(self) -> Path:
         with self._storage_lock():
-            self.library_dir.mkdir(parents=True, exist_ok=True)
-            if not self.index_path.exists():
-                self._rebuild_unlocked()
+            self._ensure_current_unlocked()
         return self.library_dir
 
     def ingest_markdown_artifact(
