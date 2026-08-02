@@ -1442,7 +1442,8 @@ class BotTests(unittest.TestCase):
             reply = api.sent_messages[0][1]
             self.assertIn("Depressionsbot Status:", reply)
             self.assertIn("- Laufzeit: laeuft", reply)
-            self.assertIn(f"- Version: {__version__} Commits https://github.com/H234598/TeeBotus/commits/main", reply)
+            self.assertIn(f"- Version: {__version__}", reply)
+            self.assertNotIn("Commits", reply)
             self.assertNotIn("Commits:", reply)
             self.assertNotIn("Wirt", reply)
             self.assertIn("- Nutzermemory:", reply)
@@ -1504,6 +1505,7 @@ class BotTests(unittest.TestCase):
             )
 
             self.assertIn("[API, Limits und Kosten]", reply)
+            self.assertIn(f"- Version: {__version__} Commits https://github.com/H234598/TeeBotus/commits/main", reply)
             self.assertIn("[Projekt-History]", reply)
             self.assertIn("MCP Tools", reply)
 

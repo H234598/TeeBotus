@@ -1983,9 +1983,10 @@ def test_engine_status_uses_core_status_before_configured_commands(tmp_path, mon
 
     assert len(actions) == 1
     assert "Depressionsbot Status:" in actions[0].text
-    assert f"- Version: {__version__} Commits https://github.com/H234598/TeeBotus/commits/main" in actions[0].text
+    assert f"- Version: {__version__}" in actions[0].text
+    assert "Commits" not in actions[0].text
     assert actions[0].text_mode == "html"
-    assert '<a href="https://github.com/H234598/TeeBotus/commits/main">Commits</a>' in actions[0].formatted_text
+    assert '<a href="https://github.com/H234598/TeeBotus/commits/main">Commits</a>' not in actions[0].formatted_text
     assert "Commits:" not in actions[0].text
     assert "Wirt" not in actions[0].text
     assert "Proactive Agent" in actions[0].text
@@ -2101,6 +2102,7 @@ def test_status_reports_codex_history_queue_and_failures(tmp_path):
         include_admin_details=True,
     )
 
+    assert f"- Version: {__version__} Commits https://github.com/H234598/TeeBotus/commits/main" in text
     assert "[Projekt-History]" in text
     assert (
         "- Codex-History: status=warning queued=1 failed=1 total=2 "
@@ -2121,6 +2123,8 @@ def test_engine_status_shows_admin_details_to_runtime_admin(tmp_path, monkeypatc
     actions = engine.process(event(identity, "/status"))
 
     assert len(actions) == 1
+    assert f"- Version: {__version__} Commits https://github.com/H234598/TeeBotus/commits/main" in actions[0].text
+    assert '<a href="https://github.com/H234598/TeeBotus/commits/main">Commits</a>' in actions[0].formatted_text
     assert "[API, Limits und Kosten]" in actions[0].text
     assert "[Projekt-History]" in actions[0].text
     assert "MCP Tools" in actions[0].text

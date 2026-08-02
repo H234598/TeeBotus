@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 from datetime import datetime, timezone
+from html import escape
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -163,14 +164,16 @@ def build_status_reply(
         fallback_directory=account_dir,
     )
     encryption_status = memory_encryption_status(account_dir, account_store=account_store, account_id=resolved_account_id)
-    commit_history_url = github_commit_history_url(project_root)
     status_name = _status_display_name(instance_name)
+    version_line = f"- Version: {__version__}"
+    if include_admin_details:
+        version_line = f"{version_line} Commits {github_commit_history_url(project_root)}"
     lines = [
         f"{status_name} Status:",
         "",
         "[System]",
         "- Laufzeit: laeuft",
-        f"- Version: {__version__} Commits {commit_history_url}",
+        version_line,
         "",
         "[Aktive LLMs]",
         *_llm_category_status_lines(
@@ -246,6 +249,8 @@ def build_status_reply(
 
 
 def build_status_reply_html(text: str, *, project_root: Path) -> str:
+    if " Commits " not in text:
+        return escape(str(text or ""))
     return html_with_single_link(
         text,
         label="Commits",
