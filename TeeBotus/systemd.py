@@ -57,6 +57,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"# {unit.service_name}")
         print(unit.service_text, end="")
         return 0
+    env_path = _env_path(Path(args.repo_root).expanduser().resolve(), args.env_file)
+    if _check_env_file_permissions(env_path) != 0:
+        return 1
     user_dir = Path.home() / ".config" / "systemd" / "user"
     user_dir.mkdir(parents=True, exist_ok=True)
     target = user_dir / unit.service_name

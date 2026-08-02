@@ -6,6 +6,13 @@ from pathlib import Path
 from TeeBotus.systemd import main, render_teebotus_systemd_unit
 
 
+def _write_private_env(repo_root: Path) -> Path:
+    path = repo_root / ".env"
+    path.write_text("KEY=value\n", encoding="utf-8")
+    path.chmod(0o600)
+    return path
+
+
 def test_render_teebotus_systemd_unit_matches_plan2_shape(tmp_path: Path) -> None:
     unit = render_teebotus_systemd_unit(repo_root=tmp_path)
 
@@ -287,6 +294,13 @@ def test_teebotus_systemd_cli_reports_invalid_render_options_without_traceback(t
     assert "Traceback" not in captured.err
 
 
+def test_teebotus_systemd_install_refuses_missing_env_file(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("TeeBotus.systemd.Path.home", lambda: tmp_path)
+
+    assert main(["--repo-root", str(tmp_path)]) == 1
+    assert not (tmp_path / ".config" / "systemd" / "user" / "teebotus.service").exists()
+
+
 def test_teebotus_systemd_env_file_permission_check(tmp_path: Path, capsys) -> None:
     env_file = tmp_path / ".env"
 
@@ -317,6 +331,7 @@ def test_teebotus_systemd_env_file_permission_check(tmp_path: Path, capsys) -> N
 
 def test_teebotus_systemd_enable_runs_user_systemctl(monkeypatch, tmp_path: Path) -> None:
     calls: list[list[str]] = []
+    _write_private_env(tmp_path)
 
     def fake_run(command, check=False, **_kwargs):
         calls.append(list(command))
@@ -336,6 +351,7 @@ def test_teebotus_systemd_enable_runs_user_systemctl(monkeypatch, tmp_path: Path
 
 
 def test_teebotus_systemd_install_replaces_target_symlink_without_following_it(monkeypatch, tmp_path: Path) -> None:
+    _write_private_env(tmp_path)
     user_dir = tmp_path / ".config" / "systemd" / "user"
     user_dir.mkdir(parents=True)
     victim = tmp_path / "victim.txt"
@@ -354,6 +370,7 @@ def test_teebotus_systemd_install_replaces_target_symlink_without_following_it(m
 
 
 def test_teebotus_systemd_install_keeps_previous_unit_when_replace_fails(monkeypatch, tmp_path: Path) -> None:
+    _write_private_env(tmp_path)
     user_dir = tmp_path / ".config" / "systemd" / "user"
     user_dir.mkdir(parents=True)
     target = user_dir / "teebotus.service"
