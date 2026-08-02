@@ -35,7 +35,7 @@ from TeeBotus.core.export import ExportError, SUPPORTED_EXPORT_FORMATS, export_a
 from TeeBotus.core.registration import RegistrationAction, parse_registration_intent, redact_registration_secrets
 from TeeBotus.core.program_history import build_program_history_reply, build_program_history_reply_html
 from TeeBotus.core.status import STATUS_COMMAND_ALIASES, build_status_reply, build_status_reply_html
-from TeeBotus.decisions import MemoryCandidate, MessageDecision, decide_crisis_location_context, decide_executive_occupation, decide_message, is_executive_occupation_candidate
+from TeeBotus.decisions import MemoryCandidate, MessageDecision, decide_crisis_location_context, decide_executive_occupation, decide_message, is_executive_occupation_candidate, parse_message_decision
 from TeeBotus.handlers import ADMIN_FORBIDDEN_TEXT, build_reply, is_admin_help_request, is_program_history_candidate, is_program_history_request
 from TeeBotus.instructions import BotInstructions, render_template
 from TeeBotus.llm.capabilities import LLMCapabilities
@@ -741,7 +741,16 @@ class TeeBotusEngine:
         if youtube_candidate or is_program_history_candidate(text):
             resolve_message_decision()
         if youtube_candidate and (message_decision is None or message_decision.intent.intent == "youtube_transcript"):
-            return EngineResult(result.account_id, self._youtube_transcript_actions(event, result.account_id, instructions), handled=True)
+            return EngineResult(
+                result.account_id,
+                self._youtube_transcript_actions(
+                    event,
+                    result.account_id,
+                    instructions,
+                    message_decision=message_decision,
+                ),
+                handled=True,
+            )
         if message_decision is not None and message_decision.intent.intent == "program_history":
             history_text = build_program_history_reply(self.project_root)
             return EngineResult(
@@ -2818,7 +2827,16 @@ class TeeBotusEngine:
             return [SendText(event.chat_id, "Ich konnte deine Sprechweisen-Einstellung gerade nicht speichern.")]
         return [SendText(event.chat_id, result.reply_text, track=False)]
 
-    def _youtube_transcript_actions(self, event: IncomingEvent, account_id: str, instructions: BotInstructions) -> list[OutgoingAction]:
+    def _youtube_transcript_actions(
+        self,
+        event: IncomingEvent,
+        account_id: str,
+        instructions: BotInstructions,
+        *,
+        user_text: str | None = None,
+        message_decision: MessageDecision | None = None,
+    ) -> list[OutgoingAction]:
+        request_text = user_text or event.text
         url = _extract_youtube_url(event.text)
         if not url:
             try:
@@ -2826,28 +2844,71 @@ class TeeBotusEngine:
                     event.instance,
                     account_id,
                     YOUTUBE_LINK_FLOW,
-                    {"chat_id": event.chat_id, "channel": event.channel, "identity_key": event.identity_key},
+                    {
+                        "chat_id": event.chat_id,
+                        "channel": event.channel,
+                        "identity_key": event.identity_key,
+                        "original_text": request_text,
+                        "message_decision": message_decision.model_dump(mode="json") if message_decision is not None else None,
+                    },
                     conversation_scope=_pending_flow_conversation_scope(event),
                 )
             except Exception:  # noqa: BLE001 - link follow-up must not be promised without persisted state.
                 LOGGER.exception("YouTube link pending-state setup failed instance=%s account=%s", event.instance, account_id)
                 return [SendText(event.chat_id, "YouTube-Transkript konnte gerade nicht vorbereitet werden.", track=False)]
             reply = "Schick mir bitte den YouTube-Link, den ich transkribieren soll."
-            self._remember_youtube_interaction(event, account_id, instructions, event.text, reply)
+            self._remember_youtube_interaction(
+                event,
+                account_id,
+                instructions,
+                request_text,
+                reply,
+                message_decision=message_decision,
+            )
             return [SendText(event.chat_id, reply)]
         try:
             transcript, source = transcribe_youtube_video(url, local_allowed=False, instance_name=event.instance)
         except YouTubeTranscriptError as exc:
             if exc.needs_local_transcription:
-                return self._youtube_local_transcript_actions(event, account_id, instructions, url)
+                return self._youtube_local_transcript_actions(
+                    event,
+                    account_id,
+                    instructions,
+                    url,
+                    user_text=request_text,
+                    message_decision=message_decision,
+                )
             reply = f"YouTube-Transkript fehlgeschlagen: {exc}"
-            self._remember_youtube_interaction(event, account_id, instructions, event.text, reply)
+            self._remember_youtube_interaction(
+                event,
+                account_id,
+                instructions,
+                request_text,
+                reply,
+                message_decision=message_decision,
+            )
             return [SendText(event.chat_id, reply)]
         except (TimeoutError, TimeoutExpired) as exc:
             reply = f"YouTube-Transkript fehlgeschlagen: Timeout bei der Transkription ({exc})."
-            self._remember_youtube_interaction(event, account_id, instructions, event.text, reply)
+            self._remember_youtube_interaction(
+                event,
+                account_id,
+                instructions,
+                request_text,
+                reply,
+                message_decision=message_decision,
+            )
             return [SendText(event.chat_id, reply)]
-        return self._youtube_transcript_reply_actions(event, account_id, instructions, url, transcript, source)
+        return self._youtube_transcript_reply_actions(
+            event,
+            account_id,
+            instructions,
+            url,
+            transcript,
+            source,
+            user_text=request_text,
+            message_decision=message_decision,
+        )
 
     def _pending_youtube_actions(self, event: IncomingEvent, account_id: str, instructions: BotInstructions) -> list[OutgoingAction] | None:
         try:
@@ -2876,7 +2937,13 @@ class TeeBotusEngine:
                 if popped is None:
                     LOGGER.error("YouTube link pending state disappeared before follow-up instance=%s account=%s", event.instance, account_id)
                     return [SendText(event.chat_id, YOUTUBE_PENDING_STATE_ERROR, track=False)]
-                return self._youtube_transcript_actions(event, account_id, instructions)
+                return self._youtube_transcript_actions(
+                    event,
+                    account_id,
+                    instructions,
+                    user_text=str(pending_link.get("original_text") or event.text),
+                    message_decision=_pending_message_decision(pending_link),
+                )
         try:
             pending_options = self.state.get_pending_flow(
                 event.instance,
@@ -2939,6 +3006,7 @@ class TeeBotusEngine:
                 live_enabled=live_enabled,
                 llm_enabled=llm_enabled,
                 user_text=original_text,
+                message_decision=_pending_message_decision(pending_options),
             )
         return None
 
@@ -2948,12 +3016,16 @@ class TeeBotusEngine:
         account_id: str,
         instructions: BotInstructions,
         url: str,
+        *,
+        user_text: str | None = None,
+        message_decision: MessageDecision | None = None,
     ) -> list[OutgoingAction]:
-        live_enabled, llm_enabled = _parse_youtube_local_options(event.text, instance_name=event.instance)
+        request_text = user_text or event.text
+        live_enabled, llm_enabled = _parse_youtube_local_options(request_text, instance_name=event.instance)
         if live_enabled is None or llm_enabled is None:
-            inferred_options = self._infer_youtube_local_options_with_llm(event.text, instructions)
+            inferred_options = self._infer_youtube_local_options_with_llm(request_text, instructions)
             if inferred_options is not None:
-                _record_youtube_parser_miss(event.instance, event.text, (live_enabled, llm_enabled), inferred_options, "engine-initial-request")
+                _record_youtube_parser_miss(event.instance, request_text, (live_enabled, llm_enabled), inferred_options, "engine-initial-request")
                 live_enabled = live_enabled if live_enabled is not None else inferred_options[0]
                 llm_enabled = llm_enabled if llm_enabled is not None else inferred_options[1]
         live_enabled, llm_enabled = _default_youtube_local_options(live_enabled, llm_enabled)
@@ -2964,7 +3036,8 @@ class TeeBotusEngine:
             url,
             live_enabled=live_enabled,
             llm_enabled=llm_enabled,
-            user_text=event.text,
+            user_text=request_text,
+            message_decision=message_decision,
         )
 
     def _youtube_run_local_transcript_actions(
@@ -2977,6 +3050,7 @@ class TeeBotusEngine:
         live_enabled: bool,
         llm_enabled: bool,
         user_text: str,
+        message_decision: MessageDecision | None = None,
     ) -> list[OutgoingAction]:
         if self.youtube_job_runner is not None and self.background_action_dispatcher is not None:
             job_event = event.with_account(account_id)
@@ -2990,6 +3064,7 @@ class TeeBotusEngine:
                         live_enabled=live_enabled,
                         llm_enabled=llm_enabled,
                         user_text=user_text,
+                        message_decision=message_decision,
                     )
                 )
             except Exception:  # noqa: BLE001 - do not claim a background job started when submission failed.
@@ -2998,7 +3073,14 @@ class TeeBotusEngine:
             reply = "Lokale YouTube-Transkription gestartet. Ich melde mich, sobald sie fertig ist."
             if live_enabled:
                 reply += " Live-Ausgabe ist aktiviert."
-            self._remember_youtube_interaction(event, account_id, instructions, user_text, reply)
+            if message_decision is None:
+                self._remember_youtube_interaction(
+                    event,
+                    account_id,
+                    instructions,
+                    user_text,
+                    reply,
+                )
             return [SendText(event.chat_id, reply)]
         return self._build_youtube_local_transcript_result_actions(
             event,
@@ -3010,6 +3092,7 @@ class TeeBotusEngine:
             user_text=user_text,
             live_callback=None,
             remember_result=True,
+            message_decision=message_decision,
         )
 
     def _run_youtube_local_transcript_job(
@@ -3022,6 +3105,7 @@ class TeeBotusEngine:
         live_enabled: bool,
         llm_enabled: bool,
         user_text: str,
+        message_decision: MessageDecision | None = None,
     ) -> None:
         live_callback = self._youtube_live_action_callback(event) if live_enabled else None
         memory_event = replace(event, event_id=f"{event.event_id}:youtube-background-result")
@@ -3035,6 +3119,7 @@ class TeeBotusEngine:
             user_text=user_text,
             live_callback=live_callback,
             remember_result=True,
+            message_decision=message_decision,
         )
         if self.background_action_dispatcher is not None:
             self.background_action_dispatcher(event, actions)
@@ -3065,22 +3150,53 @@ class TeeBotusEngine:
         user_text: str,
         live_callback: Callable[..., object] | None,
         remember_result: bool = True,
+        message_decision: MessageDecision | None = None,
     ) -> list[OutgoingAction]:
         try:
             transcript, source = transcribe_youtube_video(url, local_allowed=True, live_callback=live_callback, instance_name=event.instance)
         except YouTubeTranscriptError as exc:
             reply = f"YouTube-Transkript fehlgeschlagen: {exc}"
-            self._remember_youtube_interaction(event, account_id, instructions, user_text, reply)
+            self._remember_youtube_interaction(
+                event,
+                account_id,
+                instructions,
+                user_text,
+                reply,
+                message_decision=message_decision,
+            )
             return [SendText(event.chat_id, reply)]
         except (TimeoutError, TimeoutExpired) as exc:
             reply = f"YouTube-Transkript fehlgeschlagen: Timeout bei der Transkription ({exc})."
-            self._remember_youtube_interaction(event, account_id, instructions, user_text, reply)
+            self._remember_youtube_interaction(
+                event,
+                account_id,
+                instructions,
+                user_text,
+                reply,
+                message_decision=message_decision,
+            )
             return [SendText(event.chat_id, reply)]
         if llm_enabled:
-            return self._youtube_transcript_reply_actions(event, account_id, instructions, url, transcript, source, user_text=user_text)
+            return self._youtube_transcript_reply_actions(
+                event,
+                account_id,
+                instructions,
+                url,
+                transcript,
+                source,
+                user_text=user_text,
+                message_decision=message_decision,
+            )
         reply = f"YouTube-Transkript ({source}):\n\n{transcript}"
         if remember_result:
-            self._remember_youtube_interaction(event, account_id, instructions, user_text, reply)
+            self._remember_youtube_interaction(
+                event,
+                account_id,
+                instructions,
+                user_text,
+                reply,
+                message_decision=message_decision,
+            )
         return [SendTyping(event.chat_id), SendText(event.chat_id, reply)]
 
     def _youtube_transcript_reply_actions(
@@ -3092,17 +3208,39 @@ class TeeBotusEngine:
         transcript: str,
         source: str,
         user_text: str | None = None,
+        message_decision: MessageDecision | None = None,
     ) -> list[OutgoingAction]:
         if not self._text_llm_enabled(instructions):
             reply = f"YouTube-Transkript ({source}):\n\n{transcript}"
-            self._remember_youtube_interaction(event, account_id, instructions, user_text or event.text, reply)
+            self._remember_youtube_interaction(
+                event,
+                account_id,
+                instructions,
+                user_text or event.text,
+                reply,
+                message_decision=message_decision,
+            )
             return [SendTyping(event.chat_id), SendText(event.chat_id, reply)]
         if self.llm_client is None:
-            self._remember_youtube_interaction(event, account_id, instructions, user_text or event.text, instructions.llm_missing_key)
+            self._remember_youtube_interaction(
+                event,
+                account_id,
+                instructions,
+                user_text or event.text,
+                instructions.llm_missing_key,
+                message_decision=message_decision,
+            )
             return [SendTyping(event.chat_id), SendText(event.chat_id, instructions.llm_missing_key)]
         create_reply = getattr(self.llm_client, "create_reply", None)
         if not callable(create_reply):
-            self._remember_youtube_interaction(event, account_id, instructions, user_text or event.text, instructions.llm_error)
+            self._remember_youtube_interaction(
+                event,
+                account_id,
+                instructions,
+                user_text or event.text,
+                instructions.llm_error,
+                message_decision=message_decision,
+            )
             return [SendTyping(event.chat_id), SendText(event.chat_id, instructions.llm_error)]
         try:
             conversation_scope = _llm_conversation_scope(event)
@@ -3114,7 +3252,8 @@ class TeeBotusEngine:
                 self.bibliothekar_store,
                 instructions,
                 pipeline_text,
-                structured_decision_runner=self.structured_decision_runner,
+                structured_decision_runner=self.structured_decision_runner if message_decision is not None else None,
+                message_decision=message_decision,
             )
             llm_input = _build_openai_user_input(
                 event.with_account(account_id),
@@ -3177,11 +3316,25 @@ class TeeBotusEngine:
                     ),
                 )
         except (OpenAIAPIError, LLMAPIError):
-            self._remember_youtube_interaction(event, account_id, instructions, user_text or event.text, instructions.llm_error)
+            self._remember_youtube_interaction(
+                event,
+                account_id,
+                instructions,
+                user_text or event.text,
+                instructions.llm_error,
+                message_decision=message_decision,
+            )
             return [SendTyping(event.chat_id), SendText(event.chat_id, instructions.llm_error)]
         except Exception:  # noqa: BLE001 - provider adapters must not abort the YouTube message loop.
             LOGGER.exception("YouTube LLM pipeline failed unexpectedly instance=%s event=%s", event.instance, event.event_id)
-            self._remember_youtube_interaction(event, account_id, instructions, user_text or event.text, instructions.llm_error)
+            self._remember_youtube_interaction(
+                event,
+                account_id,
+                instructions,
+                user_text or event.text,
+                instructions.llm_error,
+                message_decision=message_decision,
+            )
             return [SendTyping(event.chat_id), SendText(event.chat_id, instructions.llm_error)]
         try:
             response_id = _persistable_previous_response_id(response)
@@ -3200,11 +3353,25 @@ class TeeBotusEngine:
             LOGGER.exception("YouTube LLM response state persistence failed instance=%s account=%s", event.instance, account_id)
         response_text = str(getattr(response, "text", "") or "").strip()
         if not response_text:
-            self._remember_youtube_interaction(event, account_id, instructions, user_text or event.text, instructions.llm_error)
+            self._remember_youtube_interaction(
+                event,
+                account_id,
+                instructions,
+                user_text or event.text,
+                instructions.llm_error,
+                message_decision=message_decision,
+            )
             return [SendTyping(event.chat_id), SendText(event.chat_id, instructions.llm_error)]
         if _parse_memory_page_request(response_text) is not None:
             response_text = MEMORY_PAGE_LIMIT_NOTE
-        self._remember_youtube_interaction(event, account_id, instructions, user_text or event.text, response_text)
+        self._remember_youtube_interaction(
+            event,
+            account_id,
+            instructions,
+            user_text or event.text,
+            response_text,
+            message_decision=message_decision,
+        )
         return [SendTyping(event.chat_id), SendText(event.chat_id, response_text)]
 
     def _remember_youtube_interaction(
@@ -3214,6 +3381,8 @@ class TeeBotusEngine:
         instructions: BotInstructions,
         user_text: str,
         bot_text: str,
+        *,
+        message_decision: MessageDecision | None = None,
     ) -> None:
         _append_account_memory_interaction(
             self.account_store,
@@ -3223,7 +3392,9 @@ class TeeBotusEngine:
             bot_text,
             instructions,
             structured_decision_runner=self.structured_decision_runner,
-            skip_structured_candidate=self.skip_memory_candidate_structured_decision,
+            skip_structured_candidate=self.skip_memory_candidate_structured_decision or message_decision is None,
+            precomputed_candidate=message_decision.memory if message_decision is not None else None,
+            decision_precomputed=message_decision is not None,
         )
 
     def _infer_youtube_local_options_with_llm(self, text: str, instructions: BotInstructions) -> tuple[bool, bool] | None:
@@ -3711,6 +3882,16 @@ def _pending_flow_matches_event(pending: dict[str, object], event: IncomingEvent
     if identity_key and identity_key != event.identity_key:
         return False
     return True
+
+
+def _pending_message_decision(pending: dict[str, object]) -> MessageDecision | None:
+    payload = pending.get("message_decision")
+    if not isinstance(payload, dict):
+        return None
+    try:
+        return parse_message_decision(payload)
+    except (TypeError, ValueError, ValidationError, json.JSONDecodeError):
+        return None
 
 
 def _crisis_location_decision_context(value: object) -> str:

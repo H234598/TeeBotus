@@ -5999,6 +5999,103 @@ def test_engine_youtube_transcript_natural_request_uses_llm_pipeline(monkeypatch
     assert actions[1].text == "AI summary."
 
 
+def test_engine_youtube_natural_request_reuses_one_message_decision(monkeypatch, tmp_path):
+    calls = []
+    searches = []
+
+    class FakeLLMClient:
+        def create_reply(self, _user_text, _instructions, previous_response_id=None):
+            return OpenAIResponse("Projekt-Zusammenfassung.", "resp-youtube-shared", None)
+
+    class FakeBibliothekarStore:
+        def search(self, query_text, **_kwargs):
+            searches.append(query_text)
+            return type("Selection", (), {"prompt_text": "Quelle: mondvideo.md chunk_id=chunk-1"})()
+
+    def decision_runner(prompt, schema):
+        calls.append((prompt, schema))
+        assert schema is MessageDecision
+        return {
+            "intent": {"intent": "youtube_transcript", "confidence": 0.98},
+            "bibliothekar": {"should_search": True, "query": "Projekt Mondvideo", "confidence": 0.96},
+            "memory": {
+                "should_store": True,
+                "memory_type": "project",
+                "text": "User arbeitet am Projekt Mondvideo.",
+                "sensitivity": "low",
+                "confidence": 0.95,
+            },
+        }
+
+    monkeypatch.setattr(
+        "TeeBotus.runtime.engine.transcribe_youtube_video",
+        lambda _url, **_kwargs: ("Projekt-Transkript.", "YouTube-Untertitel"),
+    )
+    account_store = store(tmp_path)
+    identity = telegram_identity_key(1)
+    client = FakeLLMClient()
+    engine = TeeBotusEngine(
+        account_store=account_store,
+        instructions=BotInstructions(openai_enabled=True, user_memory_enabled=True, bibliothekar_enabled=True),
+        llm_client=client,
+        bibliothekar_store=FakeBibliothekarStore(),
+        structured_decision_runner=decision_runner,
+    )
+
+    actions = engine.process(
+        event(
+            identity,
+            "Ich arbeite am Projekt Mondvideo. Transkribiere https://youtu.be/abc123",
+            channel="matrix",
+        )
+    )
+    account_id = account_store.get_account_for_identity(identity)
+
+    assert actions[-1].text == "Projekt-Zusammenfassung."
+    assert [schema for _prompt, schema in calls] == [MessageDecision]
+    assert searches == ["Projekt Mondvideo"]
+    assert account_id is not None
+    assert account_store.read_memory_entries(account_id)[-1]["user_text"] == "User arbeitet am Projekt Mondvideo."
+
+
+def test_engine_youtube_slash_command_never_starts_structured_classifier(monkeypatch, tmp_path):
+    calls = []
+
+    class FakeLLMClient:
+        def create_reply(self, _user_text, _instructions, previous_response_id=None):
+            return OpenAIResponse("Slash-Zusammenfassung.", "resp-youtube-slash", None)
+
+    class FakeBibliothekarStore:
+        def select(self, _query_text, **_kwargs):
+            return type("Selection", (), {"prompt_text": "Quelle: lokal.md chunk_id=chunk-1"})()
+
+    def decision_runner(prompt, schema):
+        calls.append((prompt, schema))
+        raise AssertionError("exact YouTube command must not start structured classifier")
+
+    monkeypatch.setattr(
+        "TeeBotus.runtime.engine.transcribe_youtube_video",
+        lambda _url, **_kwargs: ("Slash-Transkript.", "YouTube-Untertitel"),
+    )
+    account_store = store(tmp_path)
+    identity = telegram_identity_key(1)
+    engine = TeeBotusEngine(
+        account_store=account_store,
+        instructions=BotInstructions(openai_enabled=True, user_memory_enabled=True, bibliothekar_enabled=True),
+        llm_client=FakeLLMClient(),
+        bibliothekar_store=FakeBibliothekarStore(),
+        structured_decision_runner=decision_runner,
+    )
+
+    actions = engine.process(event(identity, "/youtube_transcript https://youtu.be/abc123", channel="signal"))
+    account_id = account_store.get_account_for_identity(identity)
+
+    assert actions[-1].text == "Slash-Zusammenfassung."
+    assert calls == []
+    assert account_id is not None
+    assert len(account_store.read_memory_entries(account_id)) == 1
+
+
 def test_engine_youtube_llm_reply_survives_unexpected_weather_context_failure(monkeypatch, tmp_path):
     class FakeLLMClient:
         def create_reply(self, *_args, **_kwargs):
@@ -6260,6 +6357,55 @@ def test_engine_youtube_transcript_uses_pending_link_followup(monkeypatch, tmp_p
     assert engine.state.get_pending_flow("Depressionsbot", account_id, "youtube_link") is None
 
 
+def test_engine_youtube_pending_link_restores_message_decision(monkeypatch, tmp_path):
+    structured_calls = []
+    searches = []
+
+    class FakeLLMClient:
+        def create_reply(self, user_text, _instructions, previous_response_id=None):
+            assert "Bitte transkribiere mein YouTube Video" in user_text
+            return OpenAIResponse("Pending-Zusammenfassung.", "resp-youtube-pending", None)
+
+    class FakeBibliothekarStore:
+        def search(self, query_text, **_kwargs):
+            searches.append(query_text)
+            return type("Selection", (), {"prompt_text": "Quelle: pending.md chunk_id=chunk-1"})()
+
+    def decision_runner(prompt, schema):
+        structured_calls.append((prompt, schema))
+        assert schema is MessageDecision
+        return {
+            "intent": {"intent": "youtube_transcript", "confidence": 0.98},
+            "bibliothekar": {"should_search": True, "query": "Mondvideo", "confidence": 0.95},
+        }
+
+    monkeypatch.setattr(
+        "TeeBotus.runtime.engine.transcribe_youtube_video",
+        lambda _url, **_kwargs: ("Pending-Transkript.", "YouTube-Untertitel"),
+    )
+    account_store = store(tmp_path)
+    identity = telegram_identity_key(1)
+    engine = TeeBotusEngine(
+        account_store=account_store,
+        instructions=BotInstructions(openai_enabled=True, bibliothekar_enabled=True),
+        llm_client=FakeLLMClient(),
+        bibliothekar_store=FakeBibliothekarStore(),
+        structured_decision_runner=decision_runner,
+    )
+
+    first = engine.process(event(identity, "Bitte transkribiere mein YouTube Video", channel="signal"))
+    account_id = account_store.get_account_for_identity(identity)
+    assert account_id is not None
+    pending = engine.state.get_pending_flow("Depressionsbot", account_id, "youtube_link")
+    second = engine.process(event(identity, "https://youtu.be/abc123", channel="signal"))
+
+    assert first[0].text == "Schick mir bitte den YouTube-Link, den ich transkribieren soll."
+    assert pending is not None and isinstance(pending.get("message_decision"), dict)
+    assert second[-1].text == "Pending-Zusammenfassung."
+    assert [schema for _prompt, schema in structured_calls] == [MessageDecision]
+    assert searches == ["Mondvideo"]
+
+
 def test_engine_youtube_transcript_does_not_start_when_pending_link_pop_fails(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "TeeBotus.runtime.engine.transcribe_youtube_video",
@@ -6433,6 +6579,61 @@ def test_engine_youtube_local_transcription_can_run_as_background_job(monkeypatc
     assert calls[1][1]["instance_name"] == "Depressionsbot"
     assert callable(calls[1][1]["live_callback"])
     assert background == [["eins zwei drei"], ["YouTube-Transkript (lokales Whisper):\n\nLocal transcript."]]
+
+
+def test_engine_youtube_background_reuses_one_message_decision(monkeypatch, tmp_path):
+    from TeeBotus.core.youtube import YouTubeTranscriptError
+
+    structured_calls = []
+
+    class FakeRunner:
+        def submit(self, callback):
+            callback()
+            return object()
+
+    def fake_transcribe(_url, **kwargs):
+        if kwargs.get("local_allowed") is False:
+            raise YouTubeTranscriptError("keine YouTube-Untertitel gefunden.", needs_local_transcription=True)
+        return "Background-Transkript.", "lokales Whisper"
+
+    def decision_runner(prompt, schema):
+        structured_calls.append((prompt, schema))
+        assert schema is MessageDecision
+        return {
+            "intent": {"intent": "youtube_transcript", "confidence": 0.98},
+            "memory": {
+                "should_store": True,
+                "memory_type": "project",
+                "text": "User arbeitet am Background-Transkript.",
+                "sensitivity": "low",
+                "confidence": 0.98,
+            },
+        }
+
+    monkeypatch.setattr("TeeBotus.runtime.engine.transcribe_youtube_video", fake_transcribe)
+    account_store = store(tmp_path)
+    identity = telegram_identity_key(1)
+    background = []
+    engine = TeeBotusEngine(
+        account_store=account_store,
+        instructions=BotInstructions(user_memory_enabled=True),
+        structured_decision_runner=decision_runner,
+        youtube_job_runner=FakeRunner(),
+        background_action_dispatcher=lambda _event, actions: background.extend(actions),
+    )
+
+    actions = engine.process(
+        event(identity, "Transkribiere https://youtu.be/abc123 live nein, llm nein", channel="signal")
+    )
+    account_id = account_store.get_account_for_identity(identity)
+
+    assert actions[0].text == "Lokale YouTube-Transkription gestartet. Ich melde mich, sobald sie fertig ist."
+    assert [schema for _prompt, schema in structured_calls] == [MessageDecision]
+    assert any(getattr(action, "text", "").endswith("Background-Transkript.") for action in background)
+    assert account_id is not None
+    entries = account_store.read_memory_entries(account_id)
+    assert len(entries) == 1
+    assert entries[0]["user_text"] == "User arbeitet am Background-Transkript."
 
 
 def test_engine_youtube_reports_background_submission_failure(monkeypatch, tmp_path):
