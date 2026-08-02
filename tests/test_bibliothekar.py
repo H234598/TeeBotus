@@ -2688,6 +2688,56 @@ def test_llamaindex_default_query_engine_cache_is_shared_across_channel_backends
     assert telegram_engine is signal_engine
 
 
+def test_llamaindex_shared_query_engine_is_not_called_concurrently(tmp_path):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "therapie.txt").write_text("Depression Therapie Aktivierung Schlaf.", encoding="utf-8")
+    first_query_started = threading.Event()
+    second_query_started = threading.Event()
+
+    class QueryProbe:
+        def __init__(self):
+            self.active = 0
+            self.max_active = 0
+            self.calls = 0
+            self.lock = threading.Lock()
+
+        def search(self, _query_text):
+            with self.lock:
+                self.active += 1
+                self.max_active = max(self.max_active, self.active)
+                self.calls += 1
+                call_number = self.calls
+            if call_number == 1:
+                first_query_started.set()
+                second_query_started.wait(0.5)
+            else:
+                second_query_started.set()
+            with self.lock:
+                self.active -= 1
+            return []
+
+    query_engine = QueryProbe()
+    backend = LlamaIndexBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+        query_engine_factory=lambda _store: query_engine,
+    )
+    query = BibliothekarQuery(text="Therapie", max_chunks=1)
+    first = threading.Thread(target=lambda: backend._chunks_from_query_engine(query))
+    second = threading.Thread(target=lambda: backend._chunks_from_query_engine(query))
+
+    first.start()
+    assert first_query_started.wait(2)
+    second.start()
+    first.join(2)
+    second.join(2)
+
+    assert not first.is_alive()
+    assert not second.is_alive()
+    assert query_engine.max_active == 1
+
+
 def test_llamaindex_backend_filters_foreign_instance_chunks(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

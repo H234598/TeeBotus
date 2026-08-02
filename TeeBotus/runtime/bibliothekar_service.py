@@ -603,16 +603,17 @@ class LlamaIndexBibliothekarBackend:
         return _LlamaIndexRetrieverAdapter(retriever)
 
     def _chunks_from_query_engine(self, query: BibliothekarQuery) -> list[dict[str, Any]]:
-        engine = self._query_engine(query.max_chunks)
-        for method_name in ("query", "chat", "search", "retrieve"):
-            method = getattr(engine, method_name, None)
-            if not callable(method):
-                continue
-            result = method(query.text)
-            chunks = _coerce_query_engine_chunks(result)
-            if chunks:
-                return [chunk for chunk in chunks if self._chunk_belongs_to_instance(chunk)]
-        return []
+        with self._query_engine_lock:
+            engine = self._query_engine(query.max_chunks)
+            for method_name in ("query", "chat", "search", "retrieve"):
+                method = getattr(engine, method_name, None)
+                if not callable(method):
+                    continue
+                result = method(query.text)
+                chunks = _coerce_query_engine_chunks(result)
+                if chunks:
+                    return [chunk for chunk in chunks if self._chunk_belongs_to_instance(chunk)]
+            return []
 
     def _chunk_belongs_to_instance(self, chunk: Mapping[str, Any]) -> bool:
         chunk_instance = str(chunk.get("instance_name") or "").strip()
