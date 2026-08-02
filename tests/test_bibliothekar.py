@@ -1105,6 +1105,28 @@ def test_bibliothekar_rebuild_streams_manifest_without_snapshot_buffer(tmp_path,
     assert index["harvest_manifest"]["sha256"] == hashlib.sha256(payload).hexdigest()
 
 
+def test_bibliothekar_rebuild_preserves_generation_when_manifest_state_fails(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "notes.txt").write_text("Stable local source.", encoding="utf-8")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    store.rebuild()
+    original_index = store.index_path.read_bytes()
+    original_chunks = store.chunks_path.read_bytes()
+
+    monkeypatch.setattr(
+        bibliothekar_module,
+        "_read_harvest_manifest_state",
+        lambda _library_dir: (_ for _ in ()).throw(OSError("manifest changed during read")),
+    )
+
+    with pytest.raises(OSError, match="manifest changed"):
+        store.rebuild()
+
+    assert store.index_path.read_bytes() == original_index
+    assert store.chunks_path.read_bytes() == original_chunks
+
+
 def test_bibliothekar_harvest_manifest_detects_same_size_rewrite_with_restored_mtime(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

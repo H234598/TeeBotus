@@ -368,11 +368,7 @@ class BibliothekarStore:
     def _rebuild_unlocked(self) -> dict[str, Any]:
         self.library_dir.mkdir(parents=True, exist_ok=True)
         now = _utc_timestamp()
-        try:
-            source_metadata, harvest_manifest_signature = _read_harvest_manifest_state(self.library_dir)
-        except OSError:
-            source_metadata = {}
-            harvest_manifest_signature = _harvest_manifest_signature_from_snapshot(None)
+        source_metadata, harvest_manifest_signature = _read_harvest_manifest_state(self.library_dir)
         documents: dict[str, Any] = {}
         chunk_count = 0
         category_counts: dict[str, int] = {}
