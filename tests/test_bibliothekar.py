@@ -363,6 +363,28 @@ def test_bibliothekar_read_index_rebuilds_malformed_chunk_count(tmp_path):
     assert rebuilt["chunk_count"] == 1
 
 
+def test_bibliothekar_select_handles_malformed_chunk_count_after_current_check(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "therapie.txt").write_text("Depression Therapie Aktivierung.", encoding="utf-8")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    store.rebuild()
+    original_read_json = bibliothekar_module._read_json
+    read_count = 0
+
+    def corrupt_second_read(path):
+        nonlocal read_count
+        read_count += 1
+        index = original_read_json(path)
+        if read_count == 2 and isinstance(index, dict):
+            return {**index, "chunk_count": "broken"}
+        return index
+
+    monkeypatch.setattr(bibliothekar_module, "_read_json", corrupt_second_read)
+
+    assert store.select("Therapie").prompt_text == ""
+
+
 def test_bibliothekar_selection_waits_for_atomic_rebuild_snapshot(tmp_path, monkeypatch):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

@@ -341,7 +341,10 @@ class BibliothekarStore:
         with self._storage_lock():
             self._ensure_current_unlocked()
             index = _read_json(self.index_path)
-            if not isinstance(index, dict) or not int(index.get("chunk_count") or 0):
+            if not isinstance(index, dict):
+                return BibliothekarSelection("", ())
+            chunk_count = _index_integer(index.get("chunk_count"))
+            if chunk_count is None or chunk_count < 1:
                 return BibliothekarSelection("", ())
             chunks = (chunk for chunk in _iter_chunks(self.chunks_path) if _chunk_has_required_citation_metadata(chunk))
             selected = _rank_chunks(chunks, query_text, limit=max_chunks)
