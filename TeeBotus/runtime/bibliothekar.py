@@ -256,6 +256,8 @@ class BibliothekarStore:
                     lock_stat = os.fstat(lock_fd)
                     if not stat_module.S_ISREG(lock_stat.st_mode) or lock_stat.st_nlink != 1:
                         raise OSError("unsafe Bibliothekar storage lock")
+                    if stat_module.S_IMODE(lock_stat.st_mode) != 0o600:
+                        os.fchmod(lock_fd, 0o600)
                     with os.fdopen(lock_fd, "a+b") as handle:
                         lock_fd = -1
                         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)

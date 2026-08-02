@@ -467,6 +467,17 @@ def test_bibliothekar_storage_lock_rejects_hardlinks(tmp_path):
         BibliothekarStore("Depressionsbot", tmp_path / "instances").ensure()
 
 
+def test_bibliothekar_storage_lock_enforces_private_permissions(tmp_path):
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    store.meta_dir.mkdir(parents=True)
+    store.lock_path.write_bytes(b"")
+    store.lock_path.chmod(0o666)
+
+    store.ensure()
+
+    assert store.lock_path.stat().st_mode & 0o777 == 0o600
+
+
 def test_bibliothekar_index_stale_check_rejects_malformed_numeric_metadata(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
