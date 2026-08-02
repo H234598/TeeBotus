@@ -369,6 +369,8 @@ def render_codex_history_systemd_unit(
     max_iterations = _positive_int(max_iterations, label="max iterations")
     event_mode = _event_mode(event_mode)
     poll_interval_seconds = _non_negative_float(poll_interval_seconds, label="poll interval")
+    if follow and poll_interval_seconds <= 0:
+        raise ValueError("Codex history poll interval must be > 0 in follow mode")
     post_index_qdrant_url = _optional_systemd_argument(post_index_qdrant_url, label="post-index qdrant url")
     restart_sec = _systemd_interval(restart_sec)
 
