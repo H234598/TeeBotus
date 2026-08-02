@@ -3437,7 +3437,15 @@ def test_engine_typed_reminder_route_without_facet_asks_for_required_fields(tmp_
     assert account_store.read_proactive_outbox(account_id) == []
 
 
-def test_engine_does_not_queue_reminder_facet_for_chat_destination(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "intent",
+    [
+        {"intent": "chat", "confidence": 0.97},
+        {"intent": "reminder", "requires_clarification": True, "confidence": 0.97},
+    ],
+    ids=["chat-destination", "clarification-required"],
+)
+def test_engine_does_not_queue_unauthorized_reminder_facet(tmp_path, monkeypatch, intent):
     monkeypatch.setenv("TEEBOTUS_PROACTIVE_AGENT_INSTANCES", "Depressionsbot")
     account_store = store(tmp_path)
     identity = telegram_identity_key(1)
@@ -3447,7 +3455,7 @@ def test_engine_does_not_queue_reminder_facet_for_chat_destination(tmp_path, mon
     def decision_runner(_prompt, schema):
         assert schema is MessageDecision
         return {
-            "intent": {"intent": "chat", "confidence": 0.97},
+            "intent": intent,
             "reminder": {
                 "should_create": True,
                 "text": "Termin",

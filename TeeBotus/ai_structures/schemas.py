@@ -290,7 +290,7 @@ class MessageDecision(BaseModel):
 
     @model_validator(mode="after")
     def _require_reminder_destination_for_reminder_action(self) -> "MessageDecision":
-        if self.intent.destination != "reminder_service":
+        if self.intent.destination != "reminder_service" or self.intent.requires_clarification:
             self.reminder = None
         return self
 
