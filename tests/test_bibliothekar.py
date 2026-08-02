@@ -1138,6 +1138,22 @@ def test_haystack_sync_serializes_snapshot_capture_and_backend_write(tmp_path, m
     assert {document.meta["relative_path"] for document in document_store.documents} == {"first.txt", "second.txt"}
 
 
+def test_haystack_shared_sync_state_is_released_after_last_backend(tmp_path):
+    backend = HaystackBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+    )
+    cache_key = (str(backend.fallback_store.library_dir.resolve()), backend.qdrant_url, backend.collection)
+    state_ref = weakref.ref(backend._sync_state)
+
+    assert cache_key in bibliothekar_service_module._HAYSTACK_SYNC_STATES
+    del backend
+    gc.collect()
+
+    assert state_ref() is None
+    assert cache_key not in bibliothekar_service_module._HAYSTACK_SYNC_STATES
+
+
 def test_llamaindex_artifact_ingest_reuses_current_local_snapshot(tmp_path, monkeypatch):
     store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
     rebuild_calls = 0

@@ -42,7 +42,7 @@ class _HaystackSyncState:
         self.retry_at = 0.0
 
 
-_HAYSTACK_SYNC_STATES: dict[tuple[str, str, str], _HaystackSyncState] = {}
+_HAYSTACK_SYNC_STATES: weakref.WeakValueDictionary[tuple[str, str, str], _HaystackSyncState] = weakref.WeakValueDictionary()
 _HAYSTACK_SYNC_STATES_GUARD = threading.Lock()
 
 
