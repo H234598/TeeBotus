@@ -77,6 +77,20 @@ def test_render_teebotus_systemd_unit_skips_nonexecutable_python313_venv(tmp_pat
     assert str(py313_venv_python.resolve()) not in unit.service_text
 
 
+def test_render_teebotus_systemd_unit_rejects_nonexecutable_explicit_python(tmp_path: Path) -> None:
+    python = tmp_path / "bin" / "python"
+    python.parent.mkdir()
+    python.write_text("#!/bin/sh\n", encoding="utf-8")
+    python.chmod(0o644)
+
+    try:
+        render_teebotus_systemd_unit(repo_root=tmp_path, python_executable=str(python))
+    except ValueError as exc:
+        assert "not found or not executable" in str(exc)
+    else:
+        raise AssertionError("expected unusable explicit Python executable rejection")
+
+
 def test_render_teebotus_systemd_unit_keeps_bare_python_executable_on_path(tmp_path: Path) -> None:
     unit = render_teebotus_systemd_unit(repo_root=tmp_path, python_executable="python3")
 
@@ -85,7 +99,23 @@ def test_render_teebotus_systemd_unit_keeps_bare_python_executable_on_path(tmp_p
     assert "ExecStartPre=python3 -m TeeBotus.systemd" in unit.service_text
 
 
+def test_render_teebotus_systemd_unit_rejects_missing_bare_python(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr("TeeBotus.systemd.shutil.which", lambda _name: None)
+
+    try:
+        render_teebotus_systemd_unit(repo_root=tmp_path, python_executable="missing-python")
+    except ValueError as exc:
+        assert "not found or not executable" in str(exc)
+    else:
+        raise AssertionError("expected missing bare Python executable rejection")
+
+
 def test_render_teebotus_systemd_unit_resolves_relative_python_paths(tmp_path: Path) -> None:
+    python = tmp_path / "bin" / "python"
+    python.parent.mkdir()
+    python.write_text("#!/bin/sh\n", encoding="utf-8")
+    python.chmod(0o755)
+
     unit = render_teebotus_systemd_unit(repo_root=tmp_path, python_executable="bin/python")
 
     assert f"ExecStart={tmp_path.resolve() / 'bin' / 'python'} -m TeeBotus" in unit.service_text
@@ -103,6 +133,11 @@ def test_render_teebotus_systemd_unit_rejects_bare_python_execstart_prefixes(tmp
 
 
 def test_render_teebotus_systemd_unit_allows_prefixed_python_path_basename(tmp_path: Path) -> None:
+    python = tmp_path / "bin" / "-python"
+    python.parent.mkdir()
+    python.write_text("#!/bin/sh\n", encoding="utf-8")
+    python.chmod(0o755)
+
     unit = render_teebotus_systemd_unit(repo_root=tmp_path, python_executable="bin/-python")
 
     assert f"ExecStart={tmp_path.resolve() / 'bin' / '-python'} -m TeeBotus" in unit.service_text
@@ -173,16 +208,20 @@ def test_render_teebotus_systemd_unit_rejects_control_characters(tmp_path: Path)
 
 def test_render_teebotus_systemd_unit_escapes_systemd_percent_specifiers(tmp_path: Path) -> None:
     repo_root = tmp_path / "TeeBotus%x%h"
+    python = tmp_path / "python3%x"
+    python.write_text("#!/bin/sh\n", encoding="utf-8")
+    python.chmod(0o755)
     unit = render_teebotus_systemd_unit(
         repo_root=repo_root,
-        python_executable="/usr/bin/python3%x",
+        python_executable=str(python),
         env_file=".env%h",
     )
 
     assert f"WorkingDirectory={repo_root.resolve()}".replace("%", "%%") in unit.service_text
     assert f"EnvironmentFile={repo_root.resolve() / '.env%h'}".replace("%", "%%") in unit.service_text
-    assert "ExecStartPre=/usr/bin/python3%%x -m TeeBotus.systemd" in unit.service_text
-    assert "ExecStart=/usr/bin/python3%%x -m TeeBotus --all --channels telegram,signal" in unit.service_text
+    escaped_python = str(python).replace("%", "%%")
+    assert f"ExecStartPre={escaped_python} -m TeeBotus.systemd" in unit.service_text
+    assert f"ExecStart={escaped_python} -m TeeBotus --all --channels telegram,signal" in unit.service_text
 
 
 def test_render_teebotus_systemd_unit_preserves_env_symlink_path(tmp_path: Path) -> None:
