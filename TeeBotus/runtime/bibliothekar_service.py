@@ -5,6 +5,7 @@ import inspect
 import json
 import threading
 import time
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol
@@ -54,7 +55,7 @@ class _LlamaIndexQueryState:
         self.retry_at = 0.0
 
 
-_LLAMAINDEX_QUERY_STATES: dict[str, _LlamaIndexQueryState] = {}
+_LLAMAINDEX_QUERY_STATES: weakref.WeakValueDictionary[str, _LlamaIndexQueryState] = weakref.WeakValueDictionary()
 _LLAMAINDEX_QUERY_STATES_GUARD = threading.Lock()
 REQUIRED_CITATION_CHUNK_FIELDS = (
     "chunk_id",

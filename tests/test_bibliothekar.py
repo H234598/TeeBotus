@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import threading
 import time
+import weakref
 import zipfile
 from pathlib import Path
 
@@ -2686,6 +2688,22 @@ def test_llamaindex_default_query_engine_cache_is_shared_across_channel_backends
 
     assert len(created) == 1
     assert telegram_engine is signal_engine
+
+
+def test_llamaindex_shared_query_state_is_released_after_last_backend(tmp_path):
+    backend = LlamaIndexBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+    )
+    cache_key = str(backend.fallback_store.library_dir.resolve())
+    state_ref = weakref.ref(backend._query_engine_state)
+
+    assert cache_key in bibliothekar_service_module._LLAMAINDEX_QUERY_STATES
+    del backend
+    gc.collect()
+
+    assert state_ref() is None
+    assert cache_key not in bibliothekar_service_module._LLAMAINDEX_QUERY_STATES
 
 
 def test_llamaindex_shared_query_engine_is_not_called_concurrently(tmp_path):
