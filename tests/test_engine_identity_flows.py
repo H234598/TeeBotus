@@ -1864,7 +1864,7 @@ def test_engine_call_a_teladi_does_not_dispatch_stale_pending_without_cooldown(t
     monkeypatch.setattr("TeeBotus.runtime.engine._mark_teladi_emergency_used", lambda *_args: False)
     monkeypatch.setattr(
         engine.state,
-        "pop_pending_flow",
+        "consume_pending_flow",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("cleanup unavailable")),
     )
 
@@ -1876,22 +1876,56 @@ def test_engine_call_a_teladi_does_not_dispatch_stale_pending_without_cooldown(t
     assert all(action.chat_id != TELADI_EMERGENCY_CHAT_ID for action in second)
 
 
-def test_engine_call_a_teladi_does_not_dispatch_when_pending_cleanup_fails(tmp_path, monkeypatch):
+def test_engine_call_a_teladi_does_not_dispatch_when_pending_consume_fails(tmp_path, monkeypatch):
     account_store = store(tmp_path)
     identity = telegram_identity_key(1)
     instructions = BotInstructions()
     engine = TeeBotusEngine(account_store=account_store, instructions=instructions)
     engine.process(event(identity, "/Call_a_Teladi"))
 
-    def broken_pop(*_args, **_kwargs):
+    def broken_consume(*_args, **_kwargs):
         raise RuntimeError("pending state unavailable")
 
-    monkeypatch.setattr(engine.state, "pop_pending_flow", broken_pop)
+    monkeypatch.setattr(engine.state, "consume_pending_flow", broken_consume)
 
     actions = engine.process(event(identity, "Das ist die Notfallnachricht."))
 
     assert actions[0].text == instructions.teladi_call_error
     assert all(action.chat_id != TELADI_EMERGENCY_CHAT_ID for action in actions)
+
+
+def test_engine_call_a_teladi_does_not_dispatch_or_remove_replaced_pending_state(tmp_path, monkeypatch):
+    account_store = store(tmp_path)
+    identity = telegram_identity_key(1)
+    instructions = BotInstructions()
+    engine = TeeBotusEngine(account_store=account_store, instructions=instructions)
+    engine.process(event(identity, "/Call_a_Teladi"))
+    account_id = account_store.get_account_for_identity(identity)
+    assert account_id is not None
+    original_get = engine.state.get_pending_flow
+    replaced = False
+
+    def replace_after_get(*args, **kwargs):
+        nonlocal replaced
+        pending = original_get(*args, **kwargs)
+        if args[2] == "teladi_emergency" and pending is not None and not replaced:
+            replaced = True
+            engine.state.set_pending_flow(
+                "Depressionsbot",
+                account_id,
+                "teladi_emergency",
+                {**pending, "generation": "replacement"},
+                conversation_scope=kwargs.get("conversation_scope", ""),
+            )
+        return pending
+
+    monkeypatch.setattr(engine.state, "get_pending_flow", replace_after_get)
+
+    actions = engine.process(event(identity, "Das ist die Notfallnachricht."))
+
+    assert actions[0].text == instructions.teladi_call_error
+    assert all(action.chat_id != TELADI_EMERGENCY_CHAT_ID for action in actions)
+    assert original_get("Depressionsbot", account_id, "teladi_emergency")["generation"] == "replacement"
 
 
 def test_engine_call_a_teladi_reports_pending_lookup_failure(tmp_path, monkeypatch):
@@ -1921,7 +1955,7 @@ def test_engine_call_a_teladi_cancel_does_not_claim_success_when_pending_disappe
     engine.process(event(identity, "/Call_a_Teladi"))
     account_id = account_store.get_account_for_identity(identity)
     assert account_id is not None
-    monkeypatch.setattr(engine.state, "pop_pending_flow", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(engine.state, "consume_pending_flow", lambda *_args, **_kwargs: None)
 
     actions = engine.process(event(identity, "/cancel"))
 

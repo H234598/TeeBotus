@@ -1157,13 +1157,14 @@ class TeeBotusEngine:
         command = _command_name(event.text)
         if command == "/cancel":
             try:
-                popped = self.state.pop_pending_flow(
+                popped = self.state.consume_pending_flow(
                     event.instance,
                     account_id,
                     TELADI_EMERGENCY_FLOW,
+                    expected=pending,
                     conversation_scope=_pending_flow_conversation_scope(event),
                 )
-            except Exception:  # noqa: BLE001 - follow-up processing must fail closed after a state failure.
+            except Exception:  # noqa: BLE001 - cancellation must not claim state cleanup on failure.
                 LOGGER.exception("Teladi emergency cancellation cleanup failed instance=%s account=%s", event.instance, account_id)
                 return [SendText(event.chat_id, instructions.teladi_call_error, track=False)]
             if popped is None:
@@ -1193,10 +1194,11 @@ class TeeBotusEngine:
         if not text:
             return [SendText(event.chat_id, "Bitte sende die Emergency Message als Text. /cancel bricht ab.", track=False)]
         try:
-            popped = self.state.pop_pending_flow(
+            popped = self.state.consume_pending_flow(
                 event.instance,
                 account_id,
                 TELADI_EMERGENCY_FLOW,
+                expected=pending,
                 conversation_scope=_pending_flow_conversation_scope(event),
             )
         except Exception:  # noqa: BLE001 - emergency dispatch must not proceed with unknown pending state.
@@ -1236,12 +1238,13 @@ class TeeBotusEngine:
                     track=False,
                 )
             ]
+        pending = {"channel": event.channel, "chat_id": event.chat_id, "identity_key": event.identity_key, "created_at": utc_now()}
         try:
             self.state.set_pending_flow(
                 event.instance,
                 account_id,
                 TELADI_EMERGENCY_FLOW,
-                {"channel": event.channel, "chat_id": event.chat_id, "identity_key": event.identity_key, "created_at": utc_now()},
+                pending,
                 conversation_scope=_pending_flow_conversation_scope(event),
             )
         except Exception:  # noqa: BLE001 - emergency activation must fail closed when pending state is unavailable.
@@ -1250,10 +1253,11 @@ class TeeBotusEngine:
         if not _mark_teladi_emergency_used(self.account_store, account_id):
             LOGGER.error("Teladi emergency cooldown state could not be persisted instance=%s account=%s", event.instance, account_id)
             try:
-                self.state.pop_pending_flow(
+                self.state.consume_pending_flow(
                     event.instance,
                     account_id,
                     TELADI_EMERGENCY_FLOW,
+                    expected=pending,
                     conversation_scope=_pending_flow_conversation_scope(event),
                 )
             except Exception:  # noqa: BLE001 - failed cleanup must not turn activation into a false success.
@@ -2960,7 +2964,7 @@ class TeeBotusEngine:
                     expected=expected,
                     conversation_scope=_pending_flow_conversation_scope(event),
                 )
-            except Exception:  # noqa: BLE001 - cancellation must not claim state cleanup on failure.
+            except Exception:  # noqa: BLE001 - follow-up processing must fail closed after a state failure.
                 LOGGER.exception("YouTube pending-state consumption failed instance=%s account=%s flow=%s", event.instance, account_id, flow_type)
                 return None
             if consumed is None:
