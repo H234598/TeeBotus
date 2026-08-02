@@ -420,10 +420,11 @@ class TeeBotusEngine:
         if pending_route_to is not None:
             if command == "/cancel" and _route_to_pending_context_matches(pending_route_to, event):
                 try:
-                    popped_route_to = self.state.pop_pending_flow(
+                    consumed_route_to = self.state.consume_pending_flow(
                         event.instance,
                         result.account_id,
                         ROUTE_TO_FLOW,
+                        expected=pending_route_to,
                         conversation_scope=_pending_flow_conversation_scope(event),
                     )
                 except Exception:  # noqa: BLE001 - route state failures must fail closed.
@@ -433,7 +434,7 @@ class TeeBotusEngine:
                         [SendText(event.chat_id, ROUTE_TO_STATE_ERROR, track=False)],
                         handled=True,
                     )
-                if not _route_to_pending_snapshot_matches(pending_route_to, popped_route_to, event):
+                if consumed_route_to is None:
                     return EngineResult(
                         result.account_id,
                         [SendText(event.chat_id, ROUTE_TO_STATE_ERROR, track=False)],
@@ -451,10 +452,11 @@ class TeeBotusEngine:
                         handled=True,
                     )
                 try:
-                    popped_route_to = self.state.pop_pending_flow(
+                    consumed_route_to = self.state.consume_pending_flow(
                         event.instance,
                         result.account_id,
                         ROUTE_TO_FLOW,
+                        expected=pending_route_to,
                         conversation_scope=_pending_flow_conversation_scope(event),
                     )
                 except Exception:  # noqa: BLE001 - route state failures must fail closed.
@@ -464,7 +466,7 @@ class TeeBotusEngine:
                         [SendText(event.chat_id, ROUTE_TO_STATE_ERROR, track=False)],
                         handled=True,
                     )
-                if not _route_to_pending_snapshot_matches(pending_route_to, popped_route_to, event):
+                if consumed_route_to is None:
                     return EngineResult(
                         result.account_id,
                         [SendText(event.chat_id, ROUTE_TO_STATE_ERROR, track=False)],
@@ -472,7 +474,7 @@ class TeeBotusEngine:
                     )
                 return EngineResult(
                     result.account_id,
-                    self._route_to_llm_actions(event, result.account_id, str(popped_route_to.get("target") or ""), text, instructions),
+                    self._route_to_llm_actions(event, result.account_id, str(consumed_route_to.get("target") or ""), text, instructions),
                     handled=True,
                 )
         try:
@@ -4943,18 +4945,6 @@ def _route_to_pending_context_matches(pending: dict[str, Any], event: IncomingEv
     return all(
         key in context and str(context.get(key)) == str(value)
         for key, value in expected.items()
-    )
-
-
-def _route_to_pending_snapshot_matches(
-    expected: dict[str, Any],
-    popped: dict[str, Any] | None,
-    event: IncomingEvent,
-) -> bool:
-    return (
-        popped is not None
-        and _route_to_pending_context_matches(popped, event)
-        and str(popped.get("target") or "") == str(expected.get("target") or "")
     )
 
 

@@ -328,7 +328,7 @@ def test_route_to_llm_does_not_route_when_pending_state_consumption_fails(tmp_pa
     armed = engine.process(_event(identity, "/RouteToHF"))
     monkeypatch.setattr(
         engine.state,
-        "pop_pending_flow",
+        "consume_pending_flow",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("pending state unavailable")),
     )
 
@@ -354,19 +354,30 @@ def test_route_to_llm_rejects_replaced_pending_state_before_routing(tmp_path, mo
     engine.process(_event(identity, "/RouteToHF"))
     pending = engine.state.get_pending_flow("Depressionsbot", account_id, "llm_route_to")
     assert pending is not None
-    original_pop = engine.state.pop_pending_flow
+    original_get = engine.state.get_pending_flow
+    replaced = False
 
-    def replaced_pop(*args, **kwargs):
-        popped = original_pop(*args, **kwargs)
-        assert popped is not None
-        return {**popped, "target": "OAI"}
+    def replace_after_get(*args, **kwargs):
+        nonlocal replaced
+        current = original_get(*args, **kwargs)
+        if args[2] == "llm_route_to" and current is not None and not replaced:
+            replaced = True
+            engine.state.set_pending_flow(
+                "Depressionsbot",
+                account_id,
+                "llm_route_to",
+                {**current, "target": "OAI"},
+                conversation_scope=kwargs.get("conversation_scope", ""),
+            )
+        return current
 
-    monkeypatch.setattr(engine.state, "pop_pending_flow", replaced_pop)
+    monkeypatch.setattr(engine.state, "get_pending_flow", replace_after_get)
 
     actions = engine.process(_event(identity, "vertraulicher Prompt"))
 
     assert actions[0].text == "RouteTo konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
     assert factory_calls == []
+    assert original_get("Depressionsbot", account_id, "llm_route_to")["target"] == "OAI"
 
 
 def test_route_to_llm_pending_prompt_is_bound_to_the_originating_chat(tmp_path, monkeypatch) -> None:
