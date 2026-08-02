@@ -16,6 +16,18 @@ def test_python313_runtime_setup_reports_missing_python(monkeypatch, capsys) -> 
     assert "sudo dnf install -y python3.13 python3.13-devel" in captured.err
 
 
+def test_python313_runtime_setup_rejects_nonexecutable_python(capsys, tmp_path: Path) -> None:
+    python = tmp_path / "python3.13"
+    python.write_text("#!/bin/sh\n", encoding="utf-8")
+    python.chmod(0o644)
+
+    result = setup_python313.main(["--python", str(python)])
+
+    captured = capsys.readouterr()
+    assert result == 2
+    assert "not found or not executable" in captured.err
+
+
 def test_python313_runtime_setup_rejects_wrong_python(monkeypatch, capsys) -> None:
     monkeypatch.setattr(setup_python313.shutil, "which", lambda _name: "/usr/bin/python3")
 

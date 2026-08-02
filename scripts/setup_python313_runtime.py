@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import shlex
 import shutil
 import subprocess
@@ -35,7 +36,7 @@ def main(argv: list[str] | None = None, *, runner: Runner = subprocess.run) -> i
     python = _resolve_python(args.python)
     if python is None:
         print(
-            f"{args.python} not found. Install it side-by-side with: {FEDORA_INSTALL_HINT}",
+            f"{args.python} not found or not executable. Install it side-by-side with: {FEDORA_INSTALL_HINT}",
             file=sys.stderr,
         )
         return 2
@@ -84,7 +85,8 @@ def _resolve_python(value: str) -> str | None:
     path = Path(raw).expanduser()
     if path.name == raw:
         return shutil.which(raw)
-    return str(path if path.is_absolute() else (REPO_ROOT / path).resolve()) if path.exists() else None
+    candidate = path if path.is_absolute() else (REPO_ROOT / path).resolve()
+    return str(candidate) if candidate.is_file() and os.access(candidate, os.X_OK) else None
 
 
 def _resolve_venv(value: str) -> Path:
