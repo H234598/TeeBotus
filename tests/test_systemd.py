@@ -206,8 +206,20 @@ def test_render_teebotus_systemd_unit_rejects_control_characters(tmp_path: Path)
             raise AssertionError(f"expected control character rejection for {kwargs}")
 
 
+def test_render_teebotus_systemd_unit_rejects_missing_repo_root(tmp_path: Path) -> None:
+    missing = tmp_path / "missing"
+
+    try:
+        render_teebotus_systemd_unit(repo_root=missing)
+    except ValueError as exc:
+        assert "repo root must be an existing directory" in str(exc)
+    else:
+        raise AssertionError("expected missing repo root rejection")
+
+
 def test_render_teebotus_systemd_unit_escapes_systemd_percent_specifiers(tmp_path: Path) -> None:
     repo_root = tmp_path / "TeeBotus%x%h"
+    repo_root.mkdir()
     python = tmp_path / "python3%x"
     python.write_text("#!/bin/sh\n", encoding="utf-8")
     python.chmod(0o755)

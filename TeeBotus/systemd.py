@@ -79,7 +79,11 @@ def render_teebotus_systemd_unit(
     all_instances: bool = True,
 ) -> TeeBotusSystemdUnit:
     service_name = _service_name(service_name)
-    repo = repo_root.expanduser().resolve()
+    repo_path = repo_root.expanduser()
+    _validate_systemd_unit_value(str(repo_path), label="repo root")
+    repo = repo_path.resolve()
+    if not repo.is_dir():
+        raise ValueError("systemd repo root must be an existing directory")
     python_path = _python_path(repo, python_executable)
     env_path = _env_path(repo, env_file)
     repo_value = _systemd_unit_value(str(repo), label="repo root")
