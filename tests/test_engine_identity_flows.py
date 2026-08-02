@@ -1533,6 +1533,25 @@ def test_engine_legacy_bot_alias_text_is_scanned_once_per_account(tmp_path, monk
     assert read_count == 1
 
 
+def test_engine_merges_structured_and_legacy_bot_aliases_after_restart(tmp_path) -> None:
+    account_store = store(tmp_path)
+    incoming = signal_group_event("Mondhase, hilf mal kurz", raw=None)
+    account_id = account_store.resolve_or_create_account(incoming.identity_key)
+    account_store.append_structured_memory_entry(
+        account_id,
+        {"id": "mem_old_alias", "user_text": "Ich nenne dich ab jetzt Mondhase.", "bot_text": "Okay."},
+    )
+    account_store.append_structured_memory_entry(
+        account_id,
+        {"id": "mem_new_alias", "bot_aliases": ["Sternchen"], "user_text": "Neuer Name.", "bot_text": "Okay."},
+        profile_updates={"bot_aliases": "Sternchen"},
+    )
+    engine = TeeBotusEngine(account_store=account_store, bot_address_names=("signal:1",))
+
+    assert engine.should_ignore_without_account(incoming) is False
+    assert engine.should_ignore_without_account(signal_group_event("Sternchen, hilf mal kurz", raw=None)) is False
+
+
 def test_engine_group_event_with_persistent_bot_abbreviation_is_not_ignored(tmp_path) -> None:
     account_store = store(tmp_path)
     incoming = signal_group_event("MH hilf mal kurz", raw=None)
@@ -4825,7 +4844,7 @@ def test_engine_uses_structured_memory_candidate_for_safe_semantic_memory(tmp_pa
     }
 
 
-def test_engine_persists_structured_bot_alias_without_text_rescan(tmp_path, monkeypatch):
+def test_engine_persists_structured_bot_alias_in_memory_index(tmp_path):
     class FakeOpenAIClient:
         def create_reply(self, _user_text, _instructions, previous_response_id=None):
             return OpenAIResponse("Okay, Mondhase passt.", "resp-bot-alias", None)
@@ -4857,11 +4876,6 @@ def test_engine_persists_structured_bot_alias_without_text_rescan(tmp_path, monk
     assert account_id is not None
     assert account_store.read_memory_entries(account_id)[-1]["bot_aliases"] == ["Mondhase"]
     assert account_store.read_memory_index(account_id)["profile"]["bot_aliases"] == ["Mondhase"]
-    monkeypatch.setattr(
-        account_store,
-        "read_memory_entries",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("structured alias must bypass full memory scan")),
-    )
     assert engine.should_ignore_without_account(signal_group_event("Mondhase, hilf bitte", raw=None)) is False
 
 

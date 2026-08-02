@@ -3231,12 +3231,11 @@ def account_bot_address_names(
     except Exception:  # noqa: BLE001 - optional alias discovery must fail open.
         LOGGER.exception("Bot alias index lookup failed account=%s", account_id)
     structured_names = frozenset(_normalize_address_name(name) for name in names if _usable_bot_alias(name))
-    if structured_names:
-        return structured_names
     if legacy_cache is not None:
         cached = legacy_cache.get(account_id)
         if cached is not None:
-            return cached
+            return structured_names | cached
+    legacy_names: set[str] = set()
     try:
         entries = account_store.read_memory_entries(account_id)
     except (AccountStoreError, OSError, ValueError, AttributeError):
@@ -3247,13 +3246,13 @@ def account_bot_address_names(
     for entry in entries:
         if not isinstance(entry, dict):
             continue
-        names.update(_bot_aliases_from_mapping(entry))
-        names.update(_legacy_bot_aliases_from_text(str(entry.get("user_text") or "")))
-    resolved = frozenset(_normalize_address_name(name) for name in names if _usable_bot_alias(name))
+        legacy_names.update(_bot_aliases_from_mapping(entry))
+        legacy_names.update(_legacy_bot_aliases_from_text(str(entry.get("user_text") or "")))
+    resolved_legacy = frozenset(_normalize_address_name(name) for name in legacy_names if _usable_bot_alias(name))
     if legacy_cache is not None:
         # ponytail: legacy text is snapshotted per process; new aliases use the structured index.
-        legacy_cache[account_id] = resolved
-    return resolved
+        legacy_cache[account_id] = resolved_legacy
+    return structured_names | resolved_legacy
 
 
 def _bot_aliases_from_mapping(data: object) -> set[str]:
