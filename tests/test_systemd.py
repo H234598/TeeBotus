@@ -114,9 +114,18 @@ def test_render_teebotus_systemd_unit_rejects_unknown_channel(tmp_path: Path) ->
     try:
         render_teebotus_systemd_unit(repo_root=tmp_path, channels="telegram,irc")
     except ValueError as exc:
-        assert "unsupported TeeBotus channels" in str(exc)
+        assert "unsupported channel(s): irc" in str(exc)
     else:
         raise AssertionError("expected unknown channel to fail")
+
+
+def test_render_teebotus_systemd_unit_rejects_duplicate_channels(tmp_path: Path) -> None:
+    try:
+        render_teebotus_systemd_unit(repo_root=tmp_path, channels="telegram,telegram")
+    except ValueError as exc:
+        assert "duplicate values" in str(exc)
+    else:
+        raise AssertionError("expected duplicate channels to fail")
 
 
 def test_render_teebotus_systemd_unit_rejects_control_characters(tmp_path: Path) -> None:
@@ -179,7 +188,7 @@ def test_teebotus_systemd_cli_reports_invalid_render_options_without_traceback(t
         raise AssertionError("expected invalid channels to exit with argparse error")
 
     captured = capsys.readouterr()
-    assert "unsupported TeeBotus channels" in captured.err
+    assert "unsupported channel(s): irc" in captured.err
     assert "Traceback" not in captured.err
 
 

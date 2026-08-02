@@ -7,6 +7,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from TeeBotus.runtime.config import RuntimeConfigError, resolve_channels
+
 
 DEFAULT_CHANNELS = "telegram,signal"
 SYSTEMD_EXEC_PREFIX_CHARS = frozenset("@-:+!|")
@@ -190,14 +192,10 @@ def _validate_systemd_unit_value(value: str, *, label: str) -> str:
 
 
 def _channels(value: str) -> str:
-    channels = ",".join(part.strip().casefold() for part in str(value or "").split(",") if part.strip())
-    if not channels:
-        raise ValueError("systemd TeeBotus channels must not be empty")
-    allowed = {"telegram", "signal", "matrix"}
-    unknown = sorted(set(channels.split(",")) - allowed)
-    if unknown:
-        raise ValueError(f"unsupported TeeBotus channels: {', '.join(unknown)}")
-    return channels
+    try:
+        return ",".join(resolve_channels(env={}, cli_channels=str(value or "")))
+    except RuntimeConfigError as exc:
+        raise ValueError(f"invalid systemd TeeBotus channels: {exc}") from exc
 
 
 def _shell_quote(value: str) -> str:
