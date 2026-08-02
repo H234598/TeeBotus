@@ -79,6 +79,36 @@ def test_engine_asks_user_to_unmute_in_private_chat_type_variant(tmp_path, monke
     assert actions[-1].text == NOTIFICATION_LOUDNESS_PROMPT
 
 
+def test_engine_pending_loudness_response_bypasses_semantic_preprocessing(tmp_path) -> None:
+    account_store = store(tmp_path)
+    identity = telegram_identity_key(1)
+    account_id = prepare_account_with_route(account_store, identity)
+    state = account_store.read_agent_state(account_id)
+    state["notification_loudness"] = {"routes": {"telegram:1:chat-1": {"status": "pending"}}}
+    account_store.write_agent_state(account_id, state)
+    structured_calls = []
+
+    def structured_runner(_prompt, schema):
+        structured_calls.append(schema)
+        return {
+            "intent": {"intent": "chat", "confidence": 0.99},
+            "executive": {
+                "is_executive": True,
+                "occupation": "Polizist",
+                "confidence": 0.99,
+            },
+        }
+
+    engine = TeeBotusEngine(account_store=account_store, structured_decision_runner=structured_runner)
+
+    actions = engine.process(event(identity, "Ich bin Polizist. Ja, die Nachrichten sind laut."))
+
+    assert actions[0].text == "Danke, ich frage deswegen nicht weiter nach."
+    assert structured_calls == []
+    route_state = account_store.read_agent_state(account_id)["notification_loudness"]["routes"]["telegram:1:chat-1"]
+    assert route_state["status"] == "confirmed"
+
+
 def prepare_account_with_route(account_store: AccountStore, identity: str) -> str:
     account_id = account_store.resolve_or_create_account(identity)
     account_store.update_identity_route(identity, channel="telegram", chat_id="chat-1", chat_type="private", adapter_slot=1)

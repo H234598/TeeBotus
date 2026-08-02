@@ -490,6 +490,13 @@ class TeeBotusEngine:
         youtube_pending_actions = self._pending_youtube_actions(event, result.account_id, instructions)
         if youtube_pending_actions is not None:
             return EngineResult(result.account_id, youtube_pending_actions, handled=True)
+        notification_response = maybe_handle_notification_loudness_response(
+            event.with_account(result.account_id),
+            self.account_store,
+            result.account_id,
+        )
+        if notification_response is not None:
+            return EngineResult(result.account_id, list(notification_response), handled=True)
 
         message_decision: MessageDecision | None = None
         message_decision_resolved = False
@@ -665,9 +672,6 @@ class TeeBotusEngine:
         memory_reset_actions = self._memory_reset_actions(event, result.account_id, instructions)
         if memory_reset_actions is not None:
             return EngineResult(result.account_id, memory_reset_actions, handled=True)
-        notification_response = maybe_handle_notification_loudness_response(event.with_account(result.account_id), self.account_store, result.account_id)
-        if notification_response is not None:
-            return EngineResult(result.account_id, list(notification_response), handled=True)
         classic_reminder_intent = parse_reminder_intent(text)
         if is_semantic_reminder_candidate(text, classic_intent=classic_reminder_intent):
             resolve_message_decision()
