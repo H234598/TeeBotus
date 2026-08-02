@@ -278,6 +278,17 @@ class BibliothekarQueryDecision(BaseModel):
         return self.should_search
 
 
+class MessageDecision(BaseModel):
+    """One request-local structured result for semantic routing and extraction."""
+
+    intent: IntentDecision
+    reminder: ReminderDecision | None = None
+    bibliothekar: BibliothekarQueryDecision | None = None
+    executive: ExecutiveOccupationDecision | None = None
+    crisis_location: CrisisLocationDecision | None = None
+    memory: MemoryCandidate | None = None
+
+
 class SourceQualityDecision(BaseModel):
     status: Literal["trusted", "usable", "weak", "reject", "needs_review"]
     reason: str = Field(default="", max_length=500)

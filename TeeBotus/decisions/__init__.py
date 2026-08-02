@@ -6,6 +6,7 @@ from TeeBotus.decisions.schemas import (
     CrisisLocationDecision,
     ExecutiveOccupationDecision,
     IntentDecision,
+    MessageDecision,
     MemoryCandidate,
     ProactiveToolCallDecision,
     ReminderDecision,
@@ -22,6 +23,7 @@ __all__ = [
     "ExecutiveOccupationDecision",
     "FakeDecisionModel",
     "IntentDecision",
+    "MessageDecision",
     "MemoryCandidate",
     "PydanticAIUnavailableError",
     "ProactiveToolCallDecision",
@@ -37,11 +39,13 @@ __all__ = [
     "decide_crisis_location_context",
     "decide_executive_occupation",
     "decide_intent",
+    "decide_message",
     "decide_residence",
     "is_executive_occupation_candidate",
     "parse_agent_task_decision",
     "parse_bibliothekar_query_decision",
     "parse_intent_decision",
+    "parse_message_decision",
     "parse_memory_candidate",
     "parse_proactive_tool_call_decision",
     "parse_reminder_decision",
@@ -66,6 +70,10 @@ def __getattr__(name: str):
         from TeeBotus.decisions import intent
 
         return getattr(intent, name)
+    if name in {"decide_message", "parse_message_decision"}:
+        from TeeBotus.decisions import message
+
+        return getattr(message, name)
     if name in {"decide_bibliothekar_query", "parse_bibliothekar_query_decision"}:
         from TeeBotus.decisions import bibliothekar
 

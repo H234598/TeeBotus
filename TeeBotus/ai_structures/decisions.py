@@ -43,26 +43,7 @@ def decide_intent(text: str, *, model_runner: ModelRunner | None = None) -> Inte
         try:
             decision = model_runner(_intent_prompt(value), IntentDecision)
             model_decision = _coerce_model_payload(decision, IntentDecision)
-            if model_decision.intent in MODEL_PROTECTED_INTENTS:
-                return IntentDecision(
-                    intent="unknown",
-                    confidence=model_decision.confidence,
-                    reason_short="Model requested protected account route",
-                    source="fallback",
-                )
-            if model_decision.confidence < 0.7:
-                return IntentDecision(
-                    intent="unknown",
-                    confidence=model_decision.confidence,
-                    reason_short="Model intent below confidence threshold",
-                    source="fallback",
-                )
-            return model_decision.model_copy(
-                update={
-                    "source": "model",
-                    "extracted_entities": _grounded_entities(model_decision.extracted_entities, value),
-                }
-            )
+            return normalize_model_intent_decision(model_decision, source_text=value)
         except Exception:  # noqa: BLE001 - optional semantic routing must preserve deterministic fallbacks.
             pass
     if _has_youtube_transcript_intent(value):
@@ -71,6 +52,29 @@ def decide_intent(text: str, *, model_runner: ModelRunner | None = None) -> Inte
     if reminder.is_request:
         return IntentDecision(intent="reminder", confidence=0.9, reason_short="Reminder wording", source="classic")
     return IntentDecision(intent="unknown", confidence=0.0, reason_short="No deterministic intent matched", source="fallback")
+
+
+def normalize_model_intent_decision(decision: IntentDecision, *, source_text: str) -> IntentDecision:
+    if decision.intent in MODEL_PROTECTED_INTENTS:
+        return IntentDecision(
+            intent="unknown",
+            confidence=decision.confidence,
+            reason_short="Model requested protected account route",
+            source="fallback",
+        )
+    if decision.confidence < 0.7:
+        return IntentDecision(
+            intent="unknown",
+            confidence=decision.confidence,
+            reason_short="Model intent below confidence threshold",
+            source="fallback",
+        )
+    return decision.model_copy(
+        update={
+            "source": "model",
+            "extracted_entities": _grounded_entities(decision.extracted_entities, source_text),
+        }
+    )
 
 
 def parse_memory_candidate(payload: object) -> MemoryCandidate:
@@ -203,7 +207,7 @@ def _coerce_model_payload(payload: object, schema: type[Any]) -> Any:
 
 
 def _intent_prompt(text: str) -> str:
-    bounded_text = _bounded_intent_text(text)
+    bounded_text = bounded_intent_text(text)
     return (
         "Route genau eine natuerliche Nutzernachricht fuer TeeBotus. Antworte nur als JSON fuer IntentDecision. "
         "Slash-Commands, Authentifizierung und Berechtigungen werden ausserhalb des Modells verarbeitet. "
@@ -218,7 +222,7 @@ def _intent_prompt(text: str) -> str:
     )
 
 
-def _bounded_intent_text(text: str) -> str:
+def bounded_intent_text(text: str) -> str:
     value = str(text or "").strip()
     if len(value) <= MAX_INTENT_TEXT_CHARS:
         return value
