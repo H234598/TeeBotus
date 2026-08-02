@@ -376,6 +376,30 @@ def test_bibliothekar_store_rejects_instance_paths(tmp_path, instance_name):
         BibliothekarStore(instance_name, tmp_path / "instances")
 
 
+@pytest.mark.parametrize("symlink_level", ("instance", "data", "library"))
+def test_bibliothekar_store_refuses_symlinked_storage_components(tmp_path, symlink_level):
+    instances_dir = tmp_path / "instances"
+    instance_dir = instances_dir / "Linked"
+    data_dir = instance_dir / "data"
+    library_dir = data_dir / "Bibliothek"
+    external = tmp_path / "external"
+    external.mkdir()
+    if symlink_level == "instance":
+        instances_dir.mkdir()
+        instance_dir.symlink_to(external, target_is_directory=True)
+    elif symlink_level == "data":
+        instance_dir.mkdir(parents=True)
+        data_dir.symlink_to(external, target_is_directory=True)
+    else:
+        data_dir.mkdir(parents=True)
+        library_dir.symlink_to(external, target_is_directory=True)
+
+    with pytest.raises(OSError, match="symlinked storage"):
+        BibliothekarStore("Linked", instances_dir).ensure()
+
+    assert list(external.rglob(".bibliothekar")) == []
+
+
 def test_bibliothekar_index_stale_check_rejects_malformed_numeric_metadata(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

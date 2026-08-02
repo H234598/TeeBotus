@@ -203,7 +203,9 @@ class BibliothekarStore:
     def _storage_lock(self):
         if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
             raise OSError("secure no-follow Bibliothekar storage is unavailable")
+        self._reject_symlinked_storage_components()
         self.library_dir.mkdir(parents=True, exist_ok=True)
+        self._reject_symlinked_storage_components()
         try:
             os.mkdir(self.meta_dir, mode=0o700)
         except FileExistsError:
@@ -230,6 +232,12 @@ class BibliothekarStore:
                         os.close(lock_fd)
             finally:
                 os.close(meta_fd)
+
+    def _reject_symlinked_storage_components(self) -> None:
+        instance_dir = self.instances_dir / self.instance_name
+        for path in (instance_dir, instance_dir / "data", self.library_dir):
+            if path.is_symlink():
+                raise OSError(f"Bibliothekar refuses symlinked storage: {path}")
 
     def ensure(self) -> Path:
         with self._storage_lock():
