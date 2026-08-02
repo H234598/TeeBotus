@@ -38,6 +38,11 @@ DEFAULT_MAX_PROMPT_CHARS = 5000
 DEFAULT_MAX_CHUNKS = 5
 DEFAULT_MAX_QUOTE_CHARS = 900
 MAX_GENERATED_ARTIFACT_BYTES = 2 * 1024 * 1024
+MAX_ARCHIVE_ENTRIES = 4096
+MAX_ARCHIVE_MEMBER_BYTES = 32 * 1024 * 1024
+MAX_ARCHIVE_TEXT_BYTES = 64 * 1024 * 1024
+MAX_ARCHIVE_COMPRESSION_RATIO = 200.0
+MIN_ARCHIVE_RATIO_CHECK_BYTES = 1024 * 1024
 SUPPORTED_SUFFIXES = {".pdf", ".epub", ".docx", ".txt", ".md", ".markdown"}
 REQUIRED_CITATION_CHUNK_FIELDS = (
     "chunk_id",
@@ -799,7 +804,11 @@ def _extract_pdf_sections(source: BinaryIO) -> list[tuple[str, str]]:
 
 def _extract_docx_sections(source: BinaryIO) -> list[tuple[str, str]]:
     with zipfile.ZipFile(source) as archive:
-        payload = archive.read("word/document.xml")
+        infos = _bounded_archive_infos(archive)
+        document_info = next((info for info in infos if info.filename == "word/document.xml"), None)
+        if document_info is None:
+            raise KeyError("word/document.xml")
+        payload = _read_archive_member(archive, document_info, MAX_ARCHIVE_TEXT_BYTES)
     root = ElementTree.fromstring(payload)
     paragraphs: list[str] = []
     for paragraph in root.iter():
@@ -815,18 +824,45 @@ def _extract_docx_sections(source: BinaryIO) -> list[tuple[str, str]]:
 def _extract_epub_sections(source: BinaryIO) -> list[tuple[str, str]]:
     sections: list[tuple[str, str]] = []
     with zipfile.ZipFile(source) as archive:
-        names = [
-            name
-            for name in archive.namelist()
-            if name.casefold().endswith((".xhtml", ".html", ".htm", ".xml"))
-            and not name.casefold().endswith(("container.xml", ".opf", ".ncx"))
+        infos = [
+            info
+            for info in _bounded_archive_infos(archive)
+            if not info.is_dir()
+            and info.filename.casefold().endswith((".xhtml", ".html", ".htm", ".xml"))
+            and not info.filename.casefold().endswith(("container.xml", ".opf", ".ncx"))
         ]
-        for name in names:
-            raw = archive.read(name).decode("utf-8", errors="replace")
+        remaining_bytes = MAX_ARCHIVE_TEXT_BYTES
+        for info in infos:
+            payload = _read_archive_member(archive, info, remaining_bytes)
+            remaining_bytes -= len(payload)
+            raw = payload.decode("utf-8", errors="replace")
             text = _htmlish_to_text(raw)
             if text:
-                sections.append((name, text))
+                sections.append((info.filename, text))
     return sections
+
+
+def _bounded_archive_infos(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
+    infos = archive.infolist()
+    if len(infos) > MAX_ARCHIVE_ENTRIES:
+        raise ValueError("archive entry budget exceeded")
+    return infos
+
+
+def _read_archive_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo, remaining_bytes: int) -> bytes:
+    if info.file_size > MAX_ARCHIVE_MEMBER_BYTES:
+        raise ValueError("archive member budget exceeded")
+    if remaining_bytes < 1 or info.file_size > remaining_bytes:
+        raise ValueError("archive text budget exceeded")
+    if info.file_size >= MIN_ARCHIVE_RATIO_CHECK_BYTES:
+        compression_ratio = info.file_size / max(1, info.compress_size)
+        if compression_ratio > MAX_ARCHIVE_COMPRESSION_RATIO:
+            raise ValueError("archive compression ratio budget exceeded")
+    with archive.open(info) as member:
+        payload = member.read(remaining_bytes + 1)
+    if len(payload) > remaining_bytes:
+        raise ValueError("archive text budget exceeded")
+    return payload
 
 
 def _extract_text_sections(source: BinaryIO) -> list[tuple[str, str]]:

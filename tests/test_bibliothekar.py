@@ -56,6 +56,88 @@ def test_bibliothekar_indexes_txt_epub_docx_and_retrieves_cited_chunks(tmp_path)
     assert "genaue Quelle" in " ".join(payload["citation_rules"])
 
 
+def test_bibliothekar_rebuild_rejects_epub_text_beyond_archive_budget(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    safe_marker = "SAFE_ARCHIVE_NEIGHBOR"
+    oversized_marker = "OVERSIZED_EPUB_PAYLOAD"
+    (library_dir / "safe.txt").write_text(safe_marker, encoding="utf-8")
+    _write_epub(
+        library_dir / "oversized.epub",
+        f"<html><body>{oversized_marker * 32}</body></html>",
+    )
+    monkeypatch.setattr(bibliothekar_module, "MAX_ARCHIVE_TEXT_BYTES", 128, raising=False)
+
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+    chunks_text = store.chunks_path.read_text(encoding="utf-8")
+    document = next(item for item in index["documents"].values() if item["relative_path"] == "oversized.epub")
+
+    assert safe_marker in chunks_text
+    assert oversized_marker not in chunks_text
+    assert index["chunk_count"] == 1
+    assert "archive text budget" in document["error"]
+
+
+def test_bibliothekar_rebuild_rejects_epub_beyond_archive_entry_budget(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    marker = "TOO_MANY_ARCHIVE_ENTRIES"
+    epub_path = library_dir / "many-entries.epub"
+    with zipfile.ZipFile(epub_path, "w") as archive:
+        archive.writestr("mimetype", "application/epub+zip")
+        for index in range(4):
+            archive.writestr(f"OPS/chapter-{index}.xhtml", f"<html><body>{marker}</body></html>")
+    monkeypatch.setattr(bibliothekar_module, "MAX_ARCHIVE_ENTRIES", 3, raising=False)
+
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+    chunks_text = store.chunks_path.read_text(encoding="utf-8")
+    document = next(iter(index["documents"].values()))
+
+    assert marker not in chunks_text
+    assert index["chunk_count"] == 0
+    assert "archive entry budget" in document["error"]
+
+
+def test_bibliothekar_rebuild_rejects_epub_member_beyond_archive_member_budget(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    marker = "OVERSIZED_ARCHIVE_MEMBER"
+    _write_epub(library_dir / "large-member.epub", f"<html><body>{marker * 32}</body></html>")
+    monkeypatch.setattr(bibliothekar_module, "MAX_ARCHIVE_MEMBER_BYTES", 128, raising=False)
+
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+    chunks_text = store.chunks_path.read_text(encoding="utf-8")
+    document = next(iter(index["documents"].values()))
+
+    assert marker not in chunks_text
+    assert index["chunk_count"] == 0
+    assert "archive member budget" in document["error"]
+
+
+def test_bibliothekar_rebuild_rejects_epub_compression_bomb_before_extraction(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    marker = "COMPRESSED_ARCHIVE_BOMB"
+    epub_path = library_dir / "compression-bomb.epub"
+    with zipfile.ZipFile(epub_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("mimetype", "application/epub+zip")
+        archive.writestr("OPS/chapter.xhtml", f"<html><body>{marker * 128}</body></html>")
+    monkeypatch.setattr(bibliothekar_module, "MIN_ARCHIVE_RATIO_CHECK_BYTES", 128, raising=False)
+    monkeypatch.setattr(bibliothekar_module, "MAX_ARCHIVE_COMPRESSION_RATIO", 2.0, raising=False)
+
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+    chunks_text = store.chunks_path.read_text(encoding="utf-8")
+    document = next(iter(index["documents"].values()))
+
+    assert marker not in chunks_text
+    assert index["chunk_count"] == 0
+    assert "archive compression ratio" in document["error"]
+
+
 def test_bibliothekar_indexes_plan2_source_metadata_and_prompt_payload(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
