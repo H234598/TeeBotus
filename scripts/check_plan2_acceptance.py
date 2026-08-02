@@ -2299,7 +2299,7 @@ def _systemd_unit_errors(label: str, text: str) -> list[str]:
             errors.append("Qdrant unit must not expose public bind hosts")
     elif label == "teebotus-systemd-print":
         required = {
-            "EnvironmentFile=-": "TeeBotus EnvironmentFile missing",
+            "EnvironmentFile=": "TeeBotus EnvironmentFile missing",
             "PartOf=graphical-session.target": "TeeBotus graphical session binding missing",
             "After=graphical-session.target network-online.target": "TeeBotus graphical startup ordering missing",
             "StartLimitIntervalSec=15min": "TeeBotus restart rate interval missing",
@@ -2316,6 +2316,8 @@ def _systemd_unit_errors(label: str, text: str) -> list[str]:
         for needle, message in required.items():
             if needle not in text:
                 errors.append(message)
+        if any(line.startswith("EnvironmentFile=-") for line in lines):
+            errors.append("TeeBotus EnvironmentFile must not be optional")
         execstart_lines = [line for line in lines if line.startswith("ExecStart=")]
         valid_execstart = False
         for line in execstart_lines:

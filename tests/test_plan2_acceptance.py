@@ -2976,6 +2976,7 @@ def test_systemd_unit_validation_flags_public_or_unchecked_units() -> None:
     assert any("pinned" in error for error in qdrant_errors)
     assert any("volume preflight" in error for error in qdrant_errors)
     assert any("permission check missing" in error for error in teebotus_errors)
+    assert any("must not be optional" in error for error in teebotus_errors)
     assert any("multi-channel" in error for error in teebotus_errors)
     assert any("graphical session binding" in error for error in teebotus_errors)
 

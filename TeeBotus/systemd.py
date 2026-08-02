@@ -101,7 +101,7 @@ def render_teebotus_systemd_unit(
             "[Service]",
             "Type=simple",
             f"WorkingDirectory={repo_value}",
-            f"EnvironmentFile=-{env_value}",
+            f"EnvironmentFile={env_value}",
             "ExecCondition=/bin/sh -c 'test -n \"$DISPLAY$WAYLAND_DISPLAY\"'",
             "ExecStartPre="
             + _systemd_unit_value(
@@ -153,13 +153,17 @@ def _absolute_without_symlink_resolution(path: Path) -> Path:
 def _env_path(repo_root: Path, value: str) -> Path:
     raw = str(value or "").strip() or ".env"
     path = Path(raw).expanduser()
-    return path if path.is_absolute() else (repo_root / path).resolve()
+    return _absolute_without_symlink_resolution(path if path.is_absolute() else repo_root / path)
 
 
 def _check_env_file_permissions(path: Path) -> int:
     try:
         if not path.exists():
-            return 0
+            print(f"EnvironmentFile permission check failed for {path}: file does not exist", file=sys.stderr)
+            return 1
+        if not path.is_file():
+            print(f"EnvironmentFile permission check failed for {path}: regular file required", file=sys.stderr)
+            return 1
         mode = path.stat().st_mode & 0o777
     except OSError as exc:
         print(f"EnvironmentFile permission check failed for {path}: {type(exc).__name__}: {exc}", file=sys.stderr)

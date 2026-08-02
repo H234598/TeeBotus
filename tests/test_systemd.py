@@ -16,7 +16,8 @@ def test_render_teebotus_systemd_unit_matches_plan2_shape(tmp_path: Path) -> Non
     assert "StartLimitIntervalSec=15min" in unit.service_text
     assert "StartLimitBurst=3" in unit.service_text
     assert f"WorkingDirectory={tmp_path.resolve()}" in unit.service_text
-    assert f"EnvironmentFile=-{tmp_path.resolve() / '.env'}" in unit.service_text
+    assert f"EnvironmentFile={tmp_path.resolve() / '.env'}" in unit.service_text
+    assert "EnvironmentFile=-" not in unit.service_text
     assert "ExecCondition=/bin/sh -c 'test -n \"$DISPLAY$WAYLAND_DISPLAY\"'" in unit.service_text
     assert f"ExecStartPre=python3 -m TeeBotus.systemd --check-env-file {tmp_path.resolve() / '.env'}" in unit.service_text
     assert "ExecStart=python3 -m TeeBotus --all --channels telegram,signal" in unit.service_text
@@ -177,9 +178,25 @@ def test_render_teebotus_systemd_unit_escapes_systemd_percent_specifiers(tmp_pat
     )
 
     assert f"WorkingDirectory={repo_root.resolve()}".replace("%", "%%") in unit.service_text
-    assert f"EnvironmentFile=-{repo_root.resolve() / '.env%h'}".replace("%", "%%") in unit.service_text
+    assert f"EnvironmentFile={repo_root.resolve() / '.env%h'}".replace("%", "%%") in unit.service_text
     assert "ExecStartPre=/usr/bin/python3%%x -m TeeBotus.systemd" in unit.service_text
     assert "ExecStart=/usr/bin/python3%%x -m TeeBotus --all --channels telegram,signal" in unit.service_text
+
+
+def test_render_teebotus_systemd_unit_preserves_env_symlink_path(tmp_path: Path) -> None:
+    old_env = tmp_path / "secrets-v1.env"
+    old_env.write_text("KEY=old\n", encoding="utf-8")
+    env_link = tmp_path / ".env"
+    env_link.symlink_to(old_env.name)
+
+    unit = render_teebotus_systemd_unit(
+        repo_root=tmp_path,
+        python_executable="/usr/bin/python3",
+    )
+
+    assert f"EnvironmentFile={env_link}" in unit.service_text
+    assert f"--check-env-file {env_link}" in unit.service_text
+    assert str(old_env) not in unit.service_text
 
 
 def test_teebotus_systemd_print_mode_outputs_service(tmp_path: Path, capsys) -> None:
@@ -220,7 +237,9 @@ def test_teebotus_systemd_cli_reports_invalid_render_options_without_traceback(t
 def test_teebotus_systemd_env_file_permission_check(tmp_path: Path, capsys) -> None:
     env_file = tmp_path / ".env"
 
-    assert main(["--check-env-file", str(env_file)]) == 0
+    assert main(["--check-env-file", str(env_file)]) == 1
+    captured = capsys.readouterr()
+    assert "does not exist" in captured.err
 
     env_file.write_text("OPENAI_API_KEY=test\n", encoding="utf-8")
     env_file.chmod(0o600)
@@ -230,6 +249,12 @@ def test_teebotus_systemd_env_file_permission_check(tmp_path: Path, capsys) -> N
     assert main(["--check-env-file", str(env_file)]) == 1
     captured = capsys.readouterr()
     assert "mode=644 expected=600-or-stricter" in captured.err
+
+    env_file.unlink()
+    env_file.mkdir(mode=0o700)
+    assert main(["--check-env-file", str(env_file)]) == 1
+    captured = capsys.readouterr()
+    assert "regular file required" in captured.err
 
 
 def test_teebotus_systemd_enable_runs_user_systemctl(monkeypatch, tmp_path: Path) -> None:
