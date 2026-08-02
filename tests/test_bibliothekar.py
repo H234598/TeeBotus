@@ -1027,6 +1027,36 @@ def test_bibliothekar_harvest_manifest_detects_same_size_rewrite_with_restored_m
     assert bibliothekar_module._harvest_manifest_is_stale(index, library_dir) is True
 
 
+def test_bibliothekar_harvest_manifest_parser_releases_irrelevant_rows(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    manifest_path = library_dir / "harvest_manifest.jsonl"
+    payload = b"{}\n" * 100
+    manifest_path.write_bytes(payload)
+    live_rows = weakref.WeakSet()
+    live_counts = []
+    original_loads = bibliothekar_module.json.loads
+
+    class TrackedRow(dict):
+        __hash__ = object.__hash__
+
+    def tracked_loads(value):
+        live_counts.append(len(live_rows))
+        row = TrackedRow(original_loads(value))
+        live_rows.add(row)
+        return row
+
+    monkeypatch.setattr(bibliothekar_module.json, "loads", tracked_loads)
+
+    metadata = bibliothekar_module._harvest_source_metadata_from_snapshot(
+        library_dir,
+        (payload, manifest_path.stat()),
+    )
+
+    assert metadata == {}
+    assert max(live_counts) <= 3
+
+
 def test_bibliothekar_harvest_manifest_hash_fallback_uses_latest_accepted_review(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     book_dir = library_dir / "books"

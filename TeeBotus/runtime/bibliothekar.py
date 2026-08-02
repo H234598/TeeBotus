@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import heapq
 import html
+import io
 import itertools
 import json
 import logging
@@ -618,18 +619,17 @@ def _harvest_source_metadata_from_snapshot(
 ) -> dict[str, dict[str, Any]]:
     if snapshot is None:
         return {}
-    rows: list[dict[str, Any]] = []
-    for line in snapshot[0].decode("utf-8", errors="replace").splitlines():
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(row, dict):
-            rows.append(row)
     accepted_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     accepted_by_hash: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        if _manifest_token(row.get("event")) == "promoted" or _manifest_token(row.get("route")) != "accepted":
+    promoted_rows: list[tuple[str, str, object]] = []
+    for row in _iter_harvest_manifest_rows(snapshot[0]):
+        if _manifest_token(row.get("event")) == "promoted":
+            sha256 = _manifest_sha256(row.get("sha256"))
+            promoted_text = str(row.get("stored_path") or "").strip()
+            if sha256 and promoted_text:
+                promoted_rows.append((sha256, promoted_text, row.get("source_path")))
+            continue
+        if _manifest_token(row.get("route")) != "accepted":
             continue
         sha256 = _manifest_sha256(row.get("sha256"))
         stored_path = str(row.get("stored_path") or "").strip()
@@ -641,19 +641,13 @@ def _harvest_source_metadata_from_snapshot(
         accepted_by_key[(sha256, _manifest_path_key(accepted_path))] = row
         accepted_by_hash[sha256] = row
     metadata: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        if _manifest_token(row.get("event")) != "promoted":
-            continue
-        sha256 = _manifest_sha256(row.get("sha256"))
-        promoted_text = str(row.get("stored_path") or "").strip()
-        if not sha256 or not promoted_text:
-            continue
+    for sha256, promoted_text, source_value in promoted_rows:
         promoted_path = _manifest_library_path(library_dir, promoted_text)
         if promoted_path is None:
             continue
         if not _manifest_file_matches_sha256(promoted_path, sha256):
             continue
-        source_path = _manifest_library_path(library_dir, row.get("source_path"), "accepted")
+        source_path = _manifest_library_path(library_dir, source_value, "accepted")
         accepted = (
             accepted_by_key.get((sha256, _manifest_path_key(source_path))) if source_path is not None else None
         ) or accepted_by_hash.get(sha256)
@@ -665,6 +659,16 @@ def _harvest_source_metadata_from_snapshot(
             continue
         metadata[relative_path] = _source_metadata_from_harvest_row(accepted)
     return metadata
+
+
+def _iter_harvest_manifest_rows(payload: bytes) -> Iterator[dict[str, Any]]:
+    for line in io.BytesIO(payload):
+        try:
+            row = json.loads(line.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict):
+            yield row
 
 
 def _source_metadata_from_harvest_row(row: dict[str, Any]) -> dict[str, Any]:
