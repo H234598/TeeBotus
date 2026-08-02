@@ -342,6 +342,13 @@ def test_bibliothekar_instance_discovery_ignores_data_files(tmp_path):
     assert list(bibliothekar_module._discover_instances(instances_dir)) == ["Good"]
 
 
+def test_bibliothekar_instance_discovery_ignores_non_directory_root(tmp_path):
+    instances_dir = tmp_path / "instances"
+    instances_dir.write_text("not a directory", encoding="utf-8")
+
+    assert tuple(bibliothekar_module._discover_instances(instances_dir)) == ()
+
+
 def test_bibliothekar_index_stale_check_rejects_malformed_numeric_metadata(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

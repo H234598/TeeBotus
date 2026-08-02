@@ -483,7 +483,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _discover_instances(instances_dir: Path) -> Iterable[str]:
-    if not instances_dir.exists():
+    if not instances_dir.is_dir():
         return ()
     return (
         path.name
