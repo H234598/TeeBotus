@@ -78,6 +78,15 @@ def event(
     )
 
 
+def message_decision_payload(*, memory: dict[str, object] | None = None) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "intent": {"intent": "chat", "confidence": 0.95},
+    }
+    if memory is not None:
+        payload["memory"] = memory
+    return payload
+
+
 def test_pending_flow_match_requires_original_identity() -> None:
     pending = {
         "chat_id": "chat-1",
@@ -3032,16 +3041,62 @@ def test_engine_reuses_history_decision_to_query_bibliothekar(tmp_path):
 
 
 def test_engine_does_not_classify_unrelated_new_feature_question(tmp_path):
-    def fail_runner(_prompt, _schema):
-        raise AssertionError("unrelated topic must not enter history classifier")
+    calls = []
 
-    engine = TeeBotusEngine(account_store=store(tmp_path), structured_decision_runner=fail_runner)
+    def decision_runner(prompt, schema):
+        calls.append((prompt, schema))
+        return message_decision_payload()
+
+    engine = TeeBotusEngine(account_store=store(tmp_path), structured_decision_runner=decision_runner)
 
     actions = engine.process(event(telegram_identity_key(1), "Wie schreibe ich eine neue Funktion in Python?"))
 
     assert actions
     assert "GitHub" not in actions[0].text
     assert "Wie schreibe ich eine neue Funktion in Python?" in actions[0].text
+    assert calls == []
+
+
+def test_engine_shares_one_message_decision_across_semantic_consumers(tmp_path):
+    calls = []
+
+    class FakeLLMClient:
+        def create_reply(self, _user_text, _instructions, previous_response_id=None):
+            return OpenAIResponse("Ein Reminder erinnert spaeter; ein Commit speichert Aenderungen.", "resp-shared-decision", None)
+
+    class FailBibliothekar:
+        def search(self, _query_text, **_kwargs):
+            raise AssertionError("negative Bibliothekar facet must skip search")
+
+    def decision_runner(prompt, schema):
+        calls.append((prompt, schema))
+        assert schema is MessageDecision
+        return {
+            "intent": {"intent": "chat", "confidence": 0.97},
+            "reminder": {"should_create": False, "text": "", "confidence": 0.98},
+            "bibliothekar": {"should_search": False, "query": "", "confidence": 0.98},
+            "executive": {"is_executive": False, "occupation": "", "confidence": 0.98},
+            "memory": {
+                "should_store": False,
+                "memory_type": "none",
+                "text": "",
+                "sensitivity": "low",
+                "confidence": 0.98,
+            },
+        }
+
+    engine = TeeBotusEngine(
+        account_store=store(tmp_path),
+        instructions=BotInstructions(openai_enabled=True, user_memory_enabled=True, bibliothekar_enabled=True),
+        llm_client=FakeLLMClient(),
+        bibliothekar_store=FailBibliothekar(),
+        structured_decision_runner=decision_runner,
+    )
+
+    actions = engine.process(event(telegram_identity_key(1), "Als Polizist: Was bedeutet Reminder und Commit?"))
+
+    assert actions[-1].text == "Ein Reminder erinnert spaeter; ein Commit speichert Aenderungen."
+    assert [schema for _prompt, schema in calls] == [MessageDecision]
 
 
 def test_engine_history_classifier_failure_falls_back_to_normal_chat(tmp_path):
@@ -3160,6 +3215,27 @@ def test_engine_natural_reminder_queues_private_proactive_message(tmp_path, monk
     assert rows[0]["message_text"] == "Du wolltest erinnert werden: den Termin"
     assert rows[0]["route"]["channel"] == "telegram"
     assert rows[0]["route"]["chat_id"] == "chat-1"
+
+
+def test_engine_classic_reminder_does_not_need_message_decision(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEEBOTUS_PROACTIVE_AGENT_INSTANCES", "Depressionsbot")
+    account_store = store(tmp_path)
+    identity = telegram_identity_key(1)
+    account_id = account_store.resolve_or_create_account(identity)
+    account_store.update_identity_route(identity, channel="telegram", chat_id="chat-1", chat_type="private", adapter_slot=1)
+    calls = []
+
+    def decision_runner(prompt, schema):
+        calls.append((prompt, schema))
+        raise AssertionError("classic reminder must not need semantic decision")
+
+    engine = TeeBotusEngine(account_store=account_store, structured_decision_runner=decision_runner)
+
+    actions = engine.process(event(identity, "Erinnere mich morgen um 9 an den Termin"))
+
+    assert "Okay, ich erinnere dich" in actions[0].text
+    assert account_store.read_proactive_outbox(account_id)
+    assert calls == []
 
 
 def test_engine_natural_reminder_reports_unexpected_backend_failure(tmp_path, monkeypatch):
@@ -4928,15 +5004,16 @@ def test_engine_uses_structured_memory_candidate_for_safe_semantic_memory(tmp_pa
 
     def structured_runner(prompt, schema):
         calls.append((prompt, schema))
-        if schema.__name__ == "ReminderDecision":
-            return {"should_create": False, "text": "", "datetime_iso": None, "recurrence": None, "confidence": 0.0}
-        return {
-            "should_store": True,
-            "memory_type": "preference",
-            "text": "User bevorzugt kurze Antworten.",
-            "sensitivity": "low",
-            "confidence": 0.91,
-        }
+        assert schema is MessageDecision
+        return message_decision_payload(
+            memory={
+                "should_store": True,
+                "memory_type": "preference",
+                "text": "User bevorzugt kurze Antworten.",
+                "sensitivity": "low",
+                "confidence": 0.91,
+            }
+        )
 
     account_store = store(tmp_path)
     identity = signal_identity_key(source_uuid="structured-memory")
@@ -4953,7 +5030,7 @@ def test_engine_uses_structured_memory_candidate_for_safe_semantic_memory(tmp_pa
 
     assert account_id is not None
     entries = account_store.read_memory_entries(account_id)
-    assert [call[1].__name__ for call in calls] == ["MemoryCandidate"]
+    assert [call[1].__name__ for call in calls] == ["MessageDecision"]
     assert entries[-1]["kind"] == "preference"
     assert entries[-1]["memory_type"] == "semantic"
     assert entries[-1]["user_text"] == "User bevorzugt kurze Antworten."
@@ -4971,15 +5048,17 @@ def test_engine_persists_structured_bot_alias_in_memory_index(tmp_path):
             return OpenAIResponse("Okay, Mondhase passt.", "resp-bot-alias", None)
 
     def structured_runner(_prompt, schema):
-        assert schema.__name__ == "MemoryCandidate"
-        return {
-            "should_store": True,
-            "memory_type": "preference",
-            "text": "Der Nutzer nennt den Bot Mondhase.",
-            "bot_alias": " Mondhase ",
-            "sensitivity": "low",
-            "confidence": 0.97,
-        }
+        assert schema is MessageDecision
+        return message_decision_payload(
+            memory={
+                "should_store": True,
+                "memory_type": "preference",
+                "text": "Der Nutzer nennt den Bot Mondhase.",
+                "bot_alias": " Mondhase ",
+                "sensitivity": "low",
+                "confidence": 0.97,
+            }
+        )
 
     account_store = store(tmp_path)
     identity = signal_identity_key(source_uuid="alice")
@@ -5006,15 +5085,16 @@ def test_engine_structured_memory_candidate_accepts_clinical_memory_kind(tmp_pat
             return OpenAIResponse("Ich merke mir das als Ziel.", "resp-memory-clinical", None)
 
     def structured_runner(_prompt, schema):
-        if schema.__name__ == "ReminderDecision":
-            return {"should_create": False, "text": "", "datetime_iso": None, "recurrence": None, "confidence": 0.0}
-        return {
-            "should_store": True,
-            "memory_type": "therapy_goal",
-            "text": "User moechte morgens einen kurzen Spaziergang als Therapieaufgabe testen.",
-            "sensitivity": "medium",
-            "confidence": 0.88,
-        }
+        assert schema is MessageDecision
+        return message_decision_payload(
+            memory={
+                "should_store": True,
+                "memory_type": "therapy_goal",
+                "text": "User moechte morgens einen kurzen Spaziergang als Therapieaufgabe testen.",
+                "sensitivity": "medium",
+                "confidence": 0.88,
+            }
+        )
 
     account_store = store(tmp_path)
     identity = signal_identity_key(source_uuid="structured-memory-clinical")
@@ -5048,10 +5128,8 @@ def test_engine_structured_memory_candidate_can_skip_memory_write(tmp_path):
         instructions=BotInstructions(openai_enabled=True, user_memory_enabled=True),
         openai_client=FakeOpenAIClient(),
         llm_client=FakeOpenAIClient(),
-        structured_decision_runner=lambda _prompt, schema: (
-            {"should_create": False, "text": "", "datetime_iso": None, "recurrence": None, "confidence": 0.0}
-            if schema.__name__ == "ReminderDecision"
-            else {
+        structured_decision_runner=lambda _prompt, _schema: message_decision_payload(
+            memory={
                 "should_store": False,
                 "memory_type": "none",
                 "text": "",
@@ -5074,15 +5152,16 @@ def test_engine_structured_memory_candidate_invalid_payload_blocks_legacy_auto_w
             return OpenAIResponse("Ich wuerde ohne strukturiertes Gate etwas speichern.", "resp-memory-invalid", None)
 
     def structured_runner(_prompt, schema):
-        if schema.__name__ == "ReminderDecision":
-            return {"should_create": False, "text": "", "datetime_iso": None, "recurrence": None, "confidence": 0.0}
-        return {
-            "should_store": True,
-            "memory_type": "unsupported_private_blob",
-            "text": "Soll nicht in den Legacy-Pfad fallen.",
-            "sensitivity": "low",
-            "confidence": 0.95,
-        }
+        assert schema is MessageDecision
+        return message_decision_payload(
+            memory={
+                "should_store": True,
+                "memory_type": "unsupported_private_blob",
+                "text": "Soll nicht in den Legacy-Pfad fallen.",
+                "sensitivity": "low",
+                "confidence": 0.95,
+            }
+        )
 
     account_store = store(tmp_path)
     identity = signal_identity_key(source_uuid="structured-memory-invalid")
@@ -5113,10 +5192,8 @@ def test_engine_structured_memory_candidate_blocks_high_sensitivity_auto_write(t
         instructions=BotInstructions(openai_enabled=True, user_memory_enabled=True),
         openai_client=FakeOpenAIClient(),
         llm_client=FakeOpenAIClient(),
-        structured_decision_runner=lambda _prompt, schema: (
-            {"should_create": False, "text": "", "datetime_iso": None, "recurrence": None, "confidence": 0.0}
-            if schema.__name__ == "ReminderDecision"
-            else {
+        structured_decision_runner=lambda _prompt, _schema: message_decision_payload(
+            memory={
                 "should_store": True,
                 "memory_type": "profile",
                 "text": "Sehr sensible Gesundheitsinformation.",
@@ -5145,10 +5222,8 @@ def test_engine_structured_memory_candidate_blocks_low_confidence_auto_write(tmp
         instructions=BotInstructions(openai_enabled=True, user_memory_enabled=True),
         openai_client=FakeOpenAIClient(),
         llm_client=FakeOpenAIClient(),
-        structured_decision_runner=lambda _prompt, schema: (
-            {"should_create": False, "text": "", "datetime_iso": None, "recurrence": None, "confidence": 0.0}
-            if schema.__name__ == "ReminderDecision"
-            else {
+        structured_decision_runner=lambda _prompt, _schema: message_decision_payload(
+            memory={
                 "should_store": True,
                 "memory_type": "preference",
                 "text": "Unsichere Praeferenz.",

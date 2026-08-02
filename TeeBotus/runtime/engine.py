@@ -35,7 +35,7 @@ from TeeBotus.core.export import ExportError, SUPPORTED_EXPORT_FORMATS, export_a
 from TeeBotus.core.registration import RegistrationAction, parse_registration_intent, redact_registration_secrets
 from TeeBotus.core.program_history import build_program_history_reply, build_program_history_reply_html
 from TeeBotus.core.status import STATUS_COMMAND_ALIASES, build_status_reply, build_status_reply_html
-from TeeBotus.decisions import MessageDecision, decide_crisis_location_context, decide_executive_occupation, decide_message, is_executive_occupation_candidate
+from TeeBotus.decisions import MemoryCandidate, MessageDecision, decide_crisis_location_context, decide_executive_occupation, decide_message, is_executive_occupation_candidate
 from TeeBotus.handlers import ADMIN_FORBIDDEN_TEXT, build_reply, is_admin_help_request, is_program_history_candidate, is_program_history_request
 from TeeBotus.instructions import BotInstructions, render_template
 from TeeBotus.llm.capabilities import LLMCapabilities
@@ -59,7 +59,7 @@ from TeeBotus.runtime.action_buttons import (
     massage_salon_route_buttons,
 )
 from TeeBotus.runtime.notification_loudness import maybe_handle_notification_loudness_response, maybe_notification_loudness_prompt_action
-from TeeBotus.runtime.reminder_intent import maybe_queue_natural_reminder
+from TeeBotus.runtime.reminder_intent import ReminderIntent, is_semantic_reminder_candidate, maybe_queue_natural_reminder, parse_reminder_intent
 from TeeBotus.runtime.accounts import (
     ACCOUNT_MEMORY_KINDS,
     ACCOUNT_MEMORY_TYPES,
@@ -381,8 +381,58 @@ class TeeBotusEngine:
             event = event.with_account(result.account_id)
         if result.suppress_notification_loudness_prompt and (result.handled or result.actions):
             return result
+        if result.account_id:
+            try:
+                admin_actions = self._admin_membership_actions(event, result.account_id)
+            except Exception:  # noqa: BLE001 - admin flow state failures must not abort message processing.
+                LOGGER.exception("Admin flow state handling failed instance=%s account=%s", event.instance, result.account_id)
+                return EngineResult(
+                    result.account_id,
+                    [SendText(event.chat_id, "Adminzugang konnte gerade nicht gelesen werden. Bitte spaeter erneut versuchen.", track=False)],
+                    handled=True,
+                )
+            if admin_actions is not None:
+                return EngineResult(result.account_id, admin_actions, handled=True)
+            admin_text_auth_actions = self._free_text_admin_auth_actions(event, result.account_id, command)
+            if admin_text_auth_actions is not None:
+                return EngineResult(
+                    result.account_id,
+                    admin_text_auth_actions,
+                    handled=True,
+                    suppress_notification_loudness_prompt=True,
+                )
+
+        message_decision: MessageDecision | None = None
+        message_decision_resolved = False
+
+        def resolve_message_decision() -> MessageDecision | None:
+            nonlocal message_decision, message_decision_resolved
+            if message_decision_resolved:
+                return message_decision
+            message_decision_resolved = True
+            if not text or command or self.structured_decision_runner is None:
+                return None
+            decision_text = _crisis_location_decision_context(text) if event.location is not None else text
+            decision_reply = (
+                _crisis_location_decision_context(event.reply_to_text)
+                if event.location is not None
+                else event.reply_to_text
+            )
+            message_decision = decide_message(
+                decision_text,
+                reply_to_text=decision_reply,
+                has_location=event.location is not None,
+                now_iso=utc_now(),
+                model_runner=self.structured_decision_runner,
+            )
+            return message_decision
+
         if result.account_id and not result.handled and not result.actions:
-            executive_actions = self._executive_exclusion_actions(event, result.account_id)
+            executive_actions = self._executive_exclusion_actions(
+                event,
+                result.account_id,
+                message_decision=resolve_message_decision() if is_executive_occupation_candidate(text) else None,
+            )
             if executive_actions is not None:
                 return EngineResult(
                     result.account_id,
@@ -398,7 +448,11 @@ class TeeBotusEngine:
                     handled=True,
                     suppress_notification_loudness_prompt=True,
                 )
-            crisis_location_actions = self._crisis_location_actions(event, result.account_id)
+            crisis_location_actions = self._crisis_location_actions(
+                event,
+                result.account_id,
+                message_decision=resolve_message_decision() if event.location is not None else None,
+            )
             if crisis_location_actions is not None:
                 return EngineResult(
                     result.account_id,
@@ -448,26 +502,6 @@ class TeeBotusEngine:
                 dialect_update = None
             if dialect_update is not None and dialect_update.reply_text:
                 return EngineResult(result.account_id, [SendText(event.chat_id, dialect_update.reply_text, track=False)], handled=True)
-        if result.account_id:
-            try:
-                admin_actions = self._admin_membership_actions(event, result.account_id)
-            except Exception:  # noqa: BLE001 - admin flow state failures must not abort message processing.
-                LOGGER.exception("Admin flow state handling failed instance=%s account=%s", event.instance, result.account_id)
-                return EngineResult(
-                    result.account_id,
-                    [SendText(event.chat_id, "Adminzugang konnte gerade nicht gelesen werden. Bitte spaeter erneut versuchen.", track=False)],
-                    handled=True,
-                )
-            if admin_actions is not None:
-                return EngineResult(result.account_id, admin_actions, handled=True)
-            admin_text_auth_actions = self._free_text_admin_auth_actions(event, result.account_id, command)
-            if admin_text_auth_actions is not None:
-                return EngineResult(
-                    result.account_id,
-                    admin_text_auth_actions,
-                    handled=True,
-                    suppress_notification_loudness_prompt=True,
-                )
         if result.handled or result.actions:
             return result
         try:
@@ -625,7 +659,15 @@ class TeeBotusEngine:
         youtube_pending_actions = self._pending_youtube_actions(event, result.account_id, instructions)
         if youtube_pending_actions is not None:
             return EngineResult(result.account_id, youtube_pending_actions, handled=True)
-        reminder_reply = self._natural_reminder_reply(event, result.account_id)
+        classic_reminder_intent = parse_reminder_intent(text)
+        if is_semantic_reminder_candidate(text, classic_intent=classic_reminder_intent):
+            resolve_message_decision()
+        reminder_reply = self._natural_reminder_reply(
+            event,
+            result.account_id,
+            message_decision=message_decision,
+            classic_intent=classic_reminder_intent,
+        )
         if reminder_reply is not None:
             return EngineResult(result.account_id, [SendText(event.chat_id, reminder_reply, track=False)], handled=True)
         if command in EXPORT_COMMANDS:
@@ -695,24 +737,9 @@ class TeeBotusEngine:
             return EngineResult(result.account_id, self._youtube_transcript_actions(event, result.account_id, instructions), handled=True)
         if not _event_is_addressed_to_bot(event.with_account(result.account_id), command, self._bot_address_names_for_event(event.with_account(result.account_id))):
             return EngineResult(result.account_id, [], handled=False)
-        message_decision: MessageDecision | None = None
         youtube_candidate = _has_youtube_transcript_intent(text)
-        history_candidate = is_program_history_candidate(text)
-        if self.structured_decision_runner is not None and (youtube_candidate or history_candidate):
-            try:
-                message_decision = decide_message(
-                    text,
-                    reply_to_text=event.reply_to_text,
-                    has_location=event.location is not None,
-                    model_runner=self.structured_decision_runner,
-                )
-            except Exception as exc:  # noqa: BLE001 - optional semantic routing must fall through to normal chat.
-                LOGGER.warning(
-                    "Semantic route decision unavailable instance=%s account=%s error=%s",
-                    event.instance,
-                    result.account_id,
-                    type(exc).__name__,
-                )
+        if youtube_candidate or is_program_history_candidate(text):
+            resolve_message_decision()
         if youtube_candidate and (message_decision is None or message_decision.intent.intent == "youtube_transcript"):
             return EngineResult(result.account_id, self._youtube_transcript_actions(event, result.account_id, instructions), handled=True)
         if message_decision is not None and message_decision.intent.intent == "program_history":
@@ -742,6 +769,11 @@ class TeeBotusEngine:
             LOGGER.exception("Built-in reply handler failed instance=%s account=%s", event.instance, result.account_id)
             reply = None
         if reply is None:
+            if (
+                (instructions.user_memory_enabled and not self.skip_memory_candidate_structured_decision)
+                or (instructions.bibliothekar_enabled and self.bibliothekar_store is not None)
+            ):
+                resolve_message_decision()
             llm_actions = self._llm_actions(event, result.account_id, instructions, message_decision=message_decision)
             if llm_actions:
                 return EngineResult(result.account_id, llm_actions, handled=True)
@@ -771,7 +803,14 @@ class TeeBotusEngine:
             handled=True,
         )
 
-    def _natural_reminder_reply(self, event: IncomingEvent, account_id: str) -> str | None:
+    def _natural_reminder_reply(
+        self,
+        event: IncomingEvent,
+        account_id: str,
+        *,
+        message_decision: MessageDecision | None = None,
+        classic_intent: ReminderIntent | None = None,
+    ) -> str | None:
         try:
             return maybe_queue_natural_reminder(
                 account_store=self.account_store,
@@ -779,6 +818,9 @@ class TeeBotusEngine:
                 instance_name=event.instance,
                 text=event.text,
                 structured_decision_runner=self.structured_decision_runner,
+                precomputed_decision=message_decision.reminder if message_decision is not None else None,
+                decision_precomputed=message_decision is not None,
+                precomputed_intent=classic_intent,
             )
         except (AccountStoreError, OSError, ValueError):
             return "Ich konnte die Erinnerung gerade nicht speichern."
@@ -1862,6 +1904,8 @@ class TeeBotusEngine:
             instructions,
             structured_decision_runner=self.structured_decision_runner,
             skip_structured_candidate=self.skip_memory_candidate_structured_decision,
+            precomputed_candidate=message_decision.memory if message_decision is not None else None,
+            decision_precomputed=message_decision is not None,
         )
         actions: list[OutgoingAction] = [SendTyping(event.chat_id)]
         if visible_text:
@@ -2111,7 +2155,13 @@ class TeeBotusEngine:
             suppress_notification_loudness_prompt=True,
         )
 
-    def _executive_exclusion_actions(self, event: IncomingEvent, account_id: str) -> list[OutgoingAction] | None:
+    def _executive_exclusion_actions(
+        self,
+        event: IncomingEvent,
+        account_id: str,
+        *,
+        message_decision: MessageDecision | None = None,
+    ) -> list[OutgoingAction] | None:
         command = _command_name(event.text)
         if command and command not in {"/executive_confirm", "/executive_decline"}:
             return None
@@ -2161,23 +2211,24 @@ class TeeBotusEngine:
                     return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_STATE_ERROR, track=False)]
                 return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_DECLINED, track=False)]
             return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_CONFIRM, buttons=EXECUTIVE_EXCLUSION_BUTTONS, track=False)]
-        if (
-            not event.is_private
-            or self.structured_decision_runner is None
-            or not is_executive_occupation_candidate(event.text)
-        ):
+        if not event.is_private or not is_executive_occupation_candidate(event.text):
             return None
-        try:
-            decision = decide_executive_occupation(event.text, model_runner=self.structured_decision_runner)
-        except Exception as exc:  # noqa: BLE001 - optional classifier failure must fall through to normal chat.
-            LOGGER.warning(
-                "Executive occupation decision unavailable instance=%s account=%s error=%s",
-                event.instance,
-                account_id,
-                type(exc).__name__,
-            )
-            return None
-        if not decision.is_executive:
+        if message_decision is not None:
+            decision = message_decision.executive
+        elif self.structured_decision_runner is not None:
+            try:
+                decision = decide_executive_occupation(event.text, model_runner=self.structured_decision_runner)
+            except Exception as exc:  # noqa: BLE001 - optional classifier failure must fall through to normal chat.
+                LOGGER.warning(
+                    "Executive occupation decision unavailable instance=%s account=%s error=%s",
+                    event.instance,
+                    account_id,
+                    type(exc).__name__,
+                )
+                return None
+        else:
+            decision = None
+        if decision is None or not decision.is_executive or decision.confidence < 0.85:
             return None
         try:
             self.state.set_pending_flow(
@@ -2197,7 +2248,13 @@ class TeeBotusEngine:
             return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_STATE_ERROR, track=False)]
         return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_CONFIRM, buttons=EXECUTIVE_EXCLUSION_BUTTONS, track=False)]
 
-    def _crisis_location_actions(self, event: IncomingEvent, account_id: str) -> list[OutgoingAction] | None:
+    def _crisis_location_actions(
+        self,
+        event: IncomingEvent,
+        account_id: str,
+        *,
+        message_decision: MessageDecision | None = None,
+    ) -> list[OutgoingAction] | None:
         command = _command_name(event.text)
         if event.location is None and command not in {"/crisis_location_forward", "/crisis_location_decline"}:
             return None
@@ -2266,19 +2323,24 @@ class TeeBotusEngine:
                 return [SendText(event.chat_id, CRISIS_LOCATION_STATE_ERROR, track=False)]
         if event.location is None or not event.is_private or command:
             return None
-        try:
-            decision = decide_crisis_location_context(
-                _crisis_location_decision_context(event.text),
-                reply_to_text=_crisis_location_decision_context(event.reply_to_text),
-                model_runner=self.structured_decision_runner,
-            )
-        except Exception as exc:  # noqa: BLE001 - unavailable optional classifier becomes explicit clarification.
-            LOGGER.warning(
-                "Crisis-location decision unavailable instance=%s account=%s error=%s",
-                event.instance,
-                account_id,
-                type(exc).__name__,
-            )
+        if message_decision is not None:
+            decision = message_decision.crisis_location
+        else:
+            try:
+                decision = decide_crisis_location_context(
+                    _crisis_location_decision_context(event.text),
+                    reply_to_text=_crisis_location_decision_context(event.reply_to_text),
+                    model_runner=self.structured_decision_runner,
+                )
+            except Exception as exc:  # noqa: BLE001 - unavailable optional classifier becomes explicit clarification.
+                LOGGER.warning(
+                    "Crisis-location decision unavailable instance=%s account=%s error=%s",
+                    event.instance,
+                    account_id,
+                    type(exc).__name__,
+                )
+                decision = None
+        if decision is not None and decision.confidence < 0.8:
             decision = None
         if decision is not None and decision.context == "ordinary":
             if pending is None:
@@ -4034,6 +4096,8 @@ def _append_account_memory_interaction(
     *,
     structured_decision_runner: Callable[[str, type[Any]], Any] | None = None,
     skip_structured_candidate: bool = False,
+    precomputed_candidate: MemoryCandidate | None = None,
+    decision_precomputed: bool = False,
 ) -> None:
     if not instructions.user_memory_enabled:
         return
@@ -4041,12 +4105,13 @@ def _append_account_memory_interaction(
     bot_text = _clip_text(bot_text, instructions.user_memory_max_entry_chars)
     if not user_text and not bot_text:
         return
-    candidate = (
-        None
-        if skip_structured_candidate
-        else _memory_candidate_decision(user_text, bot_text, structured_decision_runner=structured_decision_runner)
-    )
-    if structured_decision_runner is not None and candidate is None and not skip_structured_candidate:
+    if skip_structured_candidate:
+        candidate = None
+    elif decision_precomputed:
+        candidate = precomputed_candidate
+    else:
+        candidate = _memory_candidate_decision(user_text, bot_text, structured_decision_runner=structured_decision_runner)
+    if (structured_decision_runner is not None or decision_precomputed) and candidate is None and not skip_structured_candidate:
         return
     if candidate is not None:
         if not candidate.should_store or candidate.memory_type == "none" or candidate.confidence < 0.7 or candidate.sensitivity == "high":

@@ -243,12 +243,15 @@ def test_engine_asks_before_queueing_crisis_location(tmp_path) -> None:
 
     def runner(_prompt: str, schema: type[object]) -> dict[str, object]:
         calls.append(schema.__name__)
-        assert schema.__name__ == "CrisisLocationDecision"
+        assert schema.__name__ == "MessageDecision"
         return {
-            "context": "crisis",
-            "confidence": 0.98,
-            "reason_short": "Immediate danger",
-            "source": "model",
+            "intent": {"intent": "chat", "confidence": 0.98},
+            "crisis_location": {
+                "context": "crisis",
+                "confidence": 0.98,
+                "reason_short": "Immediate danger",
+                "source": "model",
+            },
         }
 
     engine = TeeBotusEngine(
@@ -260,7 +263,7 @@ def test_engine_asks_before_queueing_crisis_location(tmp_path) -> None:
 
     actions = engine.process(_event("Ich brauche akut Hilfe.", location=location))
 
-    assert calls == ["CrisisLocationDecision"]
+    assert calls == ["MessageDecision"]
     assert store.read_crisis_location_outbox(account_id) == []
     assert len(actions) == 1
     assert "weiterleiten" in actions[0].text.casefold()
@@ -275,12 +278,15 @@ def test_engine_does_not_offer_forwarding_for_ordinary_location_context(tmp_path
     store, account_id = _store(tmp_path)
 
     def runner(_prompt: str, schema: type[object]) -> dict[str, object]:
-        if schema.__name__ == "CrisisLocationDecision":
+        if schema.__name__ == "MessageDecision":
             return {
-                "context": "ordinary",
-                "confidence": 0.99,
-                "reason_short": "Routine meeting place",
-                "source": "model",
+                "intent": {"intent": "chat", "confidence": 0.99},
+                "crisis_location": {
+                    "context": "ordinary",
+                    "confidence": 0.99,
+                    "reason_short": "Routine meeting place",
+                    "source": "model",
+                },
             }
         raise RuntimeError("other structured decisions disabled")
 
@@ -427,10 +433,19 @@ def test_engine_does_not_send_coordinates_to_crisis_classifier(tmp_path) -> None
     store, _account_id = _store(tmp_path)
     captured_prompt = ""
 
-    def runner(prompt: str, _schema: type[object]) -> dict[str, object]:
+    def runner(prompt: str, schema: type[object]) -> dict[str, object]:
         nonlocal captured_prompt
         captured_prompt = prompt
-        return {"context": "unclear", "confidence": 0.9, "reason_short": "No context", "source": "model"}
+        assert schema.__name__ == "MessageDecision"
+        return {
+            "intent": {"intent": "chat", "confidence": 0.9},
+            "crisis_location": {
+                "context": "unclear",
+                "confidence": 0.9,
+                "reason_short": "No context",
+                "source": "model",
+            },
+        }
 
     engine = TeeBotusEngine(
         account_store=store,

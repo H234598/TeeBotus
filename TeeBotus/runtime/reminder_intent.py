@@ -220,21 +220,31 @@ def maybe_queue_natural_reminder(
     text: str,
     now: datetime | None = None,
     structured_decision_runner: StructuredReminderRunner | None = None,
+    precomputed_decision: ReminderDecision | None = None,
+    decision_precomputed: bool = False,
+    precomputed_intent: ReminderIntent | None = None,
 ) -> str | None:
     resolved_now = now or local_now()
     if _is_negated_reminder_request(text) or _is_reminder_statement(text):
         return None
-    intent = parse_reminder_intent(text, now=resolved_now)
-    if (
-        not intent.is_request
-        and structured_decision_runner is not None
-        and _has_structured_reminder_cue(text)
-    ):
-        intent = _structured_reminder_intent(
-            text,
-            structured_decision_runner=structured_decision_runner,
-            now=resolved_now,
+    if decision_precomputed:
+        intent = (
+            _reminder_intent_from_decision(text, precomputed_decision, now=resolved_now)
+            if precomputed_decision is not None
+            else ReminderIntent(False)
         )
+    else:
+        intent = precomputed_intent or parse_reminder_intent(text, now=resolved_now)
+        if (
+            not intent.is_request
+            and structured_decision_runner is not None
+            and is_semantic_reminder_candidate(text)
+        ):
+            intent = _structured_reminder_intent(
+                text,
+                structured_decision_runner=structured_decision_runner,
+                now=resolved_now,
+            )
     if not intent.is_request:
         return None
     if not proactive_agent_instance_enabled(instance_name):
@@ -317,6 +327,17 @@ def _structured_reminder_intent(
     except Exception:  # noqa: BLE001 - optional classifier failures must not abort normal chat.
         LOGGER.exception("Structured reminder classifier failed")
         return ReminderIntent(False)
+    return _reminder_intent_from_decision(raw, decision, now=resolved_now)
+
+
+def _reminder_intent_from_decision(
+    text: str,
+    decision: ReminderDecision,
+    *,
+    now: datetime,
+) -> ReminderIntent:
+    raw = str(text or "").strip()
+    resolved_now = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
     if not decision.should_create or decision.confidence < 0.7:
         return ReminderIntent(False)
     subject = decision.text.strip() or "deinen Termin"
@@ -425,8 +446,15 @@ def _normalized_categories(values: object) -> list[str]:
     return [value for value in dict.fromkeys(str(item or "").strip().casefold() for item in values) if value in allowed]
 
 
-def _has_structured_reminder_cue(text: str) -> bool:
-    return STRUCTURED_REMINDER_CUE_RE.search(str(text or "")) is not None
+def is_semantic_reminder_candidate(text: str, *, classic_intent: ReminderIntent | None = None) -> bool:
+    """Cheap gate for reminder wording that needs semantic classification."""
+    value = str(text or "")
+    return (
+        STRUCTURED_REMINDER_CUE_RE.search(value) is not None
+        and not _is_negated_reminder_request(value)
+        and not _is_reminder_statement(value)
+        and not (classic_intent or parse_reminder_intent(value)).is_request
+    )
 
 
 def _is_negated_reminder_request(text: str) -> bool:
