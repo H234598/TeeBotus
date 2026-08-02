@@ -219,7 +219,7 @@ class HaystackBibliothekarBackend:
             return local_backend.search(query)
         if not chunks:
             try:
-                self.rebuild()
+                self.sync_current()
                 chunks = self._search_document_store_chunks(document_store, query.filters)
             except Exception:
                 return local_backend.search(query)

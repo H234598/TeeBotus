@@ -2305,6 +2305,36 @@ def test_haystack_backend_search_falls_back_to_local_store_when_document_store_s
     assert payload["selected_library_chunks"][0]["citation_format"].startswith("[Quelle:")
 
 
+def test_haystack_empty_remote_sync_reuses_current_local_snapshot(tmp_path, monkeypatch):
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    store.library_dir.mkdir(parents=True)
+    (store.library_dir / "therapie.txt").write_text("Depression Therapie Aktivierung Schlaf.", encoding="utf-8")
+    store.rebuild()
+    rebuild_calls = 0
+    original_rebuild = store._rebuild_unlocked
+
+    def counted_rebuild():
+        nonlocal rebuild_calls
+        rebuild_calls += 1
+        return original_rebuild()
+
+    monkeypatch.setattr(store, "_rebuild_unlocked", counted_rebuild)
+    document_store = NonPersistingDocumentStore()
+    backend = HaystackBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+        fallback_store=store,
+        document_store_factory=lambda: document_store,
+        document_class=FakeDocument,
+    )
+
+    selection = backend.search(BibliothekarQuery(text="Therapie", max_chunks=1))
+
+    assert rebuild_calls == 0
+    assert document_store.write_attempts == 1
+    assert selection.selected_ids
+
+
 def test_haystack_backend_search_falls_back_to_local_store_when_optional_dependencies_are_missing(tmp_path, monkeypatch):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
