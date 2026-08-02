@@ -134,6 +134,7 @@ def test_route_to_llm_inline_prompt_is_admin_only_and_bypasses_normal_llm(tmp_pa
     routed_instructions = factory_call["instructions"]
     assert isinstance(routed_instructions, BotInstructions)
     assert routed_instructions.openai_instructions_text() == ""
+    assert len([call for call in calls if "user_text" in call]) == 1
     assert calls[1]["user_text"] == "Was bist du?"
     assert calls[1]["previous_response_id"] is None
 
@@ -336,6 +337,36 @@ def test_route_to_llm_does_not_route_when_pending_state_consumption_fails(tmp_pa
     assert "Route bereit" in armed[0].text
     assert actions[0].text == "RouteTo konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
     assert prompts == []
+
+
+def test_route_to_llm_rejects_replaced_pending_state_before_routing(tmp_path, monkeypatch) -> None:
+    account_store = _store(tmp_path)
+    identity = telegram_identity_key(1)
+    account_id = account_store.resolve_or_create_account(identity)
+    monkeypatch.setenv("TEEBOTUS_ADMIN_ACCOUNT_IDS_DEPRESSIONSBOT", account_id)
+    factory_calls = []
+    engine = TeeBotusEngine(
+        account_store=account_store,
+        instructions=BotInstructions(llm_enabled=True),
+        route_to_client_factory=lambda **kwargs: factory_calls.append(kwargs),
+    )
+
+    engine.process(_event(identity, "/RouteToHF"))
+    pending = engine.state.get_pending_flow("Depressionsbot", account_id, "llm_route_to")
+    assert pending is not None
+    original_pop = engine.state.pop_pending_flow
+
+    def replaced_pop(*args, **kwargs):
+        popped = original_pop(*args, **kwargs)
+        assert popped is not None
+        return {**popped, "target": "OAI"}
+
+    monkeypatch.setattr(engine.state, "pop_pending_flow", replaced_pop)
+
+    actions = engine.process(_event(identity, "vertraulicher Prompt"))
+
+    assert actions[0].text == "RouteTo konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
+    assert factory_calls == []
 
 
 def test_route_to_llm_pending_prompt_is_bound_to_the_originating_chat(tmp_path, monkeypatch) -> None:

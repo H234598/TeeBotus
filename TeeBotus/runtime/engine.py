@@ -433,7 +433,7 @@ class TeeBotusEngine:
                         [SendText(event.chat_id, ROUTE_TO_STATE_ERROR, track=False)],
                         handled=True,
                     )
-                if popped_route_to is None:
+                if not _route_to_pending_snapshot_matches(pending_route_to, popped_route_to, event):
                     return EngineResult(
                         result.account_id,
                         [SendText(event.chat_id, ROUTE_TO_STATE_ERROR, track=False)],
@@ -464,7 +464,7 @@ class TeeBotusEngine:
                         [SendText(event.chat_id, ROUTE_TO_STATE_ERROR, track=False)],
                         handled=True,
                     )
-                if popped_route_to is None:
+                if not _route_to_pending_snapshot_matches(pending_route_to, popped_route_to, event):
                     return EngineResult(
                         result.account_id,
                         [SendText(event.chat_id, ROUTE_TO_STATE_ERROR, track=False)],
@@ -472,7 +472,7 @@ class TeeBotusEngine:
                     )
                 return EngineResult(
                     result.account_id,
-                    self._route_to_llm_actions(event, result.account_id, str(pending_route_to.get("target") or ""), text, instructions),
+                    self._route_to_llm_actions(event, result.account_id, str(popped_route_to.get("target") or ""), text, instructions),
                     handled=True,
                 )
         try:
@@ -4957,6 +4957,18 @@ def _route_to_pending_context_matches(pending: dict[str, Any], event: IncomingEv
     return all(
         key in context and str(context.get(key)) == str(value)
         for key, value in expected.items()
+    )
+
+
+def _route_to_pending_snapshot_matches(
+    expected: dict[str, Any],
+    popped: dict[str, Any] | None,
+    event: IncomingEvent,
+) -> bool:
+    return (
+        popped is not None
+        and _route_to_pending_context_matches(popped, event)
+        and str(popped.get("target") or "") == str(expected.get("target") or "")
     )
 
 
