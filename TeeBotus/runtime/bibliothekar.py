@@ -1065,7 +1065,9 @@ def _index_is_stale(index: dict[str, Any], library_dir: Path) -> bool:
         return True
     if _harvest_manifest_is_stale(index, library_dir):
         return True
-    documents = index.get("documents") if isinstance(index.get("documents"), dict) else {}
+    documents = index.get("documents")
+    if not isinstance(documents, dict):
+        return True
     current: dict[str, tuple[int, int]] = {}
     try:
         for path in _iter_document_paths(library_dir):
@@ -1116,7 +1118,7 @@ def _harvest_manifest_is_stale(index: dict[str, Any], library_dir: Path) -> bool
     current = _harvest_manifest_signature(library_dir)
     indexed = index.get("harvest_manifest")
     if not isinstance(indexed, dict):
-        return bool(current.get("exists"))
+        return True
     return {
         "exists": bool(indexed.get("exists")),
         "size_bytes": _index_integer(indexed.get("size_bytes") or 0),

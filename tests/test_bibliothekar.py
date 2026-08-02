@@ -315,6 +315,17 @@ def test_bibliothekar_index_stale_check_rejects_malformed_numeric_metadata(tmp_p
     assert bibliothekar_module._index_is_stale(index, library_dir) is True
 
 
+@pytest.mark.parametrize(("field", "value"), [("documents", []), ("harvest_manifest", [])])
+def test_bibliothekar_index_stale_check_rejects_malformed_container_metadata(tmp_path, field, value):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+    index[field] = value
+
+    assert bibliothekar_module._index_is_stale(index, library_dir) is True
+
+
 def test_bibliothekar_read_index_rebuilds_malformed_chunk_count(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
