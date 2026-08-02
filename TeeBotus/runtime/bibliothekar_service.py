@@ -466,12 +466,12 @@ class HaystackBibliothekarBackend:
         pushed_filters = self._document_store_filters(filters)
         active_filters = _active_chunk_filters(filters or {})
         chunks = self._chunks_from_document_store(document_store, filters=pushed_filters)
+        if not active_filters:
+            return chunks
         if chunks:
-            return _apply_chunk_filters(chunks, filters) if active_filters else chunks
+            return _apply_chunk_filters(chunks, filters)
         fallback_chunks = self._chunks_from_document_store(document_store, filters=self._instance_document_store_filter())
-        if active_filters:
-            return _apply_chunk_filters(fallback_chunks, filters)
-        return fallback_chunks
+        return _apply_chunk_filters(fallback_chunks, filters)
 
 
 class LlamaIndexBibliothekarBackend:

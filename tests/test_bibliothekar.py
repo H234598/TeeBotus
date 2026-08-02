@@ -2349,6 +2349,21 @@ def test_haystack_backend_search_falls_back_to_local_store_when_document_store_s
     assert payload["selected_library_chunks"][0]["citation_format"].startswith("[Quelle:")
 
 
+def test_haystack_empty_remote_without_user_filters_queries_instance_once(tmp_path):
+    document_store = FakeDocumentStore()
+    backend = HaystackBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+        document_store_factory=lambda: document_store,
+        document_class=FakeDocument,
+    )
+
+    chunks = backend._search_document_store_chunks(document_store, None)
+
+    assert chunks == []
+    assert document_store.filter_calls == [{"filters": backend._instance_document_store_filter()}]
+
+
 def test_haystack_empty_remote_sync_reuses_current_local_snapshot(tmp_path, monkeypatch):
     store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
     store.library_dir.mkdir(parents=True)
