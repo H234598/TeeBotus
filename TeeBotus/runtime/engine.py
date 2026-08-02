@@ -198,7 +198,8 @@ BOT_ALIAS_FIELD_NAMES = (
     "bot_nicknames",
     "bot_abbreviations",
 )
-BOT_ALIAS_PATTERNS = (
+# Frozen compatibility parser for entries written before MemoryCandidate.bot_alias.
+LEGACY_BOT_ALIAS_PATTERNS = (
     re.compile(
         r"\b(?:ich\s+)?(?:nenne|nenn|ruf(?:e)?|nenn(?:e)?\s+ich)\s+dich\s+(?:ab\s+jetzt\s+|jetzt\s+|kurz\s+|einfach\s+|bitte\s+)?(?P<name>[^.!?;:\n,]{1,48})",
         re.IGNORECASE,
@@ -292,6 +293,7 @@ class TeeBotusEngine:
         self.salon_research_provider = salon_research_provider
         self.salon_travel_time_provider = salon_travel_time_provider or build_default_salon_travel_time_provider()
         self._debug_observation_warning_sent: set[tuple[str, str, str]] = set()
+        self._legacy_bot_alias_cache: dict[str, frozenset[str]] = {}
 
     def should_ignore_without_account(self, event: IncomingEvent) -> bool:
         return should_ignore_event_without_account(event, self._bot_address_names_for_event(event))
@@ -3186,7 +3188,13 @@ class TeeBotusEngine:
                 LOGGER.exception("Bot alias account lookup failed instance=%s", event.instance)
                 account_id = ""
         if account_id:
-            names.update(account_bot_address_names(self.account_store, account_id))
+            names.update(
+                account_bot_address_names(
+                    self.account_store,
+                    account_id,
+                    legacy_cache=self._legacy_bot_alias_cache,
+                )
+            )
         return frozenset(name for name in names if name)
 
 
@@ -3203,7 +3211,12 @@ def should_ignore_event_without_account(event: IncomingEvent, bot_address_names:
     return event.is_group and not command and not _event_is_addressed_to_bot(event, command, normalized_names)
 
 
-def account_bot_address_names(account_store: AccountStore, account_id: str) -> frozenset[str]:
+def account_bot_address_names(
+    account_store: AccountStore,
+    account_id: str,
+    *,
+    legacy_cache: dict[str, frozenset[str]] | None = None,
+) -> frozenset[str]:
     names: set[str] = set()
     try:
         names.update(_bot_aliases_from_mapping(account_store.read_agent_state(account_id)))
@@ -3217,6 +3230,13 @@ def account_bot_address_names(account_store: AccountStore, account_id: str) -> f
         pass
     except Exception:  # noqa: BLE001 - optional alias discovery must fail open.
         LOGGER.exception("Bot alias index lookup failed account=%s", account_id)
+    structured_names = frozenset(_normalize_address_name(name) for name in names if _usable_bot_alias(name))
+    if structured_names:
+        return structured_names
+    if legacy_cache is not None:
+        cached = legacy_cache.get(account_id)
+        if cached is not None:
+            return cached
     try:
         entries = account_store.read_memory_entries(account_id)
     except (AccountStoreError, OSError, ValueError, AttributeError):
@@ -3228,8 +3248,12 @@ def account_bot_address_names(account_store: AccountStore, account_id: str) -> f
         if not isinstance(entry, dict):
             continue
         names.update(_bot_aliases_from_mapping(entry))
-        names.update(_bot_aliases_from_text(str(entry.get("user_text") or "")))
-    return frozenset(_normalize_address_name(name) for name in names if _usable_bot_alias(name))
+        names.update(_legacy_bot_aliases_from_text(str(entry.get("user_text") or "")))
+    resolved = frozenset(_normalize_address_name(name) for name in names if _usable_bot_alias(name))
+    if legacy_cache is not None:
+        # ponytail: legacy text is snapshotted per process; new aliases use the structured index.
+        legacy_cache[account_id] = resolved
+    return resolved
 
 
 def _bot_aliases_from_mapping(data: object) -> set[str]:
@@ -3258,9 +3282,9 @@ def _iter_bot_alias_values(value: object) -> Iterable[str]:
             yield from _iter_bot_alias_values(item)
 
 
-def _bot_aliases_from_text(text: str) -> set[str]:
+def _legacy_bot_aliases_from_text(text: str) -> set[str]:
     aliases: set[str] = set()
-    for pattern in BOT_ALIAS_PATTERNS:
+    for pattern in LEGACY_BOT_ALIAS_PATTERNS:
         for match in pattern.finditer(text):
             alias = _clean_bot_alias(match.group("name"))
             if _usable_bot_alias(alias):
@@ -4004,6 +4028,9 @@ def _append_account_memory_interaction(
         memory_kind = _memory_candidate_kind(candidate.memory_type)
         memory_type = _memory_candidate_storage_type(candidate.memory_type, memory_kind)
         sensitivity = candidate.sensitivity
+    bot_alias = _clean_bot_alias(candidate.bot_alias) if candidate is not None else ""
+    if not _usable_bot_alias(bot_alias):
+        bot_alias = ""
     keywords = _memory_keywords(f"{memory_user_text}\n{bot_text}")
     entry = {
         "id": entry_id,
@@ -4027,6 +4054,8 @@ def _append_account_memory_interaction(
         "user_text": memory_user_text,
         "bot_text": bot_text,
     }
+    if bot_alias:
+        entry["bot_aliases"] = [bot_alias]
     if candidate is not None:
         entry["structured_decision"] = {
             "schema": "MemoryCandidate",
@@ -4034,17 +4063,22 @@ def _append_account_memory_interaction(
             "sensitivity": sensitivity,
             "confidence": candidate.confidence,
         }
+        if bot_alias:
+            entry["structured_decision"]["bot_alias"] = bot_alias
+    profile_updates = {
+        "names": event.sender_name,
+        "usernames": event.sender_username,
+        "chat_ids": event.chat_id,
+        "chat_titles": "",
+        "channels": event.channel,
+    }
+    if bot_alias:
+        profile_updates["bot_aliases"] = bot_alias
     try:
         memory_id = account_store.append_structured_memory_entry(
             account_id,
             entry,
-            profile_updates={
-                "names": event.sender_name,
-                "usernames": event.sender_username,
-                "chat_ids": event.chat_id,
-                "chat_titles": "",
-                "channels": event.channel,
-            },
+            profile_updates=profile_updates,
         )
     except (AccountStoreError, OSError):
         return
@@ -4106,6 +4140,7 @@ def _memory_candidate_prompt(user_text: str, bot_text: str) -> str:
         "Entscheide, ob diese Interaktion als persistentes Account-Memory gespeichert werden soll. "
         "Antworte ausschliesslich als JSON fuer MemoryCandidate. "
         "Speichere nur stabile Nutzerpraeferenzen, Profilfakten, Gewohnheiten, Projekte, Beziehungskontext, Therapieziele, Coping-Strategien, Muster, klinische Signale oder Prozessnotizen. "
+        "Setze bot_alias nur dann auf einen Namen oder eine Abkuerzung, wenn der Nutzer sie dem Bot in dieser Nachricht ausdruecklich zuweist; sonst leer. "
         "Nutze memory_type als fachliche Kategorie, z.B. preference, biographical_fact, therapy_goal, coping_strategy, risk_signal, sleep_pattern, mse_mood, safety_plan, homework, treatment_plan oder none. "
         "Setze should_store=false oder memory_type=none fuer Smalltalk, einmalige Details oder unsichere/irrelevante Inhalte. "
         "Setze sensitivity=high fuer besonders sensible Gesundheits-, Krisen-, intime oder rechtliche Inhalte; diese werden nicht automatisch gespeichert.\n\n"

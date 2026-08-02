@@ -1509,6 +1509,30 @@ def test_engine_group_event_with_persistent_bot_alias_is_not_ignored(tmp_path) -
     assert ignored is False
 
 
+def test_engine_legacy_bot_alias_text_is_scanned_once_per_account(tmp_path, monkeypatch) -> None:
+    account_store = store(tmp_path)
+    incoming = matrix_group_event("Mondhase, kannst du helfen?", raw=None)
+    account_id = account_store.resolve_or_create_account(incoming.identity_key)
+    account_store.append_structured_memory_entry(
+        account_id,
+        {"id": "mem_legacy_bot_alias", "user_text": "Ich nenne dich ab jetzt Mondhase.", "bot_text": "Okay."},
+    )
+    original_read = account_store.read_memory_entries
+    read_count = 0
+
+    def counted_read(*args, **kwargs):
+        nonlocal read_count
+        read_count += 1
+        return original_read(*args, **kwargs)
+
+    monkeypatch.setattr(account_store, "read_memory_entries", counted_read)
+    engine = TeeBotusEngine(account_store=account_store, bot_address_names=("@bot:example", "bot"))
+
+    assert engine.should_ignore_without_account(incoming) is False
+    assert engine.should_ignore_without_account(incoming) is False
+    assert read_count == 1
+
+
 def test_engine_group_event_with_persistent_bot_abbreviation_is_not_ignored(tmp_path) -> None:
     account_store = store(tmp_path)
     incoming = signal_group_event("MH hilf mal kurz", raw=None)
@@ -4779,6 +4803,46 @@ def test_engine_uses_structured_memory_candidate_for_safe_semantic_memory(tmp_pa
         "sensitivity": "low",
         "confidence": 0.91,
     }
+
+
+def test_engine_persists_structured_bot_alias_without_text_rescan(tmp_path, monkeypatch):
+    class FakeOpenAIClient:
+        def create_reply(self, _user_text, _instructions, previous_response_id=None):
+            return OpenAIResponse("Okay, Mondhase passt.", "resp-bot-alias", None)
+
+    def structured_runner(_prompt, schema):
+        assert schema.__name__ == "MemoryCandidate"
+        return {
+            "should_store": True,
+            "memory_type": "preference",
+            "text": "Der Nutzer nennt den Bot Mondhase.",
+            "bot_alias": " Mondhase ",
+            "sensitivity": "low",
+            "confidence": 0.97,
+        }
+
+    account_store = store(tmp_path)
+    identity = signal_identity_key(source_uuid="alice")
+    engine = TeeBotusEngine(
+        account_store=account_store,
+        instructions=BotInstructions(openai_enabled=True, user_memory_enabled=True),
+        openai_client=FakeOpenAIClient(),
+        llm_client=FakeOpenAIClient(),
+        structured_decision_runner=structured_runner,
+    )
+
+    engine.process(event(identity, "Ich nenne dich ab jetzt Mondhase.", channel="signal"))
+    account_id = account_store.get_account_for_identity(identity)
+
+    assert account_id is not None
+    assert account_store.read_memory_entries(account_id)[-1]["bot_aliases"] == ["Mondhase"]
+    assert account_store.read_memory_index(account_id)["profile"]["bot_aliases"] == ["Mondhase"]
+    monkeypatch.setattr(
+        account_store,
+        "read_memory_entries",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("structured alias must bypass full memory scan")),
+    )
+    assert engine.should_ignore_without_account(signal_group_event("Mondhase, hilf bitte", raw=None)) is False
 
 
 def test_engine_structured_memory_candidate_accepts_clinical_memory_kind(tmp_path):

@@ -108,6 +108,7 @@ class MemoryCandidate(BaseModel):
     should_store: bool
     memory_type: str = Field(max_length=80)
     text: str = Field(default="", max_length=1200)
+    bot_alias: str = Field(default="", max_length=80)
     sensitivity: Literal["low", "medium", "high"]
     confidence: float = Field(ge=0.0, le=1.0)
 
@@ -120,7 +121,7 @@ class MemoryCandidate(BaseModel):
             raise ValueError(f"unsupported memory_type: {value}")
         return normalized
 
-    @field_validator("text")
+    @field_validator("text", "bot_alias")
     @classmethod
     def _strip_text(cls, value: str) -> str:
         return str(value or "").strip()

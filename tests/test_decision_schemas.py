@@ -76,11 +76,13 @@ def test_memory_candidate_schema_keeps_existing_safety_rules() -> None:
         should_store=True,
         memory_type="therapy-goal",
         text="Morgens Spaziergang testen.",
+        bot_alias=" Mondhase ",
         sensitivity="medium",
         confidence=0.9,
     )
 
     assert candidate.memory_type == "therapy_goal"
+    assert candidate.bot_alias == "Mondhase"
 
     with pytest.raises(ValidationError, match="text must be non-empty"):
         MemoryCandidate(should_store=True, memory_type="preference", text="", sensitivity="low", confidence=0.9)
