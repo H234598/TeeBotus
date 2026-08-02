@@ -1067,15 +1067,15 @@ def _index_is_stale(index: dict[str, Any], library_dir: Path) -> bool:
         return True
     documents = index.get("documents") if isinstance(index.get("documents"), dict) else {}
     current: dict[str, tuple[int, int]] = {}
-    for path in _iter_document_paths(library_dir):
-        relative = path.relative_to(library_dir).as_posix()
-        try:
+    try:
+        for path in _iter_document_paths(library_dir):
+            relative = path.relative_to(library_dir).as_posix()
             source_stat = path.stat(follow_symlinks=False)
-        except OSError:
-            return True
-        if not stat_module.S_ISREG(source_stat.st_mode):
-            return True
-        current[relative] = (source_stat.st_size, source_stat.st_mtime_ns)
+            if not stat_module.S_ISREG(source_stat.st_mode):
+                return True
+            current[relative] = (source_stat.st_size, source_stat.st_mtime_ns)
+    except OSError:
+        return True
     indexed: dict[str, tuple[int, int]] = {}
     for document in documents.values():
         if not isinstance(document, dict):

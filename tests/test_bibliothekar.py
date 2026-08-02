@@ -623,6 +623,21 @@ def test_bibliothekar_index_stale_check_handles_source_disappearing_after_discov
     assert bibliothekar_module._index_is_stale(index, library_dir) is True
 
 
+def test_bibliothekar_index_stale_check_handles_directory_traversal_failure(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+
+    def fail_during_traversal(_library_dir):
+        raise OSError("directory traversal failed")
+        yield
+
+    monkeypatch.setattr(bibliothekar_module, "_iter_document_paths", fail_during_traversal)
+
+    assert bibliothekar_module._index_is_stale(index, library_dir) is True
+
+
 def test_bibliothekar_index_stale_check_rejects_symlink_swap_with_matching_stat(tmp_path, monkeypatch):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
