@@ -35,6 +35,7 @@ from TeeBotus.runtime.proactive_agent import (
     should_run_proactive_model_planner,
 )
 from TeeBotus.runtime.sqlite_memory import SQLiteAccountMemoryBackend, SQLiteMemoryConfig
+from TeeBotus.runtime.state import pending_flow_scope
 
 
 NOW = datetime(2026, 8, 2, 10, tzinfo=timezone.utc)
@@ -823,8 +824,88 @@ def test_route_provider_failure_retains_coordinate_free_pending_state(tmp_path) 
     assert "erneut senden" in actions[0].text
     pending_json = str(engine.state.pending_flows)
     assert MASSAGE_TRAVEL_FLOW in pending_json
+    assert "_processing_token" not in pending_json
     assert "52.52" not in pending_json
     assert "13.4" not in pending_json
+
+
+def test_route_location_does_not_call_provider_or_remove_replaced_pending_state(tmp_path, monkeypatch) -> None:
+    store, account_id = _store(tmp_path)
+
+    class TravelProvider:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def estimate(self, *_args, **_kwargs):
+            self.calls += 1
+            return TravelTimeEstimate(mode="walking", minimum_minutes=5, maximum_minutes=8, distance_km=0.6)
+
+    provider = TravelProvider()
+    engine = TeeBotusEngine(account_store=store, instructions=BotInstructions(), salon_travel_time_provider=provider)
+    conversation_scope = pending_flow_scope(
+        channel="telegram",
+        adapter_slot=1,
+        chat_type="private",
+        chat_id="123",
+        identity_key=telegram_identity_key(1),
+    )
+    engine.state.set_pending_flow(
+        "Depressionsbot",
+        account_id,
+        MASSAGE_TRAVEL_FLOW,
+        {
+            "channel": "telegram",
+            "chat_id": "123",
+            "identity_key": telegram_identity_key(1),
+            "mode": "walking",
+            "salon_index": 0,
+            "salon_name": "Salon Ruhe",
+            "city": "Berlin",
+            "destination_address": "Ruhestrasse 1, 10115 Berlin",
+        },
+        conversation_scope=conversation_scope,
+    )
+    original_replace = engine.state.replace_pending_flow
+    replaced = False
+
+    def replace_during_claim(*args, **kwargs):
+        nonlocal replaced
+        if args[2] == MASSAGE_TRAVEL_FLOW and not replaced:
+            replaced = True
+            current = engine.state.get_pending_flow(
+                "Depressionsbot",
+                account_id,
+                MASSAGE_TRAVEL_FLOW,
+                conversation_scope=kwargs.get("conversation_scope", ""),
+            )
+            assert current is not None
+            engine.state.set_pending_flow(
+                "Depressionsbot",
+                account_id,
+                MASSAGE_TRAVEL_FLOW,
+                {**current, "generation": "replacement"},
+                conversation_scope=kwargs.get("conversation_scope", ""),
+            )
+        return original_replace(*args, **kwargs)
+
+    monkeypatch.setattr(engine.state, "replace_pending_flow", replace_during_claim)
+
+    actions = engine.process(
+        _event(
+            "",
+            event_id="telegram:route-location-replaced",
+            location=IncomingLocation(52.52, 13.4, 8.0, "telegram_native"),
+        )
+    )
+
+    assert actions[0].text == "Die Reisezeitanfrage konnte gerade nicht abgeschlossen werden."
+    assert provider.calls == 0
+    assert engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        MASSAGE_TRAVEL_FLOW,
+        conversation_scope=conversation_scope,
+    )["generation"] == "replacement"
 
 
 def test_active_crisis_pending_takes_precedence_over_protocol_only_route_location(tmp_path) -> None:

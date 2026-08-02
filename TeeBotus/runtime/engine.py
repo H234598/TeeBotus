@@ -2666,6 +2666,8 @@ class TeeBotusEngine:
             return None
         if pending is None or not _pending_flow_matches_event(pending, event):
             return None
+        if str(pending.get("_processing_token") or "").strip():
+            return [SendText(event.chat_id, "Die Reisezeitanfrage wird bereits verarbeitet. /massage_route_cancel bricht ab.", track=False)]
         mode = _travel_mode_from_value(pending.get("mode"))
         salon_index = pending.get("salon_index")
         salon_name = str(pending.get("salon_name") or "").strip()
@@ -2686,6 +2688,35 @@ class TeeBotusEngine:
         provider = self.salon_travel_time_provider
         if provider is None:
             return [SendText(event.chat_id, "Reisezeitschaetzung ist fuer diese Botinstanz nicht aktiviert.", track=False)]
+        claimed = {**pending, "_processing_token": uuid.uuid4().hex}
+        try:
+            claim_created = self.state.replace_pending_flow(
+                event.instance,
+                account_id,
+                MASSAGE_TRAVEL_FLOW,
+                expected=pending,
+                payload=claimed,
+                conversation_scope=conversation_scope,
+            )
+        except Exception:  # noqa: BLE001 - provider must not run without an exclusive state claim.
+            LOGGER.exception("Salon travel state claim failed instance=%s account=%s", event.instance, account_id)
+            return [SendText(event.chat_id, "Die Reisezeitanfrage konnte gerade nicht abgeschlossen werden.", track=False)]
+        if not claim_created:
+            return [SendText(event.chat_id, "Die Reisezeitanfrage konnte gerade nicht abgeschlossen werden.", track=False)]
+
+        def restore_pending_after_failure() -> None:
+            try:
+                self.state.replace_pending_flow(
+                    event.instance,
+                    account_id,
+                    MASSAGE_TRAVEL_FLOW,
+                    expected=claimed,
+                    payload=pending,
+                    conversation_scope=conversation_scope,
+                )
+            except Exception:  # noqa: BLE001 - failed restore must not overwrite a newer flow.
+                LOGGER.exception("Salon travel state restore failed instance=%s account=%s", event.instance, account_id)
+
         try:
             estimate = provider.estimate(
                 event.location,
@@ -2700,6 +2731,7 @@ class TeeBotusEngine:
                 account_id,
                 type(exc).__name__,
             )
+            restore_pending_after_failure()
             return [SendText(event.chat_id, "Die Reisezeit konnte gerade nicht geschaetzt werden. Du kannst den Standort erneut senden.", track=False)]
         except Exception as exc:  # noqa: BLE001 - injected provider details stay out of user output.
             LOGGER.warning(
@@ -2708,12 +2740,14 @@ class TeeBotusEngine:
                 account_id,
                 type(exc).__name__,
             )
+            restore_pending_after_failure()
             return [SendText(event.chat_id, "Die Reisezeit konnte gerade nicht geschaetzt werden. Du kannst den Standort erneut senden.", track=False)]
         try:
-            popped = self.state.pop_pending_flow(
+            popped = self.state.consume_pending_flow(
                 event.instance,
                 account_id,
                 MASSAGE_TRAVEL_FLOW,
+                expected=claimed,
                 conversation_scope=conversation_scope,
             )
         except Exception:  # noqa: BLE001 - do not claim location handling after state cleanup failure.
