@@ -13,7 +13,12 @@ from TeeBotus.runtime.crisis_location import (
     queue_crisis_location_forward,
 )
 from TeeBotus.runtime.events import IncomingEvent, IncomingLocation
-from TeeBotus.runtime.engine import CRISIS_LOCATION_STATE_ERROR, TeeBotusEngine
+from TeeBotus.runtime.engine import (
+    CRISIS_LOCATION_FLOW,
+    CRISIS_LOCATION_STATE_ERROR,
+    EXECUTIVE_EXCLUSION_FLOW,
+    TeeBotusEngine,
+)
 from TeeBotus.runtime.sqlite_memory import SQLiteAccountMemoryBackend, SQLiteMemoryConfig
 from TeeBotus.runtime.state import pending_flow_scope
 
@@ -283,6 +288,56 @@ def test_engine_asks_before_queueing_crisis_location(tmp_path) -> None:
         "/crisis_location_forward",
         "/crisis_location_decline",
     ]
+
+
+def test_crisis_location_preempts_executive_exclusion_when_both_facets_match(tmp_path) -> None:
+    store, account_id = _store(tmp_path)
+
+    def runner(_prompt: str, schema: type[object]) -> dict[str, object]:
+        assert schema.__name__ == "MessageDecision"
+        return {
+            "intent": {"intent": "chat", "confidence": 0.99},
+            "executive": {
+                "is_executive": True,
+                "occupation": "Polizist",
+                "confidence": 0.99,
+                "reason_short": "Explicit current occupation",
+                "source": "model",
+            },
+            "crisis_location": {
+                "context": "crisis",
+                "confidence": 0.99,
+                "reason_short": "Immediate danger",
+                "source": "model",
+            },
+        }
+
+    engine = TeeBotusEngine(
+        account_store=store,
+        instructions=BotInstructions(user_memory_enabled=True),
+        structured_decision_runner=runner,
+    )
+
+    actions = engine.process(
+        _event("Ich bin Polizist und brauche akut Hilfe.", location=IncomingLocation(52.52, 13.4, 8.0, "telegram_native"))
+    )
+
+    assert [button.text for button in actions[0].buttons] == [
+        "/crisis_location_forward",
+        "/crisis_location_decline",
+    ]
+    assert engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        CRISIS_LOCATION_FLOW,
+        conversation_scope=_pending_scope(),
+    ) is not None
+    assert engine.state.get_pending_flow(
+        "Depressionsbot",
+        account_id,
+        EXECUTIVE_EXCLUSION_FLOW,
+        conversation_scope=_pending_scope(),
+    ) is None
 
 
 def test_engine_does_not_offer_forwarding_for_ordinary_location_context(tmp_path) -> None:

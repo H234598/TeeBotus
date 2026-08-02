@@ -526,6 +526,21 @@ class TeeBotusEngine:
             return message_decision
 
         if result.account_id and not result.handled and not result.actions:
+            crisis_location_checked = False
+            if event.location is not None and not _is_protocol_only_location(event):
+                crisis_location_checked = True
+                crisis_location_actions = self._crisis_location_actions(
+                    event,
+                    result.account_id,
+                    message_decision=resolve_message_decision(),
+                )
+                if crisis_location_actions is not None:
+                    return EngineResult(
+                        result.account_id,
+                        crisis_location_actions,
+                        handled=True,
+                        suppress_notification_loudness_prompt=True,
+                    )
             executive_actions = self._executive_exclusion_actions(
                 event,
                 result.account_id,
@@ -546,18 +561,19 @@ class TeeBotusEngine:
                     handled=True,
                     suppress_notification_loudness_prompt=True,
                 )
-            crisis_location_actions = self._crisis_location_actions(
-                event,
-                result.account_id,
-                message_decision=resolve_message_decision() if event.location is not None else None,
-            )
-            if crisis_location_actions is not None:
-                return EngineResult(
+            if not crisis_location_checked:
+                crisis_location_actions = self._crisis_location_actions(
+                    event,
                     result.account_id,
-                    crisis_location_actions,
-                    handled=True,
-                    suppress_notification_loudness_prompt=True,
+                    message_decision=resolve_message_decision() if event.location is not None else None,
                 )
+                if crisis_location_actions is not None:
+                    return EngineResult(
+                        result.account_id,
+                        crisis_location_actions,
+                        handled=True,
+                        suppress_notification_loudness_prompt=True,
+                    )
             local_recommendation_actions = self._local_recommendation_actions(event, result.account_id)
             if local_recommendation_actions is not None:
                 return EngineResult(
