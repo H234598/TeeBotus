@@ -16,6 +16,7 @@ from TeeBotus.systemd import DEFAULT_CHANNELS, normalize_channels, normalize_ser
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_VENV = ".venv-py313"
 FEDORA_INSTALL_HINT = "sudo dnf install -y python3.13 python3.13-devel"
+PYTHON313_RUNTIME_CHECK = "import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 13) else 1)"
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 
 
@@ -156,6 +157,7 @@ def _setup_commands(
     venv_python = str(venv / "bin" / "python")
     commands: list[list[str]] = [
         [python, "-m", "venv", str(venv)],
+        [venv_python, "-c", PYTHON313_RUNTIME_CHECK],
         [venv_python, "-m", "pip", "install", "--upgrade", "pip"],
         [venv_python, "-m", "pip", "install", "--upgrade", "packaging"],
     ]

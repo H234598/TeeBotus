@@ -189,9 +189,10 @@ def test_python313_runtime_setup_runs_expected_commands(monkeypatch, tmp_path: P
 
     assert result == 0
     assert calls[1] == ["/usr/bin/python3.13", "-m", "venv", str(tmp_path / "venv")]
-    assert calls[2][:5] == [str(tmp_path / "venv" / "bin" / "python"), "-m", "pip", "install", "--upgrade"]
-    assert calls[3] == [str(tmp_path / "venv" / "bin" / "python"), "-m", "pip", "install", "--upgrade", "packaging"]
-    assert calls[4] == [
+    assert calls[2] == [str(tmp_path / "venv" / "bin" / "python"), "-c", setup_python313.PYTHON313_RUNTIME_CHECK]
+    assert calls[3][:5] == [str(tmp_path / "venv" / "bin" / "python"), "-m", "pip", "install", "--upgrade"]
+    assert calls[4] == [str(tmp_path / "venv" / "bin" / "python"), "-m", "pip", "install", "--upgrade", "packaging"]
+    assert calls[5] == [
         str(tmp_path / "venv" / "bin" / "python"),
         "-m",
         "pip",
@@ -199,9 +200,9 @@ def test_python313_runtime_setup_runs_expected_commands(monkeypatch, tmp_path: P
         "-r",
         str(setup_python313.REPO_ROOT / "requirements.txt"),
     ]
-    assert calls[5][:5] == [str(tmp_path / "venv" / "bin" / "python"), "-m", "pip", "install", "--no-deps"]
-    assert calls[6][:2] == [str(tmp_path / "venv" / "bin" / "python"), str(setup_python313.REPO_ROOT / "scripts" / "install_adapter_deps.py")]
-    assert "--skip-post-check" in calls[6]
+    assert calls[6][:5] == [str(tmp_path / "venv" / "bin" / "python"), "-m", "pip", "install", "--no-deps"]
+    assert calls[7][:2] == [str(tmp_path / "venv" / "bin" / "python"), str(setup_python313.REPO_ROOT / "scripts" / "install_adapter_deps.py")]
+    assert "--skip-post-check" in calls[7]
 
 
 def test_python313_runtime_setup_contains_setup_command_failure(monkeypatch, capsys, tmp_path: Path) -> None:
@@ -219,6 +220,28 @@ def test_python313_runtime_setup_contains_setup_command_failure(monkeypatch, cap
     assert "Python 3.13 runtime setup command failed" in captured.err
     assert "python313_runtime=ready" not in captured.out
     assert "Traceback" not in captured.err
+
+
+def test_python313_runtime_setup_stops_when_venv_interpreter_is_not_python313(monkeypatch, capsys, tmp_path: Path) -> None:
+    monkeypatch.setattr(setup_python313.shutil, "which", lambda _name: "/usr/bin/python3.13")
+    venv_python = str(tmp_path / "venv" / "bin" / "python")
+    calls: list[list[str]] = []
+
+    def runner(command, **_kwargs):
+        calls.append(list(command))
+        if command[:2] == ["/usr/bin/python3.13", "-c"]:
+            return subprocess.CompletedProcess(command, 0, stdout="3.13.13\n", stderr="")
+        if command[:2] == [venv_python, "-c"]:
+            raise subprocess.CalledProcessError(1, command)
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    result = setup_python313.main(["--venv", str(tmp_path / "venv")], runner=runner)
+
+    captured = capsys.readouterr()
+    assert result == 1
+    assert any(command[:2] == [venv_python, "-c"] for command in calls)
+    assert not any(command[:3] == [venv_python, "-m", "pip"] for command in calls)
+    assert "python313_runtime=ready" not in captured.out
 
 
 def test_python313_runtime_setup_can_skip_requirements(monkeypatch, tmp_path: Path) -> None:
