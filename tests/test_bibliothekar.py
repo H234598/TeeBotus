@@ -433,23 +433,50 @@ def test_bibliothekar_atomic_writer_fsyncs_parent_directory_after_replace(tmp_pa
     target = tmp_path / "atomic.txt"
     events = []
     original_replace = bibliothekar_module.os.replace
+    original_fsync = bibliothekar_module.os.fsync
 
-    def track_replace(source, destination):
+    def track_replace(source, destination, **kwargs):
         events.append("replace")
-        original_replace(source, destination)
+        original_replace(source, destination, **kwargs)
+
+    def track_fsync(descriptor):
+        original_fsync(descriptor)
+        if events == ["replace"]:
+            events.append(f"fsync:{tmp_path}")
 
     monkeypatch.setattr(bibliothekar_module.os, "replace", track_replace)
-    monkeypatch.setattr(
-        bibliothekar_module,
-        "_fsync_directory",
-        lambda path: events.append(f"fsync:{path}"),
-        raising=False,
-    )
+    monkeypatch.setattr(bibliothekar_module.os, "fsync", track_fsync)
 
     bibliothekar_module._write_text_atomically(target, "durable content")
 
     assert target.read_text(encoding="utf-8") == "durable content"
     assert events == ["replace", f"fsync:{tmp_path}"]
+
+
+def test_bibliothekar_atomic_writer_refuses_parent_swapped_to_external_symlink(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "notes.txt").write_text("Local source.", encoding="utf-8")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    outside_dir = tmp_path / "outside-meta"
+    outside_dir.mkdir()
+    original_write_text_atomically = bibliothekar_module._write_text_atomically
+    swapped = False
+
+    def swap_parent_before_write(path, text):
+        nonlocal swapped
+        if not swapped and path == store.chunks_path:
+            swapped = True
+            store.meta_dir.rename(store.library_dir / ".bibliothekar-original")
+            store.meta_dir.symlink_to(outside_dir, target_is_directory=True)
+        return original_write_text_atomically(path, text)
+
+    monkeypatch.setattr(bibliothekar_module, "_write_text_atomically", swap_parent_before_write)
+
+    with pytest.raises(OSError):
+        store.rebuild()
+
+    assert list(outside_dir.iterdir()) == []
 
 
 def test_bibliothekar_rebuild_indexes_documents_while_streaming_chunk_store(tmp_path, monkeypatch):

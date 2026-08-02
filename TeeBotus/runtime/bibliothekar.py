@@ -10,8 +10,8 @@ import json
 import logging
 import os
 import re
+import secrets
 import stat as stat_module
-import tempfile
 import threading
 import zipfile
 from dataclasses import dataclass
@@ -1290,35 +1290,42 @@ def _write_json(path: Path, data: dict[str, Any]) -> None:
 
 def _write_text_atomically(path: Path, text: str | Iterable[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+        raise OSError("secure no-follow atomic writes are unavailable")
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    parent_fd = os.open(path.parent, directory_flags)
     temporary_name = ""
+    descriptor = -1
     try:
-        descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+        temporary_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+        for _attempt in range(32):
+            temporary_name = f".{path.name}.{secrets.token_hex(8)}"
+            try:
+                descriptor = os.open(temporary_name, temporary_flags, 0o600, dir_fd=parent_fd)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise FileExistsError(f"could not allocate temporary file for {path.name}")
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as file:
+            descriptor = -1
             if isinstance(text, str):
                 file.write(text)
             else:
                 file.writelines(text)
             file.flush()
             os.fsync(file.fileno())
-        os.replace(temporary_name, path)
-        _fsync_directory(path.parent)
+        os.replace(temporary_name, path.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+        os.fsync(parent_fd)
     finally:
+        if descriptor >= 0:
+            os.close(descriptor)
         if temporary_name:
             try:
-                os.unlink(temporary_name)
+                os.unlink(temporary_name, dir_fd=parent_fd)
             except FileNotFoundError:
                 pass
-
-
-def _fsync_directory(path: Path) -> None:
-    if not hasattr(os, "O_DIRECTORY"):
-        return
-    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(path, flags)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+        os.close(parent_fd)
 
 
 def _summarize_categories(chunks: list[dict[str, Any]]) -> dict[str, int]:
