@@ -1998,7 +1998,8 @@ def test_engine_status_uses_core_status_before_configured_commands(tmp_path, mon
     assert "- Model planner: /planer (tool)" in actions[0].text
     assert any(button.label == "Model planner" and button.text == "/planer" for button in actions[0].buttons)
     assert "[Aktive LLMs]" in actions[0].text
-    assert "- Chat/Text: aktiv - litellm / gemini/gemini-3.5-flash service_tier=flex" in actions[0].text
+    assert "- Chat/Text: aktiv - litellm / gemini/gemini-3.5-flash" in actions[0].text
+    assert "service_tier" not in actions[0].text
     assert (
         "- Entscheidungen/Planner: aktiv - hf_pool / pool:default#structured_decision "
         "Ersatz bei Planner-Ausfall=ollama_chat/llama3.1:8b"
@@ -2237,7 +2238,9 @@ def test_status_bibliothekar_service_tier_uses_instance_override(tmp_path):
         include_admin_details=True,
     )
 
-    assert "- Bibliothekar/Antworten: aktiv - litellm_gemini_stateful / gemini/gemini-3.5-flash service_tier=flex" in text
+    assert "- Bibliothekar/Antworten: aktiv - litellm_gemini_stateful / gemini/gemini-3.5-flash" in text
+    active_line = next(line for line in text.splitlines() if line.startswith("- Bibliothekar/Antworten: aktiv"))
+    assert "service_tier" not in active_line
     assert "- Bibliothekar/Antworten: litellm_gemini_stateful / gemini/gemini-3.5-flash;" in text
     assert "; service_tier=flex" in text
 

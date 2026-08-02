@@ -633,11 +633,7 @@ def _llm_client_status_label(client: object | None, *, fallback_provider: str = 
         or fallback_model
         or "openai-default"
     )
-    label = f"{provider} / {model}"
-    service_tier = _first_status_attr(client, "service_tier")
-    if service_tier:
-        label += f" service_tier={service_tier}"
-    return label
+    return f"{provider} / {model}"
 
 
 def _structured_decision_status_label(runner: object | None) -> str:
@@ -679,19 +675,9 @@ def _route_status_label(
         return "aus"
     try:
         from TeeBotus.llm.profiles import select_llm_route
-        from TeeBotus.llm.service_tier import resolve_gemini_service_tier
 
         route = select_llm_route(purpose)
         label = f"aktiv - {_normalize_status_provider(route.provider)} / {route.model}"
-        service_tier = resolve_gemini_service_tier(
-            env,
-            instance_name=instance_name,
-            provider=route.provider,
-            model=route.model,
-            explicit_service_tier=route.service_tier,
-        )
-        if service_tier:
-            label += f" service_tier={service_tier}"
         if route.fallback_model:
             label += f" Ersatz bei Route-/Providerfehler={route.fallback_model}"
         return label
