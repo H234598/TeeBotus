@@ -351,7 +351,8 @@ def test_teebotus_systemd_enable_runs_user_systemctl(monkeypatch, tmp_path: Path
     assert (tmp_path / ".config" / "systemd" / "user" / "teebotus.service").exists()
     assert calls == [
         ["systemctl", "--user", "daemon-reload"],
-        ["systemctl", "--user", "enable", "--now", "teebotus.service"],
+        ["systemctl", "--user", "enable", "teebotus.service"],
+        ["systemctl", "--user", "restart", "teebotus.service"],
     ]
 
 

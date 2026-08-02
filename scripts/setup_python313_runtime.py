@@ -28,7 +28,7 @@ def main(argv: list[str] | None = None, *, runner: Runner = subprocess.run) -> i
     parser.add_argument("--skip-editable", action="store_true", help="Do not install TeeBotus itself into the venv.")
     parser.add_argument("--skip-adapter-deps", action="store_true", help="Do not install pinned Python adapter dependencies.")
     parser.add_argument("--install-systemd", action="store_true", help="Render and write teebotus.service for the new venv.")
-    parser.add_argument("--enable-systemd", action="store_true", help="Also enable --now teebotus.service after writing it.")
+    parser.add_argument("--enable-systemd", action="store_true", help="Also enable and restart teebotus.service after writing it.")
     parser.add_argument("--service-name", default="teebotus.service", help="User systemd service filename.")
     parser.add_argument("--channels", default=DEFAULT_CHANNELS, help="Comma-separated channels for the systemd unit.")
     args = parser.parse_args(argv)

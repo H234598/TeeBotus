@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--channels", default=DEFAULT_CHANNELS, help="Comma-separated channels for python -m TeeBotus.")
     parser.add_argument("--no-all", action="store_true", help="Omit --all from ExecStart.")
     parser.add_argument("--print", action="store_true", dest="print_only", help="Print unit file instead of writing it.")
-    parser.add_argument("--enable", action="store_true", help="Run systemctl --user daemon-reload and enable --now the service after writing.")
+    parser.add_argument("--enable", action="store_true", help="Reload systemd, enable the service, and restart it after writing.")
     args = parser.parse_args(argv)
     if args.check_env_file:
         return _check_env_file_permissions(Path(args.check_env_file))
@@ -67,7 +67,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"wrote {target}")
     if args.enable:
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
-        subprocess.run(["systemctl", "--user", "enable", "--now", unit.service_name], check=True)
+        subprocess.run(["systemctl", "--user", "enable", unit.service_name], check=True)
+        subprocess.run(["systemctl", "--user", "restart", unit.service_name], check=True)
         print(f"enabled {unit.service_name}")
     return 0
 
