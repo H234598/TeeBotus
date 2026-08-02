@@ -2620,6 +2620,74 @@ def test_llamaindex_backend_caches_factory_engine_after_factory_rebuild(tmp_path
     assert created[0].queries == ["Therapie", "Schlaf"]
 
 
+def test_llamaindex_backend_builds_query_engine_once_under_concurrency(tmp_path):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "therapie.txt").write_text("Depression Therapie Aktivierung Schlaf.", encoding="utf-8")
+    first_build_started = threading.Event()
+    second_build_started = threading.Event()
+    created = []
+    results = []
+
+    def factory(_store):
+        engine = object()
+        created.append(engine)
+        if len(created) == 1:
+            first_build_started.set()
+            second_build_started.wait(0.5)
+        else:
+            second_build_started.set()
+        return engine
+
+    backend = LlamaIndexBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+        query_engine_factory=factory,
+    )
+    first = threading.Thread(target=lambda: results.append(backend._query_engine()))
+    second = threading.Thread(target=lambda: results.append(backend._query_engine()))
+
+    first.start()
+    assert first_build_started.wait(2)
+    second.start()
+    first.join(2)
+    second.join(2)
+
+    assert not first.is_alive()
+    assert not second.is_alive()
+    assert len(created) == 1
+    assert len(results) == 2
+    assert results[0] is results[1]
+
+
+def test_llamaindex_default_query_engine_cache_is_shared_across_channel_backends(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "therapie.txt").write_text("Depression Therapie Aktivierung Schlaf.", encoding="utf-8")
+    created = []
+
+    def build_default(_self, _max_chunks):
+        engine = object()
+        created.append(engine)
+        return engine
+
+    monkeypatch.setattr(LlamaIndexBibliothekarBackend, "_build_default_query_engine", build_default)
+    telegram_backend = LlamaIndexBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+    )
+    signal_backend = LlamaIndexBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+    )
+
+    telegram_engine = telegram_backend._query_engine(max_chunks=3)
+    signal_engine = signal_backend._query_engine(max_chunks=3)
+
+    assert len(created) == 1
+    assert telegram_engine is signal_engine
+
+
 def test_llamaindex_backend_filters_foreign_instance_chunks(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

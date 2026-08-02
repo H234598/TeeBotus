@@ -42,6 +42,17 @@ class _HaystackSyncState:
 
 _HAYSTACK_SYNC_STATES: dict[tuple[str, str, str], _HaystackSyncState] = {}
 _HAYSTACK_SYNC_STATES_GUARD = threading.Lock()
+
+
+class _LlamaIndexQueryState:
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.cache: Any | None = None
+        self.signature: tuple[int, int, int, int] | None = None
+
+
+_LLAMAINDEX_QUERY_STATES: dict[str, _LlamaIndexQueryState] = {}
+_LLAMAINDEX_QUERY_STATES_GUARD = threading.Lock()
 REQUIRED_CITATION_CHUNK_FIELDS = (
     "chunk_id",
     "source_id",
@@ -500,8 +511,29 @@ class LlamaIndexBibliothekarBackend:
         self.instance_name = instance_name
         self.fallback_store = BibliothekarStore(instance_name, instances_dir)
         self._query_engine_factory = query_engine_factory
-        self._query_engine_cache: Any | None = None
-        self._query_engine_cache_signature: tuple[int, int, int, int] | None = None
+        if query_engine_factory is None:
+            cache_key = str(self.fallback_store.library_dir.resolve())
+            with _LLAMAINDEX_QUERY_STATES_GUARD:
+                self._query_engine_state = _LLAMAINDEX_QUERY_STATES.setdefault(cache_key, _LlamaIndexQueryState())
+        else:
+            self._query_engine_state = _LlamaIndexQueryState()
+        self._query_engine_lock = self._query_engine_state.lock
+
+    @property
+    def _query_engine_cache(self) -> Any | None:
+        return self._query_engine_state.cache
+
+    @_query_engine_cache.setter
+    def _query_engine_cache(self, value: Any | None) -> None:
+        self._query_engine_state.cache = value
+
+    @property
+    def _query_engine_cache_signature(self) -> tuple[int, int, int, int] | None:
+        return self._query_engine_state.signature
+
+    @_query_engine_cache_signature.setter
+    def _query_engine_cache_signature(self, value: tuple[int, int, int, int] | None) -> None:
+        self._query_engine_state.signature = value
 
     @property
     def available(self) -> bool:
@@ -528,23 +560,25 @@ class LlamaIndexBibliothekarBackend:
         return self._sync_current_index(self.fallback_store.read_index())
 
     def _sync_current_index(self, index: dict[str, Any]) -> dict[str, Any]:
-        self._query_engine_cache = None
-        self._query_engine_cache_signature = None
+        with self._query_engine_lock:
+            self._query_engine_cache = None
+            self._query_engine_cache_signature = None
         return index
 
     def _query_engine(self, max_chunks: int = DEFAULT_MAX_CHUNKS) -> Any:
-        self.fallback_store.ensure_current()
-        top_k = max(1, int(max_chunks or DEFAULT_MAX_CHUNKS))
-        signature = (*self._chunk_store_signature(), 0 if self._query_engine_factory is not None else top_k)
-        if self._query_engine_cache is not None and self._query_engine_cache_signature == signature:
+        with self._query_engine_lock:
+            self.fallback_store.ensure_current()
+            top_k = max(1, int(max_chunks or DEFAULT_MAX_CHUNKS))
+            signature = (*self._chunk_store_signature(), 0 if self._query_engine_factory is not None else top_k)
+            if self._query_engine_cache is not None and self._query_engine_cache_signature == signature:
+                return self._query_engine_cache
+            if self._query_engine_factory is not None:
+                self._query_engine_cache = self._query_engine_factory(self.fallback_store)
+                self._query_engine_cache_signature = (*self._chunk_store_signature(), 0)
+                return self._query_engine_cache
+            self._query_engine_cache = self._build_default_query_engine(top_k)
+            self._query_engine_cache_signature = signature
             return self._query_engine_cache
-        if self._query_engine_factory is not None:
-            self._query_engine_cache = self._query_engine_factory(self.fallback_store)
-            self._query_engine_cache_signature = (*self._chunk_store_signature(), 0)
-            return self._query_engine_cache
-        self._query_engine_cache = self._build_default_query_engine(top_k)
-        self._query_engine_cache_signature = signature
-        return self._query_engine_cache
 
     def _chunk_store_signature(self) -> tuple[int, int, int]:
         try:
