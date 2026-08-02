@@ -2830,6 +2830,35 @@ def test_haystack_status_reports_reachable_qdrant_with_local_index_counts(tmp_pa
     assert health.chunks == 1
 
 
+def test_haystack_status_reports_degraded_while_local_fallback_is_active(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "therapie.txt").write_text("Depression Therapie Aktivierung Schlaf.", encoding="utf-8")
+    backend = HaystackBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+        collection="therapy_books",
+    )
+    backend.fallback_store.rebuild()
+    backend._sync_state.dirty = True
+    monkeypatch.setattr("TeeBotus.runtime.bibliothekar_service._module_available", lambda _name: True)
+    monkeypatch.setattr(
+        "TeeBotus.runtime.bibliothekar_service.HaystackBibliothekarBackend._document_store",
+        lambda _self: FakeDocumentStore(),
+    )
+
+    health = check_bibliothekar_service(
+        "Depressionsbot",
+        tmp_path / "instances",
+        BotInstructions(bibliothekar_backend="haystack", bibliothekar_collection="therapy_books"),
+    )
+
+    assert health.status == "degraded"
+    assert health.error == "local fallback active after backend sync failure"
+    assert health.documents == 1
+    assert health.chunks == 1
+
+
 def test_haystack_status_rejects_nonlocal_qdrant_url(tmp_path, monkeypatch):
     monkeypatch.setattr("TeeBotus.runtime.bibliothekar_service._module_available", lambda _name: True)
 

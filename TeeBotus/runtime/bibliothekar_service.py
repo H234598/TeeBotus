@@ -741,15 +741,18 @@ def check_bibliothekar_service(instance_name: str, instances_dir: str | Path, in
                 error=str(exc),
             )
         documents = index.get("documents") if isinstance(index.get("documents"), dict) else {}
+        with haystack_backend._sync_lock:
+            sync_dirty = haystack_backend._sync_state.dirty
         return BibliothekarServiceHealth(
             instance_name,
             "haystack",
-            "reachable",
+            "degraded" if sync_dirty else "reachable",
             collection=collection,
             target=qdrant_url,
             store="qdrant",
             documents=len(documents),
             chunks=int(index.get("chunk_count") or 0),
+            error="local fallback active after backend sync failure" if sync_dirty else "",
         )
     if backend == "llamaindex":
         store = BibliothekarStore(instance_name, instances_dir)
