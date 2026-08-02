@@ -753,7 +753,8 @@ class TeeBotusEngine:
         youtube_candidate = _has_youtube_transcript_intent(text)
         if youtube_candidate or is_program_history_candidate(text):
             resolve_message_decision()
-        if youtube_candidate and (message_decision is None or message_decision.intent.intent == "youtube_transcript"):
+        decision_destination = message_decision.intent.destination if message_decision is not None else None
+        if decision_destination == "youtube_service" or (message_decision is None and youtube_candidate):
             return EngineResult(
                 result.account_id,
                 self._youtube_transcript_actions(
@@ -764,7 +765,7 @@ class TeeBotusEngine:
                 ),
                 handled=True,
             )
-        if message_decision is not None and message_decision.intent.intent == "program_history":
+        if decision_destination == "program_history":
             history_text = build_program_history_reply(self.project_root)
             return EngineResult(
                 result.account_id,

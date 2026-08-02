@@ -6372,6 +6372,32 @@ def test_engine_youtube_free_text_uses_typed_route_when_available(monkeypatch, t
     assert [schema for _prompt, schema in calls] == [MessageDecision]
 
 
+def test_engine_typed_youtube_route_wins_after_other_prefilter(monkeypatch, tmp_path):
+    calls = []
+    transcribed = []
+    text = "Fasse den Inhalt des neuen Repo-Beitrags https://youtu.be/abc123 zusammen."
+
+    def decision_runner(_prompt, schema):
+        calls.append(schema)
+        return {"intent": {"intent": "youtube_transcript", "confidence": 0.98}}
+
+    def fake_transcribe(url, **_kwargs):
+        transcribed.append(url)
+        return "Transcript.", "fake"
+
+    monkeypatch.setattr("TeeBotus.runtime.engine.transcribe_youtube_video", fake_transcribe)
+    engine = TeeBotusEngine(
+        account_store=store(tmp_path),
+        structured_decision_runner=decision_runner,
+    )
+
+    actions = engine.process(event(telegram_identity_key(1), text))
+
+    assert calls == [MessageDecision]
+    assert transcribed == ["https://youtu.be/abc123"]
+    assert actions[-1].text.startswith("YouTube-Transkript")
+
+
 def test_youtube_transcript_intent_does_not_trigger_on_plain_transcript_noun():
     assert _has_youtube_transcript_intent("das Transkript ist gut, danke") is False
     assert _has_youtube_transcript_intent("ich lese das Transcript nachher") is False
