@@ -7,10 +7,10 @@ from pathlib import Path
 
 from TeeBotus.systemd import (
     _python_path,
-    _service_name,
     _shell_quote,
     _systemd_unit_value,
     _validate_systemd_unit_value,
+    normalize_service_name,
 )
 
 
@@ -338,7 +338,7 @@ def render_codex_history_systemd_unit(
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
     restart_sec: str = DEFAULT_RESTART_SEC,
 ) -> CodexHistorySystemdUnit:
-    service_name = _service_name(service_name)
+    service_name = normalize_service_name(service_name)
     repo = repo_root.expanduser().resolve()
     python_path = _python_path(repo, python_executable)
     run_user = _run_user(run_user)
@@ -431,7 +431,7 @@ def render_codex_history_collector_timer_units(
     interval: str = DEFAULT_COLLECTOR_INTERVAL,
     randomized_delay: str = DEFAULT_COLLECTOR_RANDOMIZED_DELAY,
 ) -> CodexHistoryCollectorTimerUnits:
-    service_name = _service_name(service_name)
+    service_name = normalize_service_name(service_name)
     timer_name = _timer_name(timer_name)
     repo = repo_root.expanduser().resolve()
     python_path = _python_path(repo, python_executable)
@@ -553,7 +553,7 @@ def render_codex_history_index_systemd_units(
     dispatch_limit: int = DEFAULT_INDEX_DISPATCH_LIMIT,
     dispatch_dry_run: bool = False,
 ) -> CodexHistoryIndexSystemdUnits:
-    service_name = _service_name(service_name)
+    service_name = normalize_service_name(service_name)
     timer_name = _timer_name(timer_name)
     repo_root = repo_root.expanduser().resolve()
     python_path = _python_path(repo_root, python_executable)

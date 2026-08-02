@@ -82,7 +82,7 @@ def render_teebotus_systemd_unit(
     channels: str = DEFAULT_CHANNELS,
     all_instances: bool = True,
 ) -> TeeBotusSystemdUnit:
-    service_name = _service_name(service_name)
+    service_name = normalize_service_name(service_name)
     repo_path = repo_root.expanduser()
     _validate_systemd_unit_value(str(repo_path), label="repo root")
     repo = repo_path.resolve()
@@ -92,7 +92,7 @@ def render_teebotus_systemd_unit(
     env_path = _env_path(repo, env_file)
     repo_value = _systemd_unit_value(str(repo), label="repo root")
     env_value = _systemd_unit_value(str(env_path), label="env file")
-    channel_arg = _channels(channels)
+    channel_arg = normalize_channels(channels)
     command = [_shell_quote(str(python_path)), "-m", "TeeBotus"]
     if all_instances:
         command.append("--all")
@@ -211,7 +211,7 @@ def _write_unit_file(path: Path, text: str) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _service_name(value: str) -> str:
+def normalize_service_name(value: str) -> str:
     name = str(value or "").strip()
     if not name:
         raise ValueError("systemd service name must not be empty")
@@ -236,7 +236,7 @@ def _validate_systemd_unit_value(value: str, *, label: str) -> str:
     return text
 
 
-def _channels(value: str) -> str:
+def normalize_channels(value: str) -> str:
     try:
         return ",".join(resolve_channels(env={}, cli_channels=str(value or "")))
     except RuntimeConfigError as exc:

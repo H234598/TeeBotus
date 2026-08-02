@@ -138,6 +138,24 @@ def test_python313_runtime_setup_dry_run_can_print_systemd_install(monkeypatch, 
     assert "--enable" in captured.out
 
 
+def test_python313_runtime_setup_validates_systemd_options_before_setup(monkeypatch, capsys, tmp_path: Path) -> None:
+    monkeypatch.setattr(setup_python313.shutil, "which", lambda _name: "/usr/bin/python3.13")
+
+    def runner(command, **_kwargs):
+        assert command[:2] == ["/usr/bin/python3.13", "-c"]
+        return subprocess.CompletedProcess(command, 0, stdout="3.13.13\n", stderr="")
+
+    result = setup_python313.main(
+        ["--dry-run", "--venv", str(tmp_path / "venv"), "--install-systemd", "--channels", "telegram,irc"],
+        runner=runner,
+    )
+
+    captured = capsys.readouterr()
+    assert result == 2
+    assert "unsupported channel(s): irc" in captured.err
+    assert " -m venv " not in captured.out
+
+
 def test_python313_runtime_setup_runs_expected_commands(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(setup_python313.shutil, "which", lambda _name: "/usr/bin/python3.13")
     calls: list[list[str]] = []

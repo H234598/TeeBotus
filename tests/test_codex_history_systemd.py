@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -28,6 +29,12 @@ def _option_values(args: list[str], option: str) -> list[str]:
     return values
 
 
+def _default_python() -> Path:
+    python = shutil.which("python3")
+    assert python is not None
+    return Path(python)
+
+
 def test_render_codex_history_systemd_unit_matches_plan_shape(tmp_path: Path) -> None:
     unit = render_codex_history_systemd_unit(repo_root=tmp_path)
 
@@ -36,7 +43,7 @@ def test_render_codex_history_systemd_unit_matches_plan_shape(tmp_path: Path) ->
     assert "User=root" in unit.service_text
     assert f"WorkingDirectory={tmp_path.resolve()}" in unit.service_text
     assert f"EnvironmentFile=-{tmp_path.resolve() / '.env'}" in unit.service_text
-    assert "ExecStart=python3 -m TeeBotus.admin codex-history watch" in unit.service_text
+    assert f"ExecStart={_default_python()} -m TeeBotus.admin codex-history watch" in unit.service_text
     assert f"--instances-dir {tmp_path.resolve() / 'instances'}" in unit.service_text
     assert "--follow" in unit.service_text
     assert "--event-mode auto" in unit.service_text
@@ -292,9 +299,11 @@ def test_render_codex_history_systemd_unit_prefers_python313_venv_when_present(t
     legacy_python = tmp_path / ".venv" / "bin" / "python"
     legacy_python.parent.mkdir(parents=True)
     legacy_python.write_text("#!/bin/sh\n", encoding="utf-8")
+    legacy_python.chmod(0o755)
     py313_python = tmp_path / ".venv-py313" / "bin" / "python"
     py313_python.parent.mkdir(parents=True)
     py313_python.write_text("#!/bin/sh\n", encoding="utf-8")
+    py313_python.chmod(0o755)
 
     unit = render_codex_history_systemd_unit(repo_root=tmp_path)
 
@@ -336,16 +345,19 @@ def test_render_codex_history_systemd_unit_rejects_invalid_event_mode(tmp_path: 
 
 def test_render_codex_history_systemd_unit_escapes_systemd_percent_specifiers(tmp_path: Path) -> None:
     repo_root = tmp_path / "TeeBotus%x%h"
+    python = tmp_path / "python3%x"
+    python.write_text("#!/bin/sh\n", encoding="utf-8")
+    python.chmod(0o755)
     unit = render_codex_history_systemd_unit(
         repo_root=repo_root,
-        python_executable="/usr/bin/python3%x",
+        python_executable=str(python),
         env_file=".env%h",
         instance="Depressionsbot%h",
     )
 
     assert f"WorkingDirectory={repo_root.resolve()}".replace("%", "%%") in unit.service_text
     assert f"EnvironmentFile=-{repo_root.resolve() / '.env%h'}".replace("%", "%%") in unit.service_text
-    assert "ExecStart=/usr/bin/python3%%x -m TeeBotus.admin codex-history watch" in unit.service_text
+    assert f"ExecStart={str(python).replace('%', '%%')} -m TeeBotus.admin codex-history watch" in unit.service_text
     assert "--instance=Depressionsbot%%h" in unit.service_text
 
 
@@ -355,7 +367,7 @@ def test_codex_history_systemd_print_mode_outputs_service(tmp_path: Path, capsys
     captured = capsys.readouterr()
     assert result == 0
     assert "# teebotus-codex-history-collector.service" in captured.out
-    assert "ExecStart=python3 -m TeeBotus.admin codex-history watch" in captured.out
+    assert f"ExecStart={_default_python()} -m TeeBotus.admin codex-history watch" in captured.out
 
 
 def test_codex_history_systemd_print_mode_can_output_index_timer(tmp_path: Path, capsys) -> None:
@@ -366,7 +378,7 @@ def test_codex_history_systemd_print_mode_can_output_index_timer(tmp_path: Path,
     assert "# teebotus-codex-history-collector.service" in captured.out
     assert "# teebotus-codex-history-index.service" in captured.out
     assert "# teebotus-codex-history-index.timer" in captured.out
-    assert "ExecStart=python3 -m TeeBotus.admin codex-history index" in captured.out
+    assert f"ExecStart={_default_python()} -m TeeBotus.admin codex-history index" in captured.out
 
 
 def test_codex_history_systemd_print_mode_can_output_collector_timer(tmp_path: Path, capsys) -> None:

@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from TeeBotus.systemd import DEFAULT_CHANNELS
+from TeeBotus.systemd import DEFAULT_CHANNELS, normalize_channels, normalize_service_name
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -58,6 +58,18 @@ def main(argv: list[str] | None = None, *, runner: Runner = subprocess.run) -> i
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    systemd_command: list[str] | None = None
+    if args.install_systemd:
+        try:
+            systemd_command = _systemd_command(
+                venv=venv,
+                service_name=args.service_name,
+                channels=args.channels,
+                enable=args.enable_systemd,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
     commands = _setup_commands(
         python=python,
         venv=venv,
@@ -71,13 +83,7 @@ def main(argv: list[str] | None = None, *, runner: Runner = subprocess.run) -> i
             print(shlex.join(command), flush=True)
             if not args.dry_run:
                 runner(command, check=True, cwd=REPO_ROOT, text=True)
-        if args.install_systemd:
-            systemd_command = _systemd_command(
-                venv=venv,
-                service_name=args.service_name,
-                channels=args.channels,
-                enable=args.enable_systemd,
-            )
+        if systemd_command is not None:
             print(shlex.join(systemd_command), flush=True)
             if not args.dry_run:
                 runner(systemd_command, check=True, cwd=REPO_ROOT, text=True)
@@ -171,9 +177,9 @@ def _systemd_command(*, venv: Path, service_name: str, channels: str, enable: bo
         "--python",
         str(venv / "bin" / "python"),
         "--service-name",
-        str(service_name or "teebotus.service"),
+        normalize_service_name(service_name),
         "--channels",
-        str(channels or DEFAULT_CHANNELS),
+        normalize_channels(channels),
     ]
     if enable:
         command.append("--enable")
