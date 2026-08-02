@@ -722,6 +722,29 @@ def test_structured_reminder_classifier_failure_fails_open(tmp_path, monkeypatch
     assert account_store.read_proactive_outbox(account_id) == []
 
 
+def test_precomputed_message_decision_without_reminder_keeps_classic_intent(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("TEEBOTUS_PROACTIVE_AGENT_INSTANCES", "Depressionsbot")
+    account_store = store(tmp_path)
+    identity = signal_identity_key(source_uuid="precomputed-classic-reminder")
+    account_id = account_store.resolve_or_create_account(identity)
+    account_store.update_identity_route(identity, channel="signal", chat_id="+491", chat_type="private", adapter_slot=1)
+    text = "Erinnere mich morgen um 9 an den Zahnarzt"
+
+    reply = maybe_queue_natural_reminder(
+        account_store=account_store,
+        account_id=account_id,
+        instance_name="Depressionsbot",
+        text=text,
+        now=fixed_now(),
+        precomputed_decision=None,
+        decision_precomputed=True,
+        precomputed_intent=parse_reminder_intent(text, now=fixed_now()),
+    )
+
+    assert reply == "Okay, ich erinnere dich am 16.06.2026 um 09:00: den Zahnarzt"
+    assert account_store.read_proactive_outbox(account_id)[0]["planner"]["source"] == "natural_reminder_request"
+
+
 def test_classic_recurring_reminder_persists_recurrence(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("TEEBOTUS_PROACTIVE_AGENT_INSTANCES", "Depressionsbot")
     account_store = store(tmp_path)

@@ -231,7 +231,7 @@ def maybe_queue_natural_reminder(
         intent = (
             _reminder_intent_from_decision(text, precomputed_decision, now=resolved_now)
             if precomputed_decision is not None
-            else ReminderIntent(False)
+            else precomputed_intent or ReminderIntent(False)
         )
     else:
         intent = precomputed_intent or parse_reminder_intent(text, now=resolved_now)
