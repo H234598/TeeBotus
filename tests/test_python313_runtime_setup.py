@@ -221,3 +221,22 @@ def test_python313_runtime_setup_runs_systemd_install_after_dependency_setup(mon
         "--channels",
         "telegram,signal",
     ]
+
+
+def test_python313_runtime_setup_systemd_default_excludes_matrix(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(setup_python313.shutil, "which", lambda _name: "/usr/bin/python3.13")
+    calls: list[list[str]] = []
+
+    def runner(command, **_kwargs):
+        calls.append(list(command))
+        if command[:2] == ["/usr/bin/python3.13", "-c"]:
+            return subprocess.CompletedProcess(command, 0, stdout="3.13.13\n", stderr="")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    result = setup_python313.main(
+        ["--venv", str(tmp_path / "venv"), "--install-systemd"],
+        runner=runner,
+    )
+
+    assert result == 0
+    assert calls[-1][calls[-1].index("--channels") + 1] == "telegram,signal"

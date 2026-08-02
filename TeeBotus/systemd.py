@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-DEFAULT_CHANNELS = "telegram,signal,matrix"
+DEFAULT_CHANNELS = "telegram,signal"
 SYSTEMD_EXEC_PREFIX_CHARS = frozenset("@-:+!|")
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 

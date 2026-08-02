@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 from typing import Callable
 
+from TeeBotus.systemd import DEFAULT_CHANNELS
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_VENV = ".venv-py313"
@@ -27,7 +29,7 @@ def main(argv: list[str] | None = None, *, runner: Runner = subprocess.run) -> i
     parser.add_argument("--install-systemd", action="store_true", help="Render and write teebotus.service for the new venv.")
     parser.add_argument("--enable-systemd", action="store_true", help="Also enable --now teebotus.service after writing it.")
     parser.add_argument("--service-name", default="teebotus.service", help="User systemd service filename.")
-    parser.add_argument("--channels", default="telegram,signal,matrix", help="Comma-separated channels for the systemd unit.")
+    parser.add_argument("--channels", default=DEFAULT_CHANNELS, help="Comma-separated channels for the systemd unit.")
     args = parser.parse_args(argv)
 
     python = _resolve_python(args.python)
@@ -153,7 +155,7 @@ def _systemd_command(*, venv: Path, service_name: str, channels: str, enable: bo
         "--service-name",
         str(service_name or "teebotus.service"),
         "--channels",
-        str(channels or "telegram,signal,matrix"),
+        str(channels or DEFAULT_CHANNELS),
     ]
     if enable:
         command.append("--enable")

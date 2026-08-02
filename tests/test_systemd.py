@@ -14,7 +14,8 @@ def test_render_teebotus_systemd_unit_matches_plan2_shape(tmp_path: Path) -> Non
     assert f"WorkingDirectory={tmp_path.resolve()}" in unit.service_text
     assert f"EnvironmentFile=-{tmp_path.resolve() / '.env'}" in unit.service_text
     assert f"ExecStartPre=python3 -m TeeBotus.systemd --check-env-file {tmp_path.resolve() / '.env'}" in unit.service_text
-    assert "ExecStart=python3 -m TeeBotus --all --channels telegram,signal,matrix" in unit.service_text
+    assert "ExecStart=python3 -m TeeBotus --all --channels telegram,signal" in unit.service_text
+    assert "--channels telegram,signal,matrix" not in unit.service_text
     assert "Restart=on-failure" in unit.service_text
     assert "RestartSec=10" in unit.service_text
     assert "NoNewPrivileges=true" in unit.service_text
@@ -29,7 +30,7 @@ def test_render_teebotus_systemd_unit_uses_venv_python_when_present(tmp_path: Pa
 
     unit = render_teebotus_systemd_unit(repo_root=tmp_path)
 
-    assert f"ExecStart={venv_python.resolve()} -m TeeBotus --all --channels telegram,signal,matrix" in unit.service_text
+    assert f"ExecStart={venv_python.resolve()} -m TeeBotus --all --channels telegram,signal" in unit.service_text
     assert f"ExecStartPre={venv_python.resolve()} -m TeeBotus.systemd --check-env-file {tmp_path.resolve() / '.env'}" in unit.service_text
 
 
@@ -43,7 +44,7 @@ def test_render_teebotus_systemd_unit_prefers_python313_venv_when_present(tmp_pa
 
     unit = render_teebotus_systemd_unit(repo_root=tmp_path)
 
-    assert f"ExecStart={py313_venv_python.resolve()} -m TeeBotus --all --channels telegram,signal,matrix" in unit.service_text
+    assert f"ExecStart={py313_venv_python.resolve()} -m TeeBotus --all --channels telegram,signal" in unit.service_text
     assert f"ExecStartPre={py313_venv_python.resolve()} -m TeeBotus.systemd --check-env-file {tmp_path.resolve() / '.env'}" in unit.service_text
     assert str(legacy_venv_python.resolve()) not in unit.service_text
 
@@ -51,7 +52,7 @@ def test_render_teebotus_systemd_unit_prefers_python313_venv_when_present(tmp_pa
 def test_render_teebotus_systemd_unit_keeps_bare_python_executable_on_path(tmp_path: Path) -> None:
     unit = render_teebotus_systemd_unit(repo_root=tmp_path, python_executable="python3")
 
-    assert "ExecStart=python3 -m TeeBotus --all --channels telegram,signal,matrix" in unit.service_text
+    assert "ExecStart=python3 -m TeeBotus --all --channels telegram,signal" in unit.service_text
     assert f"ExecStart={tmp_path.resolve() / 'python3'}" not in unit.service_text
     assert "ExecStartPre=python3 -m TeeBotus.systemd" in unit.service_text
 
@@ -144,7 +145,7 @@ def test_render_teebotus_systemd_unit_escapes_systemd_percent_specifiers(tmp_pat
     assert f"WorkingDirectory={repo_root.resolve()}".replace("%", "%%") in unit.service_text
     assert f"EnvironmentFile=-{repo_root.resolve() / '.env%h'}".replace("%", "%%") in unit.service_text
     assert "ExecStartPre=/usr/bin/python3%%x -m TeeBotus.systemd" in unit.service_text
-    assert "ExecStart=/usr/bin/python3%%x -m TeeBotus --all --channels telegram,signal,matrix" in unit.service_text
+    assert "ExecStart=/usr/bin/python3%%x -m TeeBotus --all --channels telegram,signal" in unit.service_text
 
 
 def test_teebotus_systemd_print_mode_outputs_service(tmp_path: Path, capsys) -> None:
@@ -153,7 +154,7 @@ def test_teebotus_systemd_print_mode_outputs_service(tmp_path: Path, capsys) -> 
     captured = capsys.readouterr()
     assert result == 0
     assert "# teebotus.service" in captured.out
-    assert "ExecStart=python3 -m TeeBotus --all --channels telegram,signal,matrix" in captured.out
+    assert "ExecStart=python3 -m TeeBotus --all --channels telegram,signal" in captured.out
 
 
 def test_teebotus_systemd_default_repo_root_is_project_root(tmp_path: Path, monkeypatch, capsys) -> None:
