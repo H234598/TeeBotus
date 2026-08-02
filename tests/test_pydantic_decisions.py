@@ -26,7 +26,7 @@ from TeeBotus.decisions import (
 )
 from TeeBotus.decisions.pydantic_agent import PydanticAIUnavailableError
 from TeeBotus.ai_structures import pydantic_ai_adapter
-from TeeBotus.core.status import _structured_decision_status_label
+from TeeBotus.core.status import _api_budget_label_for_runner, _structured_decision_status_label
 from TeeBotus.llm.hf_pool.errors import HFPoolUnavailable
 from TeeBotus.llm.hf_pool.state import HFPoolRuntimeState, SQLiteHFPoolRuntimeStateStore
 from TeeBotus.llm.profiles import LLMProfile
@@ -774,6 +774,32 @@ def test_structured_decision_status_shows_effective_fallback_backend() -> None:
         "aktiv - litellm / ollama/llama3.1:8b "
         "(Fallback aktiv; Primaerroute: hf_pool / pool:default#structured_decision)"
     )
+    budget = _api_budget_label_for_runner(runner, env={})
+    assert "litellm / ollama/llama3.1:8b" in budget
+    assert "Kosten/Limits: lokal" in budget
+    assert "hf_pool" not in budget
+    assert "Pool-Target" not in budget
+
+
+def test_structured_decision_budget_uses_fallback_key_and_service_tier() -> None:
+    runner = types.SimpleNamespace(
+        llm_fallback_used=True,
+        llm_provider="hf_pool",
+        model_name="pool:default#structured_decision",
+        pydantic_ai_provider="litellm",
+        pydantic_ai_model_name="openai/gpt-5.5",
+        llm_route=types.SimpleNamespace(
+            fallback_api_key_env="OPENAI_API_KEY_FALLBACK",
+            fallback_service_tier="flex",
+        ),
+    )
+
+    budget = _api_budget_label_for_runner(runner, env={"OPENAI_API_KEY_FALLBACK": "fallback-key"})
+
+    assert "litellm / openai/gpt-5.5" in budget
+    assert "Key: OPENAI_API_KEY_FALLBACK gesetzt" in budget
+    assert "service_tier=flex" in budget
+    assert "hf_pool" not in budget
 
 
 def test_pydantic_ai_adapter_reports_hf_pool_missing_key_before_live_call(tmp_path) -> None:

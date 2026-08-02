@@ -471,11 +471,17 @@ def _gemini_free_tier_guard_active(*, provider: str, model: str, env: Mapping[st
 def _api_budget_label_for_runner(runner: object | None, *, env: Mapping[str, str], instance_name: str = "") -> str:
     if runner is None:
         return "aus"
-    provider = _first_status_attr(runner, "llm_provider", "pydantic_ai_provider", "provider_name", "provider") or "aktiv"
-    model = _first_status_attr(runner, "model_name", "pydantic_ai_model_name", "hf_pool_request_model", "llm_model")
     route = _status_object_attr(runner, "llm_route")
-    api_key_env = _first_status_attr(route, "api_key_env") or _first_status_attr(runner, "api_key_env", "llm_api_key_env")
-    service_tier = _first_status_attr(route, "service_tier") or _first_status_attr(runner, "service_tier")
+    if bool(_status_object_attr(runner, "llm_fallback_used", False)):
+        provider = _first_status_attr(runner, "pydantic_ai_provider", "litellm_provider", "provider_name", "provider") or "aktiv"
+        model = _first_status_attr(runner, "pydantic_ai_model_name", "llm_fallback_model", "llm_model")
+        api_key_env = _first_status_attr(route, "fallback_api_key_env") or _first_status_attr(runner, "fallback_api_key_env")
+        service_tier = _first_status_attr(route, "fallback_service_tier") or _first_status_attr(runner, "fallback_service_tier")
+    else:
+        provider = _first_status_attr(runner, "llm_provider", "pydantic_ai_provider", "provider_name", "provider") or "aktiv"
+        model = _first_status_attr(runner, "model_name", "pydantic_ai_model_name", "hf_pool_request_model", "llm_model")
+        api_key_env = _first_status_attr(route, "api_key_env") or _first_status_attr(runner, "api_key_env", "llm_api_key_env")
+        service_tier = _first_status_attr(route, "service_tier") or _first_status_attr(runner, "service_tier")
     return _api_budget_label(
         provider=provider,
         model=model,
