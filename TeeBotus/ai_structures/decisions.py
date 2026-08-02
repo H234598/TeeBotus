@@ -25,6 +25,7 @@ COMMAND_INTENTS = {
 }
 
 MAX_INTENT_TEXT_CHARS = 8_000
+MODEL_PROTECTED_INTENTS = frozenset({"account", "register", "login", "memory_reset"})
 
 
 def decide_intent(text: str, *, model_runner: ModelRunner | None = None) -> IntentDecision:
@@ -42,6 +43,13 @@ def decide_intent(text: str, *, model_runner: ModelRunner | None = None) -> Inte
         try:
             decision = model_runner(_intent_prompt(value), IntentDecision)
             model_decision = _coerce_model_payload(decision, IntentDecision)
+            if model_decision.intent in MODEL_PROTECTED_INTENTS:
+                return IntentDecision(
+                    intent="unknown",
+                    confidence=model_decision.confidence,
+                    reason_short="Model requested protected account route",
+                    source="fallback",
+                )
             if model_decision.confidence < 0.7:
                 return IntentDecision(
                     intent="unknown",

@@ -162,6 +162,22 @@ def test_model_can_route_program_history_as_typed_intent() -> None:
     assert decision.source == "model"
 
 
+def test_model_cannot_route_into_account_security_flows() -> None:
+    for protected_intent in ("account", "register", "login", "memory_reset"):
+        decision = decide_intent(
+            "Natuerliche Nachricht",
+            model_runner=lambda _prompt, _schema, intent=protected_intent: {
+                "intent": intent,
+                "confidence": 0.99,
+                "reason_short": "attempted protected route",
+            },
+        )
+
+        assert decision.intent == "unknown"
+        assert decision.destination == "none"
+        assert decision.source == "fallback"
+
+
 def test_model_decision_source_is_orchestrator_provenance() -> None:
     def runner(_prompt, schema):
         if schema is IntentDecision:
