@@ -140,7 +140,7 @@ def test_runtime_status_admin_checks_reuse_status_secret_provider(monkeypatch, t
     assert seen_history_providers == [provider]
 
 
-def test_runtime_status_secret_provider_uses_runtime_retry_policy(monkeypatch) -> None:
+def test_runtime_status_secret_provider_is_fail_fast(monkeypatch) -> None:
     bot = importlib.import_module("TeeBotus.bot")
     monkeypatch.setenv("TEEBOTUS_SECRET_TOOL_LOOKUP_RETRIES", "2")
     monkeypatch.setenv("TEEBOTUS_SECRET_TOOL_LOOKUP_RETRY_DELAY_SECONDS", "0.25")
@@ -149,9 +149,9 @@ def test_runtime_status_secret_provider_uses_runtime_retry_policy(monkeypatch) -
     provider = bot._runtime_status_secret_provider()
 
     assert provider.create_if_missing is False
-    assert provider.lookup_retries == 2
-    assert provider.lookup_retry_delay_seconds == 0.25
-    assert provider.timeout_seconds == 4.0
+    assert provider.lookup_retries == 0
+    assert provider.lookup_retry_delay_seconds == 0.0
+    assert provider.timeout_seconds == bot.RUNTIME_STATUS_SECRET_TOOL_TIMEOUT_SECONDS
 
 
 def test_core_status_secret_provider_uses_runtime_retry_policy(monkeypatch) -> None:

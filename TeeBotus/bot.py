@@ -36,6 +36,7 @@ ALLOW_BROKEN_ACCOUNT_MEMORY_START_ENV = "TEEBOTUS_ALLOW_BROKEN_ACCOUNT_MEMORY_ST
 LOCAL_OLLAMA_OFFLOAD_ENV = "TEEBOTUS_LLM_OFFLOAD_LOCAL_OLLAMA"
 LOCAL_OLLAMA_OFFLOAD_PROFILE_ENV = "TEEBOTUS_LLM_OFFLOAD_LOCAL_OLLAMA_PROFILE"
 LOCAL_OLLAMA_OFFLOAD_DEFAULT_PROFILE = "hf_pool_default"
+RUNTIME_STATUS_SECRET_TOOL_TIMEOUT_SECONDS = 1.0
 _COMPAT_EXPORT_MODULES = (
     _TELEGRAM_MODULE,
     "TeeBotus.core.youtube",
@@ -2334,10 +2335,15 @@ def _account_storage_preflight_broken_lines(config: Any) -> tuple[str, ...]:
 
 
 def _runtime_status_secret_provider() -> object:
-    """Share one read-only Secret Service cache across one status/preflight pass."""
-    from TeeBotus.runtime.accounts import runtime_secret_provider
+    """Share one fail-fast Secret Service cache across one status pass."""
+    from TeeBotus.runtime.accounts import SecretToolInstanceSecretProvider
 
-    return runtime_secret_provider()
+    return SecretToolInstanceSecretProvider(
+        create_if_missing=False,
+        lookup_retries=0,
+        lookup_retry_delay_seconds=0.0,
+        timeout_seconds=RUNTIME_STATUS_SECRET_TOOL_TIMEOUT_SECONDS,
+    )
 
 
 def _account_storage_preflight_instance_names(config: Any) -> tuple[str, ...]:
