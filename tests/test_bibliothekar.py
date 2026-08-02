@@ -1438,6 +1438,67 @@ def test_haystack_rebuild_fails_closed_when_stale_documents_cannot_be_deleted(tm
     assert [document.id for document in document_store.documents] == ["stale-own-chunk"]
 
 
+def test_haystack_cleanup_does_not_retry_internal_delete_typeerror(tmp_path):
+    class RuntimeTypeErrorDeleteStore:
+        def __init__(self):
+            self.delete_attempts = 0
+            self.documents = [
+                FakeDocument(
+                    content="Veraltete Quelle",
+                    id="stale-own-chunk",
+                    meta={"chunk_id": "stale-own-chunk", "instance_name": "Depressionsbot"},
+                )
+            ]
+
+        def filter_documents(self, **_kwargs):
+            return list(self.documents)
+
+        def delete_documents(self, document_ids=None):
+            self.delete_attempts += 1
+            raise TypeError("internal qdrant delete failure")
+
+    document_store = RuntimeTypeErrorDeleteStore()
+    backend = HaystackBibliothekarBackend(instance_name="Depressionsbot", instances_dir=tmp_path / "instances")
+
+    try:
+        backend._delete_stale_documents(document_store, current_ids=set())
+    except TypeError as exc:
+        assert str(exc) == "internal qdrant delete failure"
+    else:
+        raise AssertionError("internal delete failure must remain observable")
+
+    assert document_store.delete_attempts == 1
+
+
+def test_haystack_cleanup_supports_positional_only_delete_signature(tmp_path):
+    class PositionalDeleteStore:
+        def __init__(self):
+            self.delete_attempts = 0
+            self.deleted_ids = []
+            self.documents = [
+                FakeDocument(
+                    content="Veraltete Quelle",
+                    id="stale-own-chunk",
+                    meta={"chunk_id": "stale-own-chunk", "instance_name": "Depressionsbot"},
+                )
+            ]
+
+        def filter_documents(self, **_kwargs):
+            return list(self.documents)
+
+        def delete_documents(self, document_ids, /):
+            self.delete_attempts += 1
+            self.deleted_ids.extend(document_ids)
+
+    document_store = PositionalDeleteStore()
+    backend = HaystackBibliothekarBackend(instance_name="Depressionsbot", instances_dir=tmp_path / "instances")
+
+    backend._delete_stale_documents(document_store, current_ids=set())
+
+    assert document_store.delete_attempts == 1
+    assert document_store.deleted_ids == ["stale-own-chunk"]
+
+
 def test_haystack_backend_rebuild_removes_stale_chunks_when_instance_filter_returns_empty(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

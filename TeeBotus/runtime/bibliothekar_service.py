@@ -361,11 +361,26 @@ class HaystackBibliothekarBackend:
         if not stale_ids:
             return
         try:
-            document_store.delete_documents(document_ids=stale_ids)
+            delete_documents = document_store.delete_documents
         except AttributeError as exc:
             raise RuntimeError("document store cannot delete stale documents") from exc
-        except TypeError:
-            document_store.delete_documents(stale_ids)
+        try:
+            parameters = inspect.signature(delete_documents).parameters.values()
+        except (TypeError, ValueError):
+            accepts_document_ids = True
+        else:
+            accepts_document_ids = any(
+                parameter.kind is inspect.Parameter.VAR_KEYWORD
+                or (
+                    parameter.name == "document_ids"
+                    and parameter.kind in {inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY}
+                )
+                for parameter in parameters
+            )
+        if accepts_document_ids:
+            delete_documents(document_ids=stale_ids)
+        else:
+            delete_documents(stale_ids)
 
     def _existing_documents_for_cleanup(self, document_store: Any) -> list[Any]:
         try:
