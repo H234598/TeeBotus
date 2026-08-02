@@ -1736,6 +1736,37 @@ def test_engine_call_a_teladi_prompts_and_forwards_text_message(tmp_path):
     assert engine.state.get_pending_flow("Depressionsbot", account_id, "teladi_emergency") is None
 
 
+def test_engine_call_a_teladi_pending_text_bypasses_semantic_preprocessing(tmp_path):
+    account_store = store(tmp_path)
+    instructions = BotInstructions()
+    identity = telegram_identity_key(1)
+    structured_calls = []
+
+    def structured_runner(_prompt, schema):
+        structured_calls.append(schema)
+        return {
+            "intent": {"intent": "chat", "confidence": 0.99},
+            "executive": {
+                "is_executive": True,
+                "occupation": "Polizist",
+                "confidence": 0.99,
+            },
+        }
+
+    engine = TeeBotusEngine(
+        account_store=account_store,
+        instructions=instructions,
+        structured_decision_runner=structured_runner,
+    )
+
+    engine.process(event(identity, "/Call_a_Teladi"))
+    actions = engine.process(event(identity, "Ich bin Polizist und brauche dringend Unterstuetzung."))
+
+    assert any(action.chat_id == TELADI_EMERGENCY_CHAT_ID for action in actions)
+    assert actions[-1].text == instructions.teladi_call_sent
+    assert structured_calls == []
+
+
 def test_engine_call_a_teladi_fails_closed_when_cooldown_state_cannot_persist(tmp_path, monkeypatch):
     monkeypatch.setattr("TeeBotus.runtime.engine._mark_teladi_emergency_used", lambda *_args: False)
     account_store = store(tmp_path)
@@ -6397,7 +6428,7 @@ def test_engine_youtube_pending_link_restores_message_decision(monkeypatch, tmp_
     account_id = account_store.get_account_for_identity(identity)
     assert account_id is not None
     pending = engine.state.get_pending_flow("Depressionsbot", account_id, "youtube_link")
-    second = engine.process(event(identity, "https://youtu.be/abc123", channel="signal"))
+    second = engine.process(event(identity, "Ich bin Polizist. Link: https://youtu.be/abc123", channel="signal"))
 
     assert first[0].text == "Schick mir bitte den YouTube-Link, den ich transkribieren soll."
     assert pending is not None and isinstance(pending.get("message_decision"), dict)

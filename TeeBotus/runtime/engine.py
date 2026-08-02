@@ -475,6 +475,21 @@ class TeeBotusEngine:
                     self._route_to_llm_actions(event, result.account_id, str(pending_route_to.get("target") or ""), text, instructions),
                     handled=True,
                 )
+        try:
+            instructions = self._current_instructions()
+        except Exception:  # noqa: BLE001 - one config read must not escape the message loop.
+            LOGGER.exception("Bot instructions lookup failed instance=%s account=%s", event.instance, result.account_id)
+            return EngineResult(
+                result.account_id,
+                [SendText(event.chat_id, INSTRUCTIONS_STATE_ERROR, track=False)],
+                handled=True,
+            )
+        teladi_pending_actions = self._pending_teladi_emergency_actions(event, result.account_id, instructions)
+        if teladi_pending_actions is not None:
+            return EngineResult(result.account_id, teladi_pending_actions, handled=True)
+        youtube_pending_actions = self._pending_youtube_actions(event, result.account_id, instructions)
+        if youtube_pending_actions is not None:
+            return EngineResult(result.account_id, youtube_pending_actions, handled=True)
 
         message_decision: MessageDecision | None = None
         message_decision_resolved = False
@@ -576,18 +591,6 @@ class TeeBotusEngine:
                 dialect_update = None
             if dialect_update is not None and dialect_update.reply_text:
                 return EngineResult(result.account_id, [SendText(event.chat_id, dialect_update.reply_text, track=False)], handled=True)
-        try:
-            instructions = self._current_instructions()
-        except Exception:  # noqa: BLE001 - one config read must not escape the message loop.
-            LOGGER.exception("Bot instructions lookup failed instance=%s account=%s", event.instance, result.account_id)
-            return EngineResult(
-                result.account_id,
-                [SendText(event.chat_id, INSTRUCTIONS_STATE_ERROR, track=False)],
-                handled=True,
-            )
-        teladi_pending_actions = self._pending_teladi_emergency_actions(event, result.account_id, instructions)
-        if teladi_pending_actions is not None:
-            return EngineResult(result.account_id, teladi_pending_actions, handled=True)
         if command in TELADI_EMERGENCY_COMMANDS:
             return EngineResult(result.account_id, self._start_teladi_emergency_actions(event, result.account_id, instructions), handled=True)
         if command == "/ping":
@@ -665,9 +668,6 @@ class TeeBotusEngine:
         notification_response = maybe_handle_notification_loudness_response(event.with_account(result.account_id), self.account_store, result.account_id)
         if notification_response is not None:
             return EngineResult(result.account_id, list(notification_response), handled=True)
-        youtube_pending_actions = self._pending_youtube_actions(event, result.account_id, instructions)
-        if youtube_pending_actions is not None:
-            return EngineResult(result.account_id, youtube_pending_actions, handled=True)
         classic_reminder_intent = parse_reminder_intent(text)
         if is_semantic_reminder_candidate(text, classic_intent=classic_reminder_intent):
             resolve_message_decision()
