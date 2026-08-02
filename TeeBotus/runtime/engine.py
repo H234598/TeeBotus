@@ -695,34 +695,35 @@ class TeeBotusEngine:
             return EngineResult(result.account_id, self._youtube_transcript_actions(event, result.account_id, instructions), handled=True)
         if not _event_is_addressed_to_bot(event.with_account(result.account_id), command, self._bot_address_names_for_event(event.with_account(result.account_id))):
             return EngineResult(result.account_id, [], handled=False)
-        if _has_youtube_transcript_intent(text):
-            return EngineResult(result.account_id, self._youtube_transcript_actions(event, result.account_id, instructions), handled=True)
         route_decision: IntentDecision | None = None
-        if is_program_history_candidate(text) and self.structured_decision_runner is not None:
+        youtube_candidate = _has_youtube_transcript_intent(text)
+        history_candidate = is_program_history_candidate(text)
+        if self.structured_decision_runner is not None and (youtube_candidate or history_candidate):
             try:
                 route_decision = decide_intent(text, model_runner=self.structured_decision_runner)
             except Exception as exc:  # noqa: BLE001 - optional semantic routing must fall through to normal chat.
                 LOGGER.warning(
-                    "Program history decision unavailable instance=%s account=%s error=%s",
+                    "Semantic route decision unavailable instance=%s account=%s error=%s",
                     event.instance,
                     result.account_id,
                     type(exc).__name__,
                 )
-            else:
-                if route_decision.intent == "program_history":
-                    history_text = build_program_history_reply(self.project_root)
-                    return EngineResult(
-                        result.account_id,
-                        [
-                            SendText(
-                                event.chat_id,
-                                history_text,
-                                text_mode="html",
-                                formatted_text=build_program_history_reply_html(history_text),
-                            )
-                        ],
-                        handled=True,
+        if youtube_candidate and (route_decision is None or route_decision.intent == "youtube_transcript"):
+            return EngineResult(result.account_id, self._youtube_transcript_actions(event, result.account_id, instructions), handled=True)
+        if route_decision is not None and route_decision.intent == "program_history":
+            history_text = build_program_history_reply(self.project_root)
+            return EngineResult(
+                result.account_id,
+                [
+                    SendText(
+                        event.chat_id,
+                        history_text,
+                        text_mode="html",
+                        formatted_text=build_program_history_reply_html(history_text),
                     )
+                ],
+                handled=True,
+            )
         include_admin_help = is_admin_help_request(text) and self._account_is_help_admin(event.instance, result.account_id)
         try:
             reply = build_reply(

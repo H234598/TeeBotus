@@ -6114,6 +6114,31 @@ def test_engine_youtube_transcript_freeform_phrases_request_link(tmp_path, text)
     assert actions[0].text == "Schick mir bitte den YouTube-Link, den ich transkribieren soll."
 
 
+def test_engine_youtube_free_text_uses_typed_route_when_available(monkeypatch, tmp_path):
+    calls = []
+
+    monkeypatch.setattr(
+        "TeeBotus.runtime.engine.transcribe_youtube_video",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("chat route must not transcribe")),
+    )
+
+    def decision_runner(prompt, schema):
+        calls.append((prompt, schema))
+        return {"intent": "chat", "confidence": 0.96, "reason_short": "discussion, not a request"}
+
+    engine = TeeBotusEngine(
+        account_store=store(tmp_path),
+        instructions=BotInstructions(),
+        structured_decision_runner=decision_runner,
+    )
+
+    actions = engine.process(event(telegram_identity_key(1), "transcribiere dieses Video:"))
+
+    assert actions
+    assert "YouTube-Link" not in actions[0].text
+    assert [schema for _prompt, schema in calls] == [IntentDecision]
+
+
 def test_youtube_transcript_intent_does_not_trigger_on_plain_transcript_noun():
     assert _has_youtube_transcript_intent("das Transkript ist gut, danke") is False
     assert _has_youtube_transcript_intent("ich lese das Transcript nachher") is False
