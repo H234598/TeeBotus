@@ -27,6 +27,7 @@ def test_render_teebotus_systemd_unit_uses_venv_python_when_present(tmp_path: Pa
     venv_python = tmp_path / ".venv" / "bin" / "python"
     venv_python.parent.mkdir(parents=True)
     venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+    venv_python.chmod(0o755)
 
     unit = render_teebotus_systemd_unit(repo_root=tmp_path)
 
@@ -38,15 +39,33 @@ def test_render_teebotus_systemd_unit_prefers_python313_venv_when_present(tmp_pa
     legacy_venv_python = tmp_path / ".venv" / "bin" / "python"
     legacy_venv_python.parent.mkdir(parents=True)
     legacy_venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+    legacy_venv_python.chmod(0o755)
     py313_venv_python = tmp_path / ".venv-py313" / "bin" / "python"
     py313_venv_python.parent.mkdir(parents=True)
     py313_venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+    py313_venv_python.chmod(0o755)
 
     unit = render_teebotus_systemd_unit(repo_root=tmp_path)
 
     assert f"ExecStart={py313_venv_python.resolve()} -m TeeBotus --all --channels telegram,signal" in unit.service_text
     assert f"ExecStartPre={py313_venv_python.resolve()} -m TeeBotus.systemd --check-env-file {tmp_path.resolve() / '.env'}" in unit.service_text
     assert str(legacy_venv_python.resolve()) not in unit.service_text
+
+
+def test_render_teebotus_systemd_unit_skips_nonexecutable_python313_venv(tmp_path: Path) -> None:
+    legacy_venv_python = tmp_path / ".venv" / "bin" / "python"
+    legacy_venv_python.parent.mkdir(parents=True)
+    legacy_venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+    legacy_venv_python.chmod(0o755)
+    py313_venv_python = tmp_path / ".venv-py313" / "bin" / "python"
+    py313_venv_python.parent.mkdir(parents=True)
+    py313_venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+    py313_venv_python.chmod(0o644)
+
+    unit = render_teebotus_systemd_unit(repo_root=tmp_path)
+
+    assert f"ExecStart={legacy_venv_python.resolve()} -m TeeBotus" in unit.service_text
+    assert str(py313_venv_python.resolve()) not in unit.service_text
 
 
 def test_render_teebotus_systemd_unit_keeps_bare_python_executable_on_path(tmp_path: Path) -> None:

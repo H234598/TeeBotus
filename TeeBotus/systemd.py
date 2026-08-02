@@ -137,7 +137,7 @@ def _python_path(repo_root: Path, value: str) -> Path | str:
         return _absolute_without_symlink_resolution(path if path.is_absolute() else repo_root / path)
     for venv_name in (".venv-py313", ".venv"):
         venv_python = repo_root / venv_name / "bin" / "python"
-        if venv_python.exists():
+        if venv_python.is_file() and os.access(venv_python, os.X_OK):
             return _absolute_without_symlink_resolution(venv_python)
     return Path("python3")
 
