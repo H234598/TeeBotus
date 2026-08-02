@@ -50,7 +50,7 @@ def decide_intent(text: str, *, model_runner: ModelRunner | None = None) -> Inte
                     source="fallback",
                 )
             return model_decision.model_copy(update={"source": "model"})
-        except (TypeError, ValueError, ValidationError, json.JSONDecodeError):
+        except Exception:  # noqa: BLE001 - optional semantic routing must preserve deterministic fallbacks.
             pass
     if _has_youtube_transcript_intent(value):
         return IntentDecision(intent="youtube_transcript", confidence=0.93, reason_short="YouTube transcript wording", source="classic")

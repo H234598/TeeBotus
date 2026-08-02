@@ -74,6 +74,16 @@ def test_intent_model_prompt_is_bounded_and_keeps_message_edges() -> None:
     assert "END-ROUTE" in prompts[0]
 
 
+def test_intent_runner_failure_uses_classic_semantic_fallback() -> None:
+    def failing_runner(_prompt, _schema):
+        raise RuntimeError("local classifier unavailable")
+
+    decision = decide_intent("Erinnere mich morgen um 9 an den Zahnarzt", model_runner=failing_runner)
+
+    assert decision.intent == "reminder"
+    assert decision.source == "classic"
+
+
 def test_classic_registration_and_reminder_intents_are_detected_before_model() -> None:
     assert decide_intent("/login").intent == "login"
     reminder = decide_intent("Erinnere mich morgen um 9 an den Zahnarzt")

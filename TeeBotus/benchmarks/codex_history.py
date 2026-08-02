@@ -23,13 +23,15 @@ def benchmark_codex_history_collector_timer_render(*, iterations: int) -> Benchm
     render_count = max(1, int(iterations or 0))
     with tempfile.TemporaryDirectory(prefix="teebotus-bench-codex-timer-") as tmp:
         root = Path(tmp)
+        repo_root = root / "repo"
+        repo_root.mkdir()
         latest: Any = None
 
         def _render() -> None:
             nonlocal latest
             for _ in range(render_count):
                 latest = render_codex_history_collector_timer_units(
-                    repo_root=root / "repo",
+                    repo_root=repo_root,
                     run_user="",
                     sessions_roots=(root / "sessions",),
                     interval="5min",
