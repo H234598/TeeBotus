@@ -1003,6 +1003,56 @@ def test_artifact_ingest_reports_backend_sync_failure_after_local_success(tmp_pa
     assert "Lokal dauerhaft" in store.select("dauerhaft gespeicherte Quelle").prompt_text
 
 
+def test_haystack_search_uses_local_store_after_backend_sync_failure(tmp_path):
+    class ToggleWriteDocumentStore(FakeDocumentStore):
+        fail_writes = False
+
+        def write_documents(self, documents, **kwargs):
+            if self.fail_writes:
+                raise RuntimeError("qdrant unavailable")
+            super().write_documents(documents, **kwargs)
+
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    store.library_dir.mkdir(parents=True)
+    (store.library_dir / "old.txt").write_text("Veraltete entfernte Quelle.", encoding="utf-8")
+    store.rebuild()
+    document_store = ToggleWriteDocumentStore()
+    backend = HaystackBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+        fallback_store=store,
+        document_store_factory=lambda: document_store,
+        document_class=FakeDocument,
+    )
+    service = BibliothekarService(backend)
+    backend.rebuild()
+    document_store.fail_writes = True
+
+    try:
+        service.ingest_markdown_artifact(
+            "# Recherche\n\nLokal dauerhaft gespeicherte neue Quelle.",
+            metadata={"title": "Neue Recherche", "license": "private-generated-reference"},
+        )
+    except bibliothekar_service_module.BibliothekarSyncError:
+        pass
+    else:
+        raise AssertionError("backend sync failure must remain observable")
+    peer_backend = HaystackBibliothekarBackend(
+        instance_name="Depressionsbot",
+        instances_dir=tmp_path / "instances",
+        fallback_store=store,
+        document_store_factory=lambda: document_store,
+        document_class=FakeDocument,
+    )
+
+    selection = peer_backend.search(BibliothekarQuery(text="dauerhaft gespeicherte neue Quelle", max_chunks=3))
+
+    assert "Lokal dauerhaft gespeicherte neue Quelle" in selection.prompt_text
+    document_store.fail_writes = False
+    peer_backend.sync_current()
+    assert backend._sync_state.dirty is False
+
+
 def test_haystack_sync_serializes_snapshot_capture_and_backend_write(tmp_path, monkeypatch):
     store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
     library_dir = store.library_dir

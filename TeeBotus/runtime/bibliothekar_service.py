@@ -28,8 +28,16 @@ DEFAULT_BIBLIOTHEKAR_COLLECTION = QDRANT_BIBLIOTHEKAR_COLLECTION
 DEFAULT_QDRANT_URL = "http://127.0.0.1:6333"
 LOCAL_QDRANT_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _HAYSTACK_DUPLICATE_POLICY_OVERWRITE: Any | None = None
-_HAYSTACK_SYNC_LOCKS: dict[tuple[str, str, str], Any] = {}
-_HAYSTACK_SYNC_LOCKS_GUARD = threading.Lock()
+
+
+class _HaystackSyncState:
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.dirty = False
+
+
+_HAYSTACK_SYNC_STATES: dict[tuple[str, str, str], _HaystackSyncState] = {}
+_HAYSTACK_SYNC_STATES_GUARD = threading.Lock()
 REQUIRED_CITATION_CHUNK_FIELDS = (
     "chunk_id",
     "source_id",
@@ -186,11 +194,16 @@ class HaystackBibliothekarBackend:
         self._document_class = document_class
         self._document_store_cache: Any | None = None
         sync_lock_key = (str(self.fallback_store.library_dir.resolve()), self.qdrant_url, self.collection)
-        with _HAYSTACK_SYNC_LOCKS_GUARD:
-            self._sync_lock = _HAYSTACK_SYNC_LOCKS.setdefault(sync_lock_key, threading.RLock())
+        with _HAYSTACK_SYNC_STATES_GUARD:
+            self._sync_state = _HAYSTACK_SYNC_STATES.setdefault(sync_lock_key, _HaystackSyncState())
+        self._sync_lock = self._sync_state.lock
 
     def search(self, query: BibliothekarQuery) -> BibliothekarSelection:
         local_backend = LocalBibliothekarBackend(self.fallback_store)
+        with self._sync_lock:
+            sync_dirty = self._sync_state.dirty
+        if sync_dirty:
+            return local_backend.search(query)
         if not self.available:
             return local_backend.search(query)
         try:
@@ -216,13 +229,25 @@ class HaystackBibliothekarBackend:
 
     def rebuild(self) -> dict[str, Any]:
         with self._sync_lock:
-            index, chunks = self.fallback_store.rebuild_snapshot()
-            return self._sync_snapshot(index, chunks)
+            try:
+                index, chunks = self.fallback_store.rebuild_snapshot()
+                synced = self._sync_snapshot(index, chunks)
+            except Exception:
+                self._sync_state.dirty = True
+                raise
+            self._sync_state.dirty = False
+            return synced
 
     def sync_current(self) -> dict[str, Any]:
         with self._sync_lock:
-            index, chunks = self.fallback_store.read_snapshot()
-            return self._sync_snapshot(index, chunks)
+            try:
+                index, chunks = self.fallback_store.read_snapshot()
+                synced = self._sync_snapshot(index, chunks)
+            except Exception:
+                self._sync_state.dirty = True
+                raise
+            self._sync_state.dirty = False
+            return synced
 
     def _sync_snapshot(self, index: dict[str, Any], chunks: list[dict[str, Any]]) -> dict[str, Any]:
         if not self.available:
