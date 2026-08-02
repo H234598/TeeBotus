@@ -3,7 +3,9 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import heapq
 import html
+import itertools
 import json
 import logging
 import os
@@ -307,8 +309,8 @@ class BibliothekarStore:
             index = _read_json(self.index_path)
             if not isinstance(index, dict) or not int(index.get("chunk_count") or 0):
                 return BibliothekarSelection("", ())
-            chunks = [chunk for chunk in _read_chunks(self.chunks_path) if _chunk_has_required_citation_metadata(chunk)]
-            selected = _rank_chunks(chunks, query_text)[:max_chunks]
+            chunks = (chunk for chunk in _iter_chunks(self.chunks_path) if _chunk_has_required_citation_metadata(chunk))
+            selected = _rank_chunks(chunks, query_text, limit=max_chunks)
             prompt_items: list[dict[str, Any]] = []
             selected_ids: list[str] = []
             for chunk in selected:
@@ -984,10 +986,17 @@ def _chunk_text(text: str, *, target_chars: int = 1600, overlap_chars: int = 180
     return chunks
 
 
-def _rank_chunks(chunks: list[dict[str, Any]], query_text: str) -> list[dict[str, Any]]:
+def _rank_chunks(
+    chunks: Iterable[dict[str, Any]],
+    query_text: str,
+    *,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    if limit is not None and limit < 1:
+        return []
     query_keywords = set(_keywords(query_text, limit=32))
     if not query_keywords:
-        return chunks[:]
+        return list(chunks) if limit is None else list(itertools.islice(chunks, limit))
 
     def score(chunk: dict[str, Any]) -> tuple[int, int]:
         topics = set(str(topic) for topic in chunk.get("topics", []) if isinstance(topic, str))
@@ -996,8 +1005,18 @@ def _rank_chunks(chunks: list[dict[str, Any]], query_text: str) -> list[dict[str
         text_hits = sum(1 for keyword in query_keywords if keyword in text)
         return topic_hits * 4 + text_hits, topic_hits
 
-    ranked = sorted(chunks, key=score, reverse=True)
-    return [chunk for chunk in ranked if score(chunk)[0] > 0] or ranked
+    scored = ((score(chunk), -position, chunk) for position, chunk in enumerate(chunks))
+
+    def item_key(item: tuple[tuple[int, int], int, dict[str, Any]]) -> tuple[tuple[int, int], int]:
+        return item[0], item[1]
+
+    ranked_items = (
+        sorted(scored, key=item_key, reverse=True)
+        if limit is None
+        else heapq.nlargest(limit, scored, key=item_key)
+    )
+    matching = [chunk for chunk_score, _position, chunk in ranked_items if chunk_score[0] > 0]
+    return matching or [chunk for _chunk_score, _position, chunk in ranked_items]
 
 
 def _chunk_prompt_item(chunk: dict[str, Any], *, max_quote_chars: int) -> dict[str, Any]:
@@ -1152,8 +1171,7 @@ def _chunk_store_is_stale(index: dict[str, Any], chunks_path: Path) -> bool:
         return True
 
 
-def _read_chunks(path: Path) -> list[dict[str, Any]]:
-    chunks: list[dict[str, Any]] = []
+def _iter_chunks(path: Path) -> Iterator[dict[str, Any]]:
     try:
         with _open_regular_file_nofollow(path) as (source, _source_stat):
             for line in source:
@@ -1162,10 +1180,13 @@ def _read_chunks(path: Path) -> list[dict[str, Any]]:
                 except json.JSONDecodeError:
                     continue
                 if isinstance(payload, dict):
-                    chunks.append(payload)
+                    yield payload
     except OSError:
-        return []
-    return chunks
+        return
+
+
+def _read_chunks(path: Path) -> list[dict[str, Any]]:
+    return list(_iter_chunks(path))
 
 
 def _chunk_has_required_citation_metadata(chunk: dict[str, Any]) -> bool:

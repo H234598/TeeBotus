@@ -61,6 +61,29 @@ def test_bibliothekar_indexes_txt_epub_docx_and_retrieves_cited_chunks(tmp_path)
     assert "genaue Quelle" in " ".join(payload["citation_rules"])
 
 
+def test_bibliothekar_select_streams_ranked_chunk_candidates(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "notes.txt").write_text("Needle source text.", encoding="utf-8")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    store.rebuild()
+    seed_chunk = store.read_chunks()[0]
+
+    def iter_chunks(_path):
+        for index in range(100):
+            yield {**seed_chunk, "chunk_id": f"chunk-{index}", "text": f"Needle candidate {index}"}
+
+    def reject_materialized_read(_path):
+        raise AssertionError("select must not materialize the complete chunk store")
+
+    monkeypatch.setattr(bibliothekar_module, "_iter_chunks", iter_chunks, raising=False)
+    monkeypatch.setattr(bibliothekar_module, "_read_chunks", reject_materialized_read)
+
+    selection = store.select("needle", max_chunks=3)
+
+    assert selection.selected_ids == ("chunk-0", "chunk-1", "chunk-2")
+
+
 def test_bibliothekar_rebuild_rejects_epub_text_beyond_archive_budget(tmp_path, monkeypatch):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
