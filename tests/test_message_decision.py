@@ -66,6 +66,24 @@ def test_message_decision_runner_failure_keeps_classic_route_fallback() -> None:
     assert decision.memory is None
 
 
+def test_message_decision_revalidates_facets_after_low_confidence_intent_downgrade() -> None:
+    decision = decide_message(
+        "Kannst du mich spaeter anstupsen?",
+        model_runner=lambda _prompt, _schema: {
+            "intent": {"intent": "reminder", "confidence": 0.69},
+            "reminder": {
+                "should_create": True,
+                "text": "Termin",
+                "datetime_iso": "2030-01-01T09:00:00+01:00",
+                "confidence": 0.99,
+            },
+        },
+    )
+
+    assert decision.intent.destination == "none"
+    assert decision.reminder is None
+
+
 def test_message_decision_discards_reminder_action_for_another_destination() -> None:
     decision = MessageDecision.model_validate(
         {

@@ -3522,8 +3522,9 @@ def test_engine_typed_reminder_route_without_facet_asks_for_required_fields(tmp_
     [
         {"intent": "chat", "confidence": 0.97},
         {"intent": "reminder", "requires_clarification": True, "confidence": 0.97},
+        {"intent": "reminder", "confidence": 0.69},
     ],
-    ids=["chat-destination", "clarification-required"],
+    ids=["chat-destination", "clarification-required", "low-confidence-downgrade"],
 )
 def test_engine_does_not_queue_unauthorized_reminder_facet(tmp_path, monkeypatch, intent):
     monkeypatch.setenv("TEEBOTUS_PROACTIVE_AGENT_INSTANCES", "Depressionsbot")

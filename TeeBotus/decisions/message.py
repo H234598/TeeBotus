@@ -34,11 +34,9 @@ def decide_message(
         decision = parse_message_decision(payload)
     except Exception:  # noqa: BLE001 - one optional preflight must preserve deterministic fallbacks.
         return _fallback(value)
-    return decision.model_copy(
-        update={
-            "intent": normalize_model_intent_decision(decision.intent, source_text=value),
-        }
-    )
+    normalized_payload = decision.model_dump(mode="python")
+    normalized_payload["intent"] = normalize_model_intent_decision(decision.intent, source_text=value).model_dump(mode="python")
+    return parse_message_decision(normalized_payload)
 
 
 def parse_message_decision(payload: object) -> MessageDecision:
