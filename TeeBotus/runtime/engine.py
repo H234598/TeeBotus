@@ -401,6 +401,80 @@ class TeeBotusEngine:
                     handled=True,
                     suppress_notification_loudness_prompt=True,
                 )
+        if result.handled or result.actions:
+            return result
+        try:
+            pending_route_to = self.state.get_pending_flow(
+                event.instance,
+                result.account_id,
+                ROUTE_TO_FLOW,
+                conversation_scope=_pending_flow_conversation_scope(event),
+            )
+        except Exception:  # noqa: BLE001 - route state failures must not abort the message loop.
+            LOGGER.exception("RouteTo pending-state lookup failed instance=%s account=%s", event.instance, result.account_id)
+            return EngineResult(
+                result.account_id,
+                [SendText(event.chat_id, ROUTE_TO_STATE_ERROR, track=False)],
+                handled=True,
+            )
+        if pending_route_to is not None:
+            if command == "/cancel" and _route_to_pending_context_matches(pending_route_to, event):
+                try:
+                    popped_route_to = self.state.pop_pending_flow(
+                        event.instance,
+                        result.account_id,
+                        ROUTE_TO_FLOW,
+                        conversation_scope=_pending_flow_conversation_scope(event),
+                    )
+                except Exception:  # noqa: BLE001 - route state failures must fail closed.
+                    LOGGER.exception("RouteTo pending-state cancellation failed instance=%s account=%s", event.instance, result.account_id)
+                    return EngineResult(
+                        result.account_id,
+                        [SendText(event.chat_id, ROUTE_TO_STATE_ERROR, track=False)],
+                        handled=True,
+                    )
+                if popped_route_to is None:
+                    return EngineResult(
+                        result.account_id,
+                        [SendText(event.chat_id, ROUTE_TO_STATE_ERROR, track=False)],
+                        handled=True,
+                    )
+                return EngineResult(result.account_id, [SendText(event.chat_id, "RouteTo abgebrochen.", track=False)], handled=True)
+            if not command and text and _route_to_pending_context_matches(pending_route_to, event):
+                try:
+                    instructions = self._current_instructions()
+                except Exception:  # noqa: BLE001 - direct route must not consume state without usable instructions.
+                    LOGGER.exception("Bot instructions lookup failed instance=%s account=%s", event.instance, result.account_id)
+                    return EngineResult(
+                        result.account_id,
+                        [SendText(event.chat_id, INSTRUCTIONS_STATE_ERROR, track=False)],
+                        handled=True,
+                    )
+                try:
+                    popped_route_to = self.state.pop_pending_flow(
+                        event.instance,
+                        result.account_id,
+                        ROUTE_TO_FLOW,
+                        conversation_scope=_pending_flow_conversation_scope(event),
+                    )
+                except Exception:  # noqa: BLE001 - route state failures must fail closed.
+                    LOGGER.exception("RouteTo pending-state consumption failed instance=%s account=%s", event.instance, result.account_id)
+                    return EngineResult(
+                        result.account_id,
+                        [SendText(event.chat_id, ROUTE_TO_STATE_ERROR, track=False)],
+                        handled=True,
+                    )
+                if popped_route_to is None:
+                    return EngineResult(
+                        result.account_id,
+                        [SendText(event.chat_id, ROUTE_TO_STATE_ERROR, track=False)],
+                        handled=True,
+                    )
+                return EngineResult(
+                    result.account_id,
+                    self._route_to_llm_actions(event, result.account_id, str(pending_route_to.get("target") or ""), text, instructions),
+                    handled=True,
+                )
 
         message_decision: MessageDecision | None = None
         message_decision_resolved = False
@@ -502,8 +576,6 @@ class TeeBotusEngine:
                 dialect_update = None
             if dialect_update is not None and dialect_update.reply_text:
                 return EngineResult(result.account_id, [SendText(event.chat_id, dialect_update.reply_text, track=False)], handled=True)
-        if result.handled or result.actions:
-            return result
         try:
             instructions = self._current_instructions()
         except Exception:  # noqa: BLE001 - one config read must not escape the message loop.
@@ -539,69 +611,6 @@ class TeeBotusEngine:
                 self._route_to_llm_actions(event, result.account_id, route_to_command.target, route_to_command.prompt, instructions),
                 handled=True,
             )
-        try:
-            pending_route_to = self.state.get_pending_flow(
-                event.instance,
-                result.account_id,
-                ROUTE_TO_FLOW,
-                conversation_scope=_pending_flow_conversation_scope(event),
-            )
-        except Exception:  # noqa: BLE001 - route state failures must not abort the message loop.
-            LOGGER.exception("RouteTo pending-state lookup failed instance=%s account=%s", event.instance, result.account_id)
-            return EngineResult(
-                result.account_id,
-                [SendText(event.chat_id, ROUTE_TO_STATE_ERROR, track=False)],
-                handled=True,
-            )
-        if pending_route_to is not None:
-            if command == "/cancel" and _route_to_pending_context_matches(pending_route_to, event):
-                try:
-                    popped_route_to = self.state.pop_pending_flow(
-                        event.instance,
-                        result.account_id,
-                        ROUTE_TO_FLOW,
-                        conversation_scope=_pending_flow_conversation_scope(event),
-                    )
-                except Exception:  # noqa: BLE001 - route state failures must fail closed.
-                    LOGGER.exception("RouteTo pending-state cancellation failed instance=%s account=%s", event.instance, result.account_id)
-                    return EngineResult(
-                        result.account_id,
-                        [SendText(event.chat_id, ROUTE_TO_STATE_ERROR, track=False)],
-                        handled=True,
-                    )
-                if popped_route_to is None:
-                    return EngineResult(
-                        result.account_id,
-                        [SendText(event.chat_id, ROUTE_TO_STATE_ERROR, track=False)],
-                        handled=True,
-                    )
-                return EngineResult(result.account_id, [SendText(event.chat_id, "RouteTo abgebrochen.", track=False)], handled=True)
-            if not command and text and _route_to_pending_context_matches(pending_route_to, event):
-                try:
-                    popped_route_to = self.state.pop_pending_flow(
-                        event.instance,
-                        result.account_id,
-                        ROUTE_TO_FLOW,
-                        conversation_scope=_pending_flow_conversation_scope(event),
-                    )
-                except Exception:  # noqa: BLE001 - route state failures must fail closed.
-                    LOGGER.exception("RouteTo pending-state consumption failed instance=%s account=%s", event.instance, result.account_id)
-                    return EngineResult(
-                        result.account_id,
-                        [SendText(event.chat_id, ROUTE_TO_STATE_ERROR, track=False)],
-                        handled=True,
-                    )
-                if popped_route_to is None:
-                    return EngineResult(
-                        result.account_id,
-                        [SendText(event.chat_id, ROUTE_TO_STATE_ERROR, track=False)],
-                        handled=True,
-                    )
-                return EngineResult(
-                    result.account_id,
-                    self._route_to_llm_actions(event, result.account_id, str(pending_route_to.get("target") or ""), text, instructions),
-                    handled=True,
-                )
         if command in PROACTIVE_COMMANDS:
             try:
                 actions = handle_proactive_command(event.with_account(result.account_id), self.account_store, result.account_id)

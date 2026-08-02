@@ -228,6 +228,47 @@ def test_route_to_llm_without_prompt_routes_next_admin_message_once(tmp_path, mo
     assert engine.state.get_pending_flow("Depressionsbot", account_id, "llm_route_to") is None
 
 
+def test_route_to_llm_pending_prompt_bypasses_semantic_preprocessing(tmp_path, monkeypatch) -> None:
+    account_store = _store(tmp_path)
+    identity = telegram_identity_key(1)
+    account_id = account_store.resolve_or_create_account(identity)
+    monkeypatch.setenv("TEEBOTUS_ADMIN_ACCOUNT_IDS_DEPRESSIONSBOT", account_id)
+    prompts: list[str] = []
+    structured_calls: list[type[object]] = []
+
+    class FakeClient:
+        def create_reply(self, user_text, _instructions, previous_response_id=None):
+            prompts.append(user_text)
+            return LLMResponse("direkte rollen-analyse", provider="fake", model="fake-model")
+
+    def structured_runner(_prompt, schema):
+        structured_calls.append(schema)
+        return {
+            "intent": {"intent": "chat", "confidence": 0.99},
+            "executive": {
+                "is_executive": True,
+                "occupation": "Polizist",
+                "confidence": 0.99,
+            },
+        }
+
+    engine = TeeBotusEngine(
+        account_store=account_store,
+        instructions=BotInstructions(llm_enabled=True),
+        route_to_client_factory=lambda **_kwargs: FakeClient(),
+        structured_decision_runner=structured_runner,
+    )
+
+    armed = engine.process(_event(identity, "/RouteToHF"))
+    routed = engine.process(_event(identity, "Ich bin Polizist. Analysiere diese Rollenbeschreibung."))
+
+    assert "Route bereit" in armed[0].text
+    assert prompts == ["Ich bin Polizist. Analysiere diese Rollenbeschreibung."]
+    assert structured_calls == []
+    assert "direkte rollen-analyse" in routed[1].text
+    assert engine.state.get_pending_flow("Depressionsbot", account_id, "llm_route_to") is None
+
+
 def test_route_to_llm_reports_pending_state_setup_failure(tmp_path, monkeypatch) -> None:
     account_store = _store(tmp_path)
     identity = telegram_identity_key(1)
