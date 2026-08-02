@@ -3437,6 +3437,33 @@ def test_engine_typed_reminder_route_without_facet_asks_for_required_fields(tmp_
     assert account_store.read_proactive_outbox(account_id) == []
 
 
+def test_engine_does_not_queue_reminder_facet_for_chat_destination(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEEBOTUS_PROACTIVE_AGENT_INSTANCES", "Depressionsbot")
+    account_store = store(tmp_path)
+    identity = telegram_identity_key(1)
+    account_id = account_store.resolve_or_create_account(identity)
+    account_store.update_identity_route(identity, channel="telegram", chat_id="chat-1", chat_type="private", adapter_slot=1)
+
+    def decision_runner(_prompt, schema):
+        assert schema is MessageDecision
+        return {
+            "intent": {"intent": "chat", "confidence": 0.97},
+            "reminder": {
+                "should_create": True,
+                "text": "Termin",
+                "datetime_iso": "2030-01-01T09:00:00+01:00",
+                "confidence": 0.95,
+            },
+        }
+
+    engine = TeeBotusEngine(account_store=account_store, structured_decision_runner=decision_runner)
+
+    actions = engine.process(event(identity, "Kannst du mich spaeter anstupsen?"))
+
+    assert all("Okay, ich erinnere dich" not in action.text for action in actions if isinstance(action, SendText))
+    assert account_store.read_proactive_outbox(account_id) == []
+
+
 def test_engine_natural_reminder_reports_unexpected_backend_failure(tmp_path, monkeypatch):
     monkeypatch.setenv("TEEBOTUS_PROACTIVE_AGENT_INSTANCES", "Depressionsbot")
     account_store = store(tmp_path)

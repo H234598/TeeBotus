@@ -288,6 +288,12 @@ class MessageDecision(BaseModel):
     crisis_location: CrisisLocationDecision | None = None
     memory: MemoryCandidate | None = None
 
+    @model_validator(mode="after")
+    def _require_reminder_destination_for_reminder_action(self) -> "MessageDecision":
+        if self.intent.destination != "reminder_service":
+            self.reminder = None
+        return self
+
 
 class SourceQualityDecision(BaseModel):
     status: Literal["trusted", "usable", "weak", "reject", "needs_review"]
