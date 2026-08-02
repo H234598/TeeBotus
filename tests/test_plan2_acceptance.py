@@ -2999,6 +2999,7 @@ def test_systemd_unit_validation_accepts_teebotus_venv_python(tmp_path: Path) ->
     venv_python = tmp_path / ".venv" / "bin" / "python"
     venv_python.parent.mkdir(parents=True)
     venv_python.write_text("#!/bin/sh\n", encoding="utf-8")
+    venv_python.chmod(0o755)
 
     unit = render_teebotus_systemd_unit(repo_root=tmp_path)
     errors = check_plan2_acceptance._systemd_unit_errors("teebotus-systemd-print", unit.service_text)

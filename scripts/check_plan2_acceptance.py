@@ -164,17 +164,22 @@ PLAN2_TEST_PATTERNS: tuple[str, ...] = (
     "tests/test_adapter_dependency_install.py",
     "tests/test_adapters.py",
     "tests/test_admin_accounts.py",
+    "tests/test_admin_runtime_commands.py",
     "tests/test_async_bridge.py",
+    "tests/test_benchmark_codex_history.py",
+    "tests/test_benchmark_ollama.py",
     "tests/test_bot.py",
     "tests/test_check_proactive_agent.py",
     "tests/test_codex_command.py",
     "tests/test_codex_history.py",
     "tests/test_codex_history_systemd.py",
     "tests/test_crew_pilots.py",
+    "tests/test_crisis_location.py",
     "tests/test_entrypoint_compatibility.py",
     "tests/test_embedding.py",
     "tests/test_engine_identity_flows.py",
     "tests/test_engine_memory_search.py",
+    "tests/test_executive_exclusion.py",
     "tests/test_export.py",
     "tests/test_file_artifacts.py",
     "tests/test_handlers.py",
@@ -197,6 +202,7 @@ PLAN2_TEST_PATTERNS: tuple[str, ...] = (
     "tests/test_python313_runtime_setup.py",
     "tests/test_runtime_state.py",
     "tests/test_runtime_dotenv.py",
+    "tests/test_safe_jokes.py",
     "tests/test_signal_runner.py",
     "tests/test_sqlite_backup_sync.py",
     "tests/test_systemd.py",
@@ -211,6 +217,9 @@ PLAN2_TEST_PATTERNS: tuple[str, ...] = (
     "tests/test_llm_client.py",
     "tests/test_gemini_keyring.py",
     "tests/test_litellm_provider.py",
+    "tests/test_local_recommendation_routing.py",
+    "tests/test_local_recommendations.py",
+    "tests/test_location.py",
     "tests/test_logic_audit_round5.py",
     "tests/test_llm_router.py",
     "tests/test_llm_package.py",
@@ -2301,7 +2310,18 @@ def _systemd_unit_errors(label: str, text: str) -> list[str]:
             if needle not in text:
                 errors.append(message)
         execstart_lines = [line for line in lines if line.startswith("ExecStart=")]
-        if not any("-m TeeBotus --all --channels telegram,signal,matrix" in line for line in execstart_lines):
+        valid_execstart = False
+        for line in execstart_lines:
+            try:
+                argv = shlex.split(line.partition("=")[2])
+                channel_index = argv.index("--channels")
+            except (ValueError, IndexError):
+                continue
+            module_selected = any(argv[index : index + 2] == ["-m", "TeeBotus"] for index in range(len(argv) - 1))
+            if module_selected and "--all" in argv and channel_index + 1 < len(argv) and argv[channel_index + 1] == "telegram,signal":
+                valid_execstart = True
+                break
+        if not valid_execstart:
             errors.append("TeeBotus ExecStart must run the multi-channel bot")
     return errors
 
