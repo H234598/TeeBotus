@@ -41,6 +41,7 @@ DEFAULT_MAX_PROMPT_CHARS = 5000
 DEFAULT_MAX_CHUNKS = 5
 DEFAULT_MAX_QUOTE_CHARS = 900
 MAX_GENERATED_ARTIFACT_BYTES = 2 * 1024 * 1024
+MAX_HARVEST_MANIFEST_LINE_BYTES = 8 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES = 4096
 MAX_ARCHIVE_MEMBER_BYTES = 32 * 1024 * 1024
 MAX_ARCHIVE_TEXT_BYTES = 64 * 1024 * 1024
@@ -719,12 +720,28 @@ def _iter_harvest_manifest_rows(payload: bytes) -> Iterator[dict[str, Any]]:
 
 def _iter_harvest_manifest_stream_rows(source: BinaryIO, digest: Any) -> Iterator[dict[str, Any]]:
     digest_buffer = bytearray()
-    try:
-        for line in source:
-            digest_buffer.extend(line)
-            if len(digest_buffer) >= 1024 * 1024:
+
+    def update_digest(block: bytes) -> None:
+        if len(block) >= 1024 * 1024:
+            if digest_buffer:
                 digest.update(digest_buffer)
                 digest_buffer.clear()
+            digest.update(block)
+            return
+        digest_buffer.extend(block)
+        if len(digest_buffer) >= 1024 * 1024:
+            digest.update(digest_buffer)
+            digest_buffer.clear()
+
+    try:
+        while line := source.readline(MAX_HARVEST_MANIFEST_LINE_BYTES + 1):
+            update_digest(line)
+            if len(line) > MAX_HARVEST_MANIFEST_LINE_BYTES:
+                while line and not line.endswith(b"\n"):
+                    line = source.readline(MAX_HARVEST_MANIFEST_LINE_BYTES + 1)
+                    if line:
+                        update_digest(line)
+                continue
             row = _parse_harvest_manifest_row(line)
             if row is not None:
                 yield row

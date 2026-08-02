@@ -1235,6 +1235,30 @@ def test_bibliothekar_harvest_manifest_parser_releases_accepted_raw_rows(tmp_pat
     assert max(live_counts) <= 3
 
 
+def test_bibliothekar_harvest_manifest_stream_skips_oversized_rows_without_losing_digest(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    manifest_path = library_dir / "harvest_manifest.jsonl"
+    payload = json.dumps({"padding": "x" * 1024}).encode("utf-8") + b"\n{}\n"
+    manifest_path.write_bytes(payload)
+    original_loads = bibliothekar_module.json.loads
+    parsed_sizes = []
+
+    def bounded_loads(value):
+        parsed_sizes.append(len(value))
+        assert len(value) <= 128
+        return original_loads(value)
+
+    monkeypatch.setattr(bibliothekar_module, "MAX_HARVEST_MANIFEST_LINE_BYTES", 128, raising=False)
+    monkeypatch.setattr(bibliothekar_module.json, "loads", bounded_loads)
+
+    metadata, signature = bibliothekar_module._read_harvest_manifest_state(library_dir)
+
+    assert metadata == {}
+    assert parsed_sizes == [3]
+    assert signature["sha256"] == hashlib.sha256(payload).hexdigest()
+
+
 def test_bibliothekar_harvest_manifest_hash_fallback_uses_latest_accepted_review(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     book_dir = library_dir / "books"
