@@ -609,8 +609,68 @@ def test_admin_help_request_shows_admin_section_for_runtime_admin_accounts(tmp_p
     assert "/RouteToOAI <Prompt> - Kurzform fuer OpenAI-Routing." in actions[0].text
     assert "/RouteToHF <Prompt> - Prompt direkt an Hugging Face senden." in actions[0].text
     assert "/RouteToGemini <Prompt> - Prompt direkt an Gemini senden." in actions[0].text
-    assert "/proactive_review - Proactive-Human-Review-Queue verwalten." in actions[0].text
+    assert "/proactive_review - Proactive-Human-Review-Queue anzeigen." in actions[0].text
     assert "/codex_index - Codex-History Index-/Obsidian-Export anstossen." in actions[0].text
+
+
+def test_admin_runtime_command_executes_for_runtime_admin_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEEBOTUS_STATUS_AUTH_CODE", "18hhGfuu3")
+    account_store = store(tmp_path)
+    identity = telegram_identity_key(1)
+    calls = []
+
+    def runner(*, command, project_root, instance_name):
+        calls.append((command, project_root, instance_name))
+        return "Accounts: ok"
+
+    engine = TeeBotusEngine(account_store=account_store, project_root=tmp_path, admin_command_runner=runner)
+
+    forbidden = engine.process(event(identity, "/accounts_report"))
+    engine.process(event(identity, "/admin yes 18hhGfuu3"))
+    allowed = engine.process(event(identity, "/accounts_report"))
+
+    assert [action.text for action in forbidden] == ["Verboten."]
+    assert isinstance(allowed[0], SendTyping)
+    assert allowed[1].text == "Accounts: ok"
+    assert calls == [("/accounts_report", tmp_path, "Depressionsbot")]
+
+
+def test_admin_runtime_command_uses_background_dispatcher_when_available(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEEBOTUS_STATUS_AUTH_CODE", "18hhGfuu3")
+    account_store = store(tmp_path)
+    identity = telegram_identity_key(1)
+    jobs = []
+    dispatches = []
+    runner_calls = []
+
+    class JobRunner:
+        def submit(self, callback):
+            jobs.append(callback)
+
+    def runner(*, command, project_root, instance_name):
+        runner_calls.append((command, project_root, instance_name))
+        return "Accounts: ok"
+
+    engine = TeeBotusEngine(
+        account_store=account_store,
+        project_root=tmp_path,
+        admin_command_runner=runner,
+        youtube_job_runner=JobRunner(),
+        background_action_dispatcher=lambda incoming, actions: dispatches.append((incoming, actions)),
+    )
+    engine.process(event(identity, "/admin yes 18hhGfuu3"))
+
+    immediate = engine.process(event(identity, "/accounts_report"))
+
+    assert isinstance(immediate[0], SendTyping)
+    assert immediate[1].text == "Adminbefehl accounts_report gestartet."
+    assert runner_calls == []
+    assert len(jobs) == 1
+
+    jobs[0]()
+
+    assert runner_calls == [("/accounts_report", tmp_path, "Depressionsbot")]
+    assert dispatches[0][1][0].text == "Accounts: ok"
 
 
 def test_bare_admin_command_is_forbidden(tmp_path, monkeypatch):

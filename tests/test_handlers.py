@@ -52,9 +52,9 @@ class HandlerTests(unittest.TestCase):
         self.assertIn("/RouteToOAI <Prompt> - Kurzform fuer OpenAI-Routing.", reply)
         self.assertIn("/RouteToHF <Prompt> - Prompt direkt an Hugging Face senden.", reply)
         self.assertIn("/RouteToGemini <Prompt> - Prompt direkt an Gemini senden.", reply)
-        self.assertIn("/proactive_review - Proactive-Human-Review-Queue verwalten.", reply)
+        self.assertIn("/proactive_review - Proactive-Human-Review-Queue anzeigen.", reply)
         self.assertIn("/codex_index - Codex-History Index-/Obsidian-Export anstossen.", reply)
-        self.assertIn("/embedding_rebuild - Qdrant-/Embedding-Indizes warten.", reply)
+        self.assertIn("/embedding_rebuild - Qdrant-Usermemory-Index neu aufbauen.", reply)
 
     def test_admin_help_command_for_regular_user_is_forbidden(self) -> None:
         self.assertEqual(build_reply({"text": "/admin-befehle"}), "Verboten.")

@@ -124,6 +124,7 @@ from TeeBotus.runtime.weather_context import update_city_and_weather_context, we
 from TeeBotus.runtime.bibliothekar import BibliothekarStore
 from TeeBotus.runtime.bibliothekar_service import BibliothekarService
 from TeeBotus.runtime.codex_command import execute_codex_admin_command
+from TeeBotus.runtime.admin_commands import ADMIN_RUNTIME_COMMANDS, execute_admin_runtime_command
 from TeeBotus.runtime.working_memory import WorkingMemoryStore
 
 LOGGER = logging.getLogger("TeeBotus.runtime.engine")
@@ -254,6 +255,7 @@ class TeeBotusEngine:
         route_to_client_factory: Callable[..., object | None] | None = None,
         cross_instance_store_factory: Callable[[Path, str], AccountStore] | None = None,
         codex_runner: Callable[..., Any] | None = None,
+        admin_command_runner: Callable[..., str | None] | None = None,
         codex_session_roots: Sequence[str | Path] | None = None,
         codex_executable: str = "codex",
         crisis_location_target: CrisisLocationTarget | None = None,
@@ -279,6 +281,7 @@ class TeeBotusEngine:
         self.route_to_client_factory = route_to_client_factory or build_runtime_text_llm_client
         self.cross_instance_store_factory = cross_instance_store_factory
         self.codex_runner = codex_runner
+        self.admin_command_runner = admin_command_runner or execute_admin_runtime_command
         self.codex_session_roots = codex_session_roots
         self.codex_executable = str(codex_executable or "codex")
         self.crisis_location_target = crisis_location_target or crisis_location_target_from_env(
@@ -486,6 +489,8 @@ class TeeBotusEngine:
             return EngineResult(result.account_id, [SendText(event.chat_id, joke)], handled=True)
         if command == "/codex" and instructions.codex_enabled:
             return EngineResult(result.account_id, self._codex_actions(event, result.account_id, instructions), handled=True)
+        if command in ADMIN_RUNTIME_COMMANDS:
+            return EngineResult(result.account_id, self._admin_runtime_actions(event, result.account_id, command), handled=True)
         route_to_command = parse_route_to_command(text)
         if route_to_command is not None:
             return EngineResult(
@@ -1973,6 +1978,36 @@ class TeeBotusEngine:
         if result.ok:
             return [SendTyping(event.chat_id), SendText(event.chat_id, result.text, track=False)]
         return [SendText(event.chat_id, instructions.codex_usage, track=False)]
+
+    def _admin_runtime_actions(self, event: IncomingEvent, account_id: str, command: str) -> list[OutgoingAction]:
+        if not self._account_is_route_to_admin(event.instance, account_id):
+            return [SendText(event.chat_id, ADMIN_FORBIDDEN_TEXT, track=False)]
+        if self.youtube_job_runner is not None and self.background_action_dispatcher is not None:
+            background_event = event.with_account(account_id)
+            try:
+                self.youtube_job_runner.submit(
+                    lambda: self.background_action_dispatcher(
+                        background_event,
+                        [SendText(event.chat_id, self._execute_admin_runtime_command(event, account_id, command), track=False)],
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 - background queue failures must be user-visible.
+                LOGGER.exception("Admin runtime command queue failed command=%s instance=%s account=%s", command, event.instance, account_id)
+                return [SendText(event.chat_id, f"Adminbefehl konnte nicht gestartet werden: {type(exc).__name__}: {exc}", track=False)]
+            return [SendTyping(event.chat_id), SendText(event.chat_id, f"Adminbefehl {command[1:]} gestartet.", track=False)]
+        return [SendTyping(event.chat_id), SendText(event.chat_id, self._execute_admin_runtime_command(event, account_id, command), track=False)]
+
+    def _execute_admin_runtime_command(self, event: IncomingEvent, account_id: str, command: str) -> str:
+        try:
+            output = self.admin_command_runner(
+                command=command,
+                project_root=self.project_root,
+                instance_name=event.instance,
+            )
+        except Exception as exc:  # noqa: BLE001 - admin subprocess failures must stay inside message processing.
+            LOGGER.exception("Admin runtime command failed command=%s instance=%s account=%s", command, event.instance, account_id)
+            output = f"Adminbefehl fehlgeschlagen: {type(exc).__name__}: {exc}"
+        return output or "Adminbefehl lieferte keinen Output."
 
     def _account_is_route_to_admin(self, instance_name: str, account_id: str) -> bool:
         if not account_id:

@@ -65,7 +65,7 @@ DEFAULT_ADMIN_HELP_LINES = (
     "/RouteToGemini <Prompt> - Prompt direkt an Gemini senden.",
     "/proactive status|on|off|pause|resume - proaktiven Agenten fuer den eigenen Account steuern.",
     "/agent status|on|off|pause|resume - Alias fuer /proactive.",
-    "/dispatch - Codex-History Dispatch-Hilfe anzeigen.",
+    "/dispatch - Codex-History Dispatch trocken pruefen.",
     "/dispatch_dry_run - Codex-History Dispatch trocken pruefen.",
     "/dispatch_senden - Codex-History Dispatch manuell senden.",
     "/codex_report - Codex-History Statusreport erzeugen.",
@@ -74,11 +74,11 @@ DEFAULT_ADMIN_HELP_LINES = (
     "/codex_index - Codex-History Index-/Obsidian-Export anstossen.",
     "/status_auth_report - Admin-/Status-Empfaenger pruefen.",
     "/accounts_report - Account-/Identity-/Store-Report erzeugen.",
-    "/memory_recovery - Memory-Artefakte pruefen oder reparieren.",
-    "/embedding_rebuild - Qdrant-/Embedding-Indizes warten.",
-    "/bibliothekar_status - Bibliothekar-Status und Query-Hilfe anzeigen.",
-    "/benchmarks - Benchmark-Hilfe anzeigen.",
-    "/proactive_review - Proactive-Human-Review-Queue verwalten.",
+    "/memory_recovery - Memory-Artefakte pruefen.",
+    "/embedding_rebuild - Qdrant-Usermemory-Index neu aufbauen.",
+    "/bibliothekar_status - Bibliothekar-Status anzeigen.",
+    "/benchmarks - lokale Quick-Benchmarks starten.",
+    "/proactive_review - Proactive-Human-Review-Queue anzeigen.",
 )
 
 
