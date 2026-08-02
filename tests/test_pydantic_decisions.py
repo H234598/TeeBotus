@@ -56,6 +56,20 @@ def test_classic_registration_and_reminder_intents_are_detected_before_model() -
     assert reminder.source == "classic"
 
 
+def test_natural_language_intent_prefers_typed_model_decision_over_classic_fallback() -> None:
+    calls = []
+
+    def model_runner(prompt, schema):
+        calls.append((prompt, schema))
+        return {"intent": "chat", "confidence": 0.91, "reason_short": "discusses reminders without requesting one"}
+
+    decision = decide_intent("Erinnere mich morgen um 9 an den Zahnarzt", model_runner=model_runner)
+
+    assert decision.intent == "chat"
+    assert decision.source == "model"
+    assert calls and calls[0][1] is IntentDecision
+
+
 def test_unclear_natural_language_can_use_fake_model_runner() -> None:
     calls = []
 

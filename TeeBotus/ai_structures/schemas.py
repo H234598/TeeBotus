@@ -23,6 +23,33 @@ IntentName = Literal[
     "unknown",
 ]
 
+IntentDestination = Literal[
+    "chat",
+    "account_service",
+    "reminder_service",
+    "youtube_service",
+    "bibliothekar",
+    "source_harvester",
+    "program_history",
+    "tool_dispatch",
+    "none",
+]
+
+INTENT_DESTINATIONS: dict[IntentName, IntentDestination] = {
+    "chat": "chat",
+    "account": "account_service",
+    "register": "account_service",
+    "login": "account_service",
+    "memory_reset": "account_service",
+    "reminder": "reminder_service",
+    "youtube_transcript": "youtube_service",
+    "bibliothekar_query": "bibliothekar",
+    "source_harvest": "source_harvester",
+    "program_history": "program_history",
+    "tool_request": "tool_dispatch",
+    "unknown": "none",
+}
+
 AgentTaskName = Literal[
     "none",
     "source_harvest",
@@ -37,6 +64,9 @@ AgentTaskName = Literal[
 
 class IntentDecision(BaseModel):
     intent: IntentName
+    destination: IntentDestination = "none"
+    extracted_entities: dict[str, str] = Field(default_factory=dict)
+    requires_clarification: bool = False
     confidence: float = Field(ge=0.0, le=1.0)
     reason_short: str = Field(default="", max_length=240)
     source: Literal["classic", "model", "fallback"] = "model"
@@ -45,6 +75,28 @@ class IntentDecision(BaseModel):
     @classmethod
     def _strip_reason(cls, value: str) -> str:
         return str(value or "").strip()
+
+    @field_validator("extracted_entities")
+    @classmethod
+    def _bound_entities(cls, value: dict[str, str]) -> dict[str, str]:
+        if len(value) > 12:
+            raise ValueError("extracted_entities must contain at most 12 entries")
+        normalized: dict[str, str] = {}
+        for raw_key, raw_value in value.items():
+            key = str(raw_key or "").strip()
+            item = str(raw_value or "").strip()
+            if not key or len(key) > 64 or len(item) > 240:
+                raise ValueError("extracted_entities keys and values exceed allowed bounds")
+            normalized[key] = item
+        return normalized
+
+    @model_validator(mode="after")
+    def _canonical_destination(self) -> "IntentDecision":
+        expected = INTENT_DESTINATIONS[self.intent]
+        if self.destination not in {"none", expected}:
+            raise ValueError("destination must match intent")
+        self.destination = expected
+        return self
 
 
 ResidenceKind = Literal[

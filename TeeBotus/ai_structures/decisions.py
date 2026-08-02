@@ -34,11 +34,6 @@ def decide_intent(text: str, *, model_runner: ModelRunner | None = None) -> Inte
     registration = parse_registration_intent(value)
     if registration.action != RegistrationAction.NONE:
         return _classic_registration_intent(registration.action)
-    if _has_youtube_transcript_intent(value):
-        return IntentDecision(intent="youtube_transcript", confidence=0.93, reason_short="YouTube transcript wording", source="classic")
-    reminder = parse_reminder_intent(value)
-    if reminder.is_request:
-        return IntentDecision(intent="reminder", confidence=0.9, reason_short="Reminder wording", source="classic")
     if model_runner is not None:
         try:
             decision = model_runner(_intent_prompt(value), IntentDecision)
@@ -53,6 +48,11 @@ def decide_intent(text: str, *, model_runner: ModelRunner | None = None) -> Inte
             return model_decision.model_copy(update={"source": "model"})
         except (TypeError, ValueError, ValidationError, json.JSONDecodeError):
             pass
+    if _has_youtube_transcript_intent(value):
+        return IntentDecision(intent="youtube_transcript", confidence=0.93, reason_short="YouTube transcript wording", source="classic")
+    reminder = parse_reminder_intent(value)
+    if reminder.is_request:
+        return IntentDecision(intent="reminder", confidence=0.9, reason_short="Reminder wording", source="classic")
     return IntentDecision(intent="unknown", confidence=0.0, reason_short="No deterministic intent matched", source="fallback")
 
 
@@ -187,10 +187,15 @@ def _coerce_model_payload(payload: object, schema: type[Any]) -> Any:
 
 def _intent_prompt(text: str) -> str:
     return (
-        "Klassifiziere die Nutzerabsicht fuer TeeBotus. Antworte nur als JSON fuer IntentDecision. "
-        "Slash-Commands werden klassisch verarbeitet; diese Anfrage ist natuerliche Sprache. "
-        "Nutze program_history nur fuer Fragen nach Aenderungen, Commits, Releases oder Historie von TeeBotus bzw. seinem Repository. "
-        "Allgemeine Fragen zu Software-Neuigkeiten, Funktionen oder der Bedeutung von Commits/Releases sind chat; Arbeitsauftraege zum Committen sind keine Historienfrage.\n\n"
+        "Route genau eine natuerliche Nutzernachricht fuer TeeBotus. Antworte nur als JSON fuer IntentDecision. "
+        "Slash-Commands, Authentifizierung und Berechtigungen werden ausserhalb des Modells verarbeitet. "
+        "Waehle reminder nur fuer einen ausdruecklichen Wunsch nach spaeterer Benachrichtigung; youtube_transcript fuer das "
+        "Transkribieren oder Auswerten eines YouTube-Videos; bibliothekar_query fuer Suche in bereits gespeicherten Quellen; "
+        "source_harvest fuer den Auftrag, neue Quellen zu finden und zu speichern; program_history nur fuer Fragen nach Aenderungen, "
+        "Commits, Releases oder Historie von TeeBotus bzw. seinem Repository; tool_request fuer einen auszufuehrenden Tool-Auftrag; "
+        "sonst chat. Allgemeine Fragen zu Software-Neuigkeiten, Funktionen oder der Bedeutung von Commits/Releases sind chat; "
+        "Arbeitsauftraege zum Committen sind keine Historienfrage. Setze destination passend zum Intent, extrahiere nur woertlich "
+        "belegte kurze Entities und setze requires_clarification bei fehlenden Pflichtangaben. Bei Mehrdeutigkeit unknown.\n\n"
         f"Nachricht:\n{text.strip()}"
     )
 

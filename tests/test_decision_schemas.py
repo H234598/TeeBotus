@@ -23,12 +23,31 @@ from TeeBotus.decisions.youtube import parse_youtube_options_decision
 
 
 def test_decision_package_exports_core_pydantic_schemas() -> None:
-    assert IntentDecision(intent="chat", confidence=1.0).intent == "chat"
+    intent = IntentDecision(intent="chat", confidence=1.0)
+    assert intent.intent == "chat"
+    assert intent.destination == "chat"
     assert BibliothekarQueryDecision(should_search=True, query="Schlaf", confidence=0.8).should_search is True
     assert ReminderDecision(should_create=False, confidence=0.9).should_create is False
     assert ToolSafetyDecision(allowed=True, requires_confirmation=False, risk_level="low").risk_level == "low"
     assert AgentTaskDecision(should_run=False, confidence=0.9).task == "none"
     assert isinstance(pydantic_ai_available(), bool)
+
+
+def test_intent_decision_exposes_bounded_route_metadata() -> None:
+    decision = IntentDecision(
+        intent="reminder",
+        destination="none",
+        extracted_entities={"subject": " Zahnarzt ", "when": " morgen um 9 "},
+        requires_clarification=True,
+        confidence=0.81,
+    )
+
+    assert decision.destination == "reminder_service"
+    assert decision.extracted_entities == {"subject": "Zahnarzt", "when": "morgen um 9"}
+    assert decision.requires_clarification is True
+
+    with pytest.raises(ValidationError, match="at most 12"):
+        IntentDecision(intent="chat", confidence=0.9, extracted_entities={str(index): "x" for index in range(13)})
 
 
 def test_bibliothekar_query_decision_accepts_plan3_alias_fields() -> None:
