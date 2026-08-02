@@ -11,16 +11,22 @@ def test_render_teebotus_systemd_unit_matches_plan2_shape(tmp_path: Path) -> Non
 
     assert unit.service_name == "teebotus.service"
     assert "Description=TeeBotus multi-channel bot" in unit.service_text
+    assert "PartOf=graphical-session.target" in unit.service_text
+    assert "After=graphical-session.target network-online.target" in unit.service_text
+    assert "StartLimitIntervalSec=15min" in unit.service_text
+    assert "StartLimitBurst=3" in unit.service_text
     assert f"WorkingDirectory={tmp_path.resolve()}" in unit.service_text
     assert f"EnvironmentFile=-{tmp_path.resolve() / '.env'}" in unit.service_text
+    assert "ExecCondition=/bin/sh -c 'test -n \"$DISPLAY$WAYLAND_DISPLAY\"'" in unit.service_text
     assert f"ExecStartPre=python3 -m TeeBotus.systemd --check-env-file {tmp_path.resolve() / '.env'}" in unit.service_text
     assert "ExecStart=python3 -m TeeBotus --all --channels telegram,signal" in unit.service_text
     assert "--channels telegram,signal,matrix" not in unit.service_text
     assert "Restart=on-failure" in unit.service_text
-    assert "RestartSec=10" in unit.service_text
+    assert "RestartSec=60s" in unit.service_text
     assert "NoNewPrivileges=true" in unit.service_text
     assert "PrivateTmp=true" in unit.service_text
-    assert "WantedBy=default.target" in unit.service_text
+    assert "WantedBy=graphical-session.target" in unit.service_text
+    assert "WantedBy=default.target" not in unit.service_text
 
 
 def test_render_teebotus_systemd_unit_uses_venv_python_when_present(tmp_path: Path) -> None:

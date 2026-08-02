@@ -93,12 +93,16 @@ def render_teebotus_systemd_unit(
             "Description=TeeBotus multi-channel bot",
             "Documentation=https://github.com/H234598/TeeBotus",
             "Wants=network-online.target",
-            "After=network-online.target",
+            "PartOf=graphical-session.target",
+            "After=graphical-session.target network-online.target",
+            "StartLimitIntervalSec=15min",
+            "StartLimitBurst=3",
             "",
             "[Service]",
             "Type=simple",
             f"WorkingDirectory={repo_value}",
             f"EnvironmentFile=-{env_value}",
+            "ExecCondition=/bin/sh -c 'test -n \"$DISPLAY$WAYLAND_DISPLAY\"'",
             "ExecStartPre="
             + _systemd_unit_value(
                 " ".join(
@@ -114,12 +118,12 @@ def render_teebotus_systemd_unit(
             ),
             "ExecStart=" + _systemd_unit_value(" ".join(command), label="command line"),
             "Restart=on-failure",
-            "RestartSec=10",
+            "RestartSec=60s",
             "NoNewPrivileges=true",
             "PrivateTmp=true",
             "",
             "[Install]",
-            "WantedBy=default.target",
+            "WantedBy=graphical-session.target",
             "",
         ]
     )

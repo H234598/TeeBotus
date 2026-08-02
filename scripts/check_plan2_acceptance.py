@@ -2300,10 +2300,17 @@ def _systemd_unit_errors(label: str, text: str) -> list[str]:
     elif label == "teebotus-systemd-print":
         required = {
             "EnvironmentFile=-": "TeeBotus EnvironmentFile missing",
+            "PartOf=graphical-session.target": "TeeBotus graphical session binding missing",
+            "After=graphical-session.target network-online.target": "TeeBotus graphical startup ordering missing",
+            "StartLimitIntervalSec=15min": "TeeBotus restart rate interval missing",
+            "StartLimitBurst=3": "TeeBotus restart burst limit missing",
+            "ExecCondition=/bin/sh -c 'test -n \"$DISPLAY$WAYLAND_DISPLAY\"'": "TeeBotus graphical environment condition missing",
             "ExecStartPre=": "TeeBotus env-file permission preflight missing",
             "--check-env-file": "TeeBotus env-file permission check missing",
             "NoNewPrivileges=true": "TeeBotus NoNewPrivileges hardening missing",
             "PrivateTmp=true": "TeeBotus PrivateTmp hardening missing",
+            "RestartSec=60s": "TeeBotus restart delay missing",
+            "WantedBy=graphical-session.target": "TeeBotus graphical install target missing",
             "ExecStart=": "TeeBotus ExecStart missing",
         }
         for needle, message in required.items():
