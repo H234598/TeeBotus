@@ -3639,6 +3639,24 @@ def test_bibliothekar_chunk_reader_skips_invalid_utf8_rows(tmp_path):
     assert list(bibliothekar_module._iter_chunks(chunks_path)) == [{"chunk_id": "valid"}]
 
 
+def test_bibliothekar_chunk_reader_skips_oversized_rows_before_json_parse(tmp_path, monkeypatch):
+    chunks_path = tmp_path / "chunks.jsonl"
+    chunks_path.write_bytes(b'{"padding":"' + b"x" * 256 + b'"}\n{"chunk_id":"valid"}\n')
+    original_loads = bibliothekar_module.json.loads
+    parsed_sizes: list[int] = []
+
+    def bounded_loads(value):
+        parsed_sizes.append(len(value))
+        assert len(value) <= 64
+        return original_loads(value)
+
+    monkeypatch.setattr(bibliothekar_module, "MAX_CHUNK_STORE_LINE_BYTES", 64, raising=False)
+    monkeypatch.setattr(bibliothekar_module.json, "loads", bounded_loads)
+
+    assert list(bibliothekar_module._iter_chunks(chunks_path)) == [{"chunk_id": "valid"}]
+    assert parsed_sizes == [21]
+
+
 def test_bibliothekar_rebuild_rejects_file_swapped_to_symlink_after_discovery(tmp_path, monkeypatch):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

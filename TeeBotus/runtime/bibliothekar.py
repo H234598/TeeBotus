@@ -43,6 +43,7 @@ DEFAULT_MAX_CHUNKS = 5
 DEFAULT_MAX_QUOTE_CHARS = 900
 MAX_GENERATED_ARTIFACT_BYTES = 2 * 1024 * 1024
 MAX_HARVEST_MANIFEST_LINE_BYTES = 8 * 1024 * 1024
+MAX_CHUNK_STORE_LINE_BYTES = 8 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES = 4096
 MAX_ARCHIVE_MEMBER_BYTES = 32 * 1024 * 1024
 MAX_ARCHIVE_TEXT_BYTES = 64 * 1024 * 1024
@@ -1464,7 +1465,11 @@ def _chunk_store_is_stale(
 def _iter_chunks(path: Path, *, directory_fd: int | None = None) -> Iterator[dict[str, Any]]:
     try:
         with _open_regular_file_nofollow(path, directory_fd=directory_fd) as (source, _source_stat):
-            for line in source:
+            while line := source.readline(MAX_CHUNK_STORE_LINE_BYTES + 1):
+                if len(line) > MAX_CHUNK_STORE_LINE_BYTES:
+                    while line and not line.endswith(b"\n"):
+                        line = source.readline(MAX_CHUNK_STORE_LINE_BYTES + 1)
+                    continue
                 try:
                     payload = json.loads(line)
                 except (UnicodeDecodeError, json.JSONDecodeError):
