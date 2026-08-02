@@ -2566,6 +2566,32 @@ def test_haystack_backend_search_falls_back_to_local_store_when_optional_depende
     assert payload["selected_library_chunks"][0]["file"] == "therapie.txt"
 
 
+def test_haystack_backend_skips_document_store_for_empty_query_budget(tmp_path):
+    for query in (
+        BibliothekarQuery(text="Therapie", max_chunks=0),
+        BibliothekarQuery(text="Therapie", max_prompt_chars=0),
+    ):
+        factory_calls = 0
+
+        def factory():
+            nonlocal factory_calls
+            factory_calls += 1
+            raise AssertionError("empty query budget must not open document store")
+
+        backend = HaystackBibliothekarBackend(
+            instance_name="Depressionsbot",
+            instances_dir=tmp_path / "instances",
+            document_store_factory=factory,
+            document_class=FakeDocument,
+        )
+
+        selection = backend.search(query)
+
+        assert selection.prompt_text == ""
+        assert selection.selected_ids == ()
+        assert factory_calls == 0
+
+
 def test_llamaindex_backend_uses_fake_query_engine_chunks(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
@@ -2600,6 +2626,31 @@ def test_llamaindex_backend_uses_fake_query_engine_chunks(tmp_path):
     assert selection.selected_ids
     assert payload["selected_library_chunks"][0]["file"] == "therapie.txt"
     assert created[0].queries == ["Therapie"]
+
+
+def test_llamaindex_backend_skips_query_engine_for_empty_query_budget(tmp_path):
+    for query in (
+        BibliothekarQuery(text="Therapie", max_chunks=0),
+        BibliothekarQuery(text="Therapie", max_prompt_chars=0),
+    ):
+        factory_calls = 0
+
+        def factory(_store):
+            nonlocal factory_calls
+            factory_calls += 1
+            raise AssertionError("empty query budget must not build query engine")
+
+        backend = LlamaIndexBibliothekarBackend(
+            instance_name="Depressionsbot",
+            instances_dir=tmp_path / "instances",
+            query_engine_factory=factory,
+        )
+
+        selection = backend.search(query)
+
+        assert selection.prompt_text == ""
+        assert selection.selected_ids == ()
+        assert factory_calls == 0
 
 
 def test_llamaindex_backend_caches_factory_engine_after_factory_rebuild(tmp_path):

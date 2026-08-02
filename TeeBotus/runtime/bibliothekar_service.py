@@ -218,6 +218,8 @@ class HaystackBibliothekarBackend:
         self._sync_lock = self._sync_state.lock
 
     def search(self, query: BibliothekarQuery) -> BibliothekarSelection:
+        if query.max_prompt_chars < 1 or query.max_chunks < 1:
+            return BibliothekarSelection("", ())
         local_backend = LocalBibliothekarBackend(self.fallback_store)
         self._retry_dirty_sync()
         with self._sync_lock:
@@ -544,6 +546,8 @@ class LlamaIndexBibliothekarBackend:
         return self._query_engine_factory is not None or _module_available("llama_index.core")
 
     def search(self, query: BibliothekarQuery) -> BibliothekarSelection:
+        if query.max_prompt_chars < 1 or query.max_chunks < 1:
+            return BibliothekarSelection("", ())
         local_backend = LocalBibliothekarBackend(self.fallback_store)
         if not self.available:
             return local_backend.search(query)
