@@ -244,32 +244,47 @@ class BibliothekarStore:
         with self._storage_lock():
             harvester.prepare()
             temporary_path = self.library_dir / "inbox" / f"generated-{digest[:24]}.md"
-            if temporary_path.exists():
-                if temporary_path.is_symlink() or not temporary_path.is_file() or _file_sha256(temporary_path) != digest:
-                    raise ValueError("generated Bibliothekar staging path is unsafe")
-            else:
-                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-                fd = os.open(temporary_path, flags, 0o600)
-                try:
-                    os.fchmod(fd, 0o600)
-                    with os.fdopen(fd, "wb") as handle:
-                        fd = -1
-                        handle.write(data)
-                finally:
-                    if fd >= 0:
-                        os.close(fd)
+            if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+                raise OSError("secure generated-artifact staging is unavailable")
+            directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+            inbox_fd = os.open(temporary_path.parent, directory_flags)
             try:
-                result = harvester.harvest_path(
-                    temporary_path,
-                    metadata={
-                        "title": "Generated Bibliothekar artifact",
-                        "license": "private-generated-reference",
-                        **dict(metadata or {}),
-                    },
-                    copy=False,
-                )
+                existing_flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+                try:
+                    existing_fd = os.open(temporary_path.name, existing_flags, dir_fd=inbox_fd)
+                except FileNotFoundError:
+                    create_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+                    fd = os.open(temporary_path.name, create_flags, 0o600, dir_fd=inbox_fd)
+                    try:
+                        os.fchmod(fd, 0o600)
+                        with os.fdopen(fd, "wb") as handle:
+                            fd = -1
+                            handle.write(data)
+                    finally:
+                        if fd >= 0:
+                            os.close(fd)
+                else:
+                    with os.fdopen(existing_fd, "rb") as existing:
+                        existing_stat = os.fstat(existing.fileno())
+                        if not stat_module.S_ISREG(existing_stat.st_mode) or _binary_stream_sha256(existing) != digest:
+                            raise ValueError("generated Bibliothekar staging path is unsafe")
+                try:
+                    result = harvester.harvest_path(
+                        temporary_path,
+                        metadata={
+                            "title": "Generated Bibliothekar artifact",
+                            "license": "private-generated-reference",
+                            **dict(metadata or {}),
+                        },
+                        copy=False,
+                    )
+                finally:
+                    try:
+                        os.unlink(temporary_path.name, dir_fd=inbox_fd)
+                    except FileNotFoundError:
+                        pass
             finally:
-                temporary_path.unlink(missing_ok=True)
+                os.close(inbox_fd)
             staged_path = result.stored_path or result.duplicate_of
             if result.route != "accepted" or staged_path is None:
                 raise ValueError(f"generated Bibliothekar artifact was routed to {result.route}")

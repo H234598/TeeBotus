@@ -716,6 +716,46 @@ def test_bibliothekar_storage_refuses_symlinked_external_lock_file(tmp_path):
     assert outside_lock.read_text(encoding="utf-8") == "external lock"
 
 
+def test_bibliothekar_generated_artifact_refuses_inbox_parent_swap(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    outside_dir = tmp_path / "outside-inbox"
+    outside_dir.mkdir()
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    artifact_text = "Generated local reference."
+    digest = hashlib.sha256(artifact_text.encode("utf-8")).hexdigest()
+    artifact_name = f"generated-{digest[:24]}.md"
+    expected_path = library_dir / "inbox" / artifact_name
+    original_prepare = SourceHarvester.prepare
+    original_open = bibliothekar_module.os.open
+    external_writes = []
+    swapped = False
+
+    def swap_inbox_after_prepare(harvester):
+        nonlocal swapped
+        original_prepare(harvester)
+        if not swapped:
+            swapped = True
+            inbox_dir = library_dir / "inbox"
+            inbox_dir.rename(library_dir / "inbox-original")
+            inbox_dir.symlink_to(outside_dir, target_is_directory=True)
+
+    def track_open(path, flags, mode=0o777, *, dir_fd=None):
+        descriptor = original_open(path, flags, mode, dir_fd=dir_fd)
+        if Path(path) == expected_path and (outside_dir / artifact_name).exists():
+            external_writes.append(True)
+        return descriptor
+
+    monkeypatch.setattr(SourceHarvester, "prepare", swap_inbox_after_prepare)
+    monkeypatch.setattr(bibliothekar_module.os, "open", track_open)
+
+    with pytest.raises((OSError, ValueError)):
+        store.ingest_markdown_artifact(artifact_text)
+
+    assert external_writes == []
+    assert list(outside_dir.iterdir()) == []
+
+
 def test_bibliothekar_file_sha256_refuses_symlinked_external_file(tmp_path):
     outside_file = tmp_path / "outside.txt"
     outside_file.write_text("external content", encoding="utf-8")
