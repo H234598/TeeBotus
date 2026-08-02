@@ -1308,6 +1308,22 @@ def test_runtime_state_store_expires_stale_pending_flows(tmp_path, monkeypatch):
     assert ("Bot", ACCOUNT_ID, "route") not in state.pending_flow_created_at
 
 
+def test_runtime_state_store_purges_stale_pending_flows_when_setting_another_flow(tmp_path, monkeypatch):
+    import TeeBotus.runtime.state as state_module
+
+    clock = [1000.0]
+    monkeypatch.setattr(state_module.time, "time", lambda: clock[0])
+    state = RuntimeStateStore(tmp_path / "Bot" / "data", instance_name="Bot", secret_provider=StaticSecretProvider(b"s" * 32))
+    state.set_pending_flow("Bot", ACCOUNT_ID, "stale", {"step": "old"})
+    stale_key = ("Bot", ACCOUNT_ID, "stale")
+    clock[0] += PENDING_FLOW_TTL_SECONDS + 1
+
+    state.set_pending_flow("Bot", ACCOUNT_ID, "fresh", {"step": "new"})
+
+    assert stale_key not in state.pending_flows
+    assert stale_key not in state.pending_flow_created_at
+
+
 def test_runtime_state_store_scopes_key_fingerprint_only_lookup(tmp_path):
     provider = StaticSecretProvider(b"s" * 32)
     data_dir = tmp_path / "Bot" / "data"

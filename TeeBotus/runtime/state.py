@@ -208,6 +208,7 @@ class RuntimeState:
         *,
         conversation_scope: str = "",
     ) -> None:
+        self._purge_expired_pending_flows()
         key = self._pending_flow_key(instance_name, account_id, flow_type, conversation_scope)
         self.pending_flows[key] = deepcopy(payload)
         self.pending_flow_created_at[key] = time.time()
