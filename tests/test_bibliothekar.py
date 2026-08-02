@@ -549,6 +549,15 @@ def test_bibliothekar_read_chunks_refuses_symlinked_external_store(tmp_path):
     assert bibliothekar_module._read_chunks(store.chunks_path) == []
 
 
+def test_bibliothekar_read_json_refuses_symlinked_external_index(tmp_path):
+    outside_index = tmp_path / "outside-index.json"
+    outside_index.write_text('{"schema_version": 4}', encoding="utf-8")
+    index_path = tmp_path / "index.json"
+    index_path.symlink_to(outside_index)
+
+    assert bibliothekar_module._read_json(index_path) is None
+
+
 def test_bibliothekar_index_stale_check_handles_source_disappearing_after_discovery(tmp_path, monkeypatch):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

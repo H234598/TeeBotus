@@ -1191,8 +1191,9 @@ def _path_contains_segments(parts: tuple[str, ...], needle: tuple[str, ...]) -> 
 
 def _read_json(path: Path) -> Any:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
+        with _open_regular_file_nofollow(path) as (source, _source_stat):
+            return json.load(source)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
 
 
