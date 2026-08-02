@@ -879,12 +879,13 @@ class TeeBotusEngine:
         text = str(event.text or "").strip()
         command = _command_name(text)
 
-        def pop_pending_admin_auth() -> tuple[bool, dict[str, Any] | None]:
+        def consume_pending_admin_auth(expected: dict[str, Any]) -> tuple[bool, dict[str, Any] | None]:
             try:
-                return True, self.state.pop_pending_flow(
+                return True, self.state.consume_pending_flow(
                     event.instance,
                     account_id,
                     ADMIN_AUTH_FLOW,
+                    expected=expected,
                     conversation_scope=_pending_flow_conversation_scope(event),
                 )
             except Exception:  # noqa: BLE001 - admin auth state failures must fail closed.
@@ -903,21 +904,21 @@ class TeeBotusEngine:
             return [SendText(event.chat_id, ADMIN_AUTH_STATE_ERROR, track=False)]
         if pending is not None and _pending_flow_matches_event(pending, event):
             if command == "/cancel":
-                popped, removed = pop_pending_admin_auth()
+                popped, removed = consume_pending_admin_auth(pending)
                 if not popped or removed is None:
                     return [SendText(event.chat_id, ADMIN_AUTH_STATE_ERROR, track=False)]
                 return [SendText(event.chat_id, ADMIN_AUTH_CANCELLED, track=False)]
             if command == "/admin":
-                popped, removed = pop_pending_admin_auth()
+                popped, removed = consume_pending_admin_auth(pending)
                 if not popped or removed is None:
                     return [SendText(event.chat_id, ADMIN_AUTH_STATE_ERROR, track=False)]
             elif command:
-                popped, removed = pop_pending_admin_auth()
+                popped, removed = consume_pending_admin_auth(pending)
                 if not popped or removed is None:
                     return [SendText(event.chat_id, ADMIN_AUTH_STATE_ERROR, track=False)]
                 return [SendText(event.chat_id, ADMIN_AUTH_CANCELLED, track=False)]
             elif text:
-                popped, removed = pop_pending_admin_auth()
+                popped, removed = consume_pending_admin_auth(pending)
                 if not popped or removed is None:
                     return [SendText(event.chat_id, ADMIN_AUTH_STATE_ERROR, track=False)]
                 return self._admin_authorize_actions(event, account_id, text)

@@ -744,7 +744,7 @@ def test_direct_channel_unlink_backend_failure_is_user_visible_without_false_suc
     assert account_store.get_account_for_identity(identity) == account_id
 
 
-def test_confirmed_channel_unlink_backend_failure_keeps_pending_flow(tmp_path, monkeypatch):
+def test_confirmed_channel_unlink_backend_failure_consumes_pending_flow(tmp_path, monkeypatch):
     account_store = store(tmp_path)
     engine = TeeBotusEngine(account_store=account_store)
     identity = telegram_identity_key(1)
@@ -758,7 +758,7 @@ def test_confirmed_channel_unlink_backend_failure_keeps_pending_flow(tmp_path, m
 
     assert result.account_id == account_id
     assert result.actions[0].text == "Kommunikationsweg konnte gerade nicht getrennt werden. Bitte spaeter erneut versuchen."
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "account_edit")["step"] == "confirm_unlink"
+    assert engine.state.get_pending_flow("Depressionsbot", account_id, "account_edit") is None
     assert account_store.get_account_for_identity(identity) == account_id
 
 
@@ -777,7 +777,7 @@ def test_direct_channel_unlink_none_result_does_not_claim_success(tmp_path, monk
     assert account_store.get_account_for_identity(identity) == account_id
 
 
-def test_confirmed_channel_unlink_none_result_keeps_pending_flow(tmp_path, monkeypatch):
+def test_confirmed_channel_unlink_none_result_consumes_pending_flow(tmp_path, monkeypatch):
     account_store = store(tmp_path)
     engine = TeeBotusEngine(account_store=account_store)
     identity = telegram_identity_key(1)
@@ -789,7 +789,7 @@ def test_confirmed_channel_unlink_none_result_keeps_pending_flow(tmp_path, monke
     result = engine.process_identity_flows(event(identity, "ja"))
 
     assert result.actions[0].text == "Kommunikationsweg konnte gerade nicht getrennt werden. Bitte spaeter erneut versuchen."
-    assert engine.state.get_pending_flow("Depressionsbot", account_id, "account_edit")["step"] == "confirm_unlink"
+    assert engine.state.get_pending_flow("Depressionsbot", account_id, "account_edit") is None
 
 
 def test_account_edit_pending_lookup_failure_is_user_visible(tmp_path, monkeypatch):
@@ -1167,7 +1167,7 @@ def test_admin_command_does_not_authorize_when_pending_state_disappears(tmp_path
     identity = telegram_identity_key(1)
     engine.process(event(identity, "/admin yes"))
 
-    monkeypatch.setattr(engine.state, "pop_pending_flow", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(engine.state, "consume_pending_flow", lambda *_args, **_kwargs: None)
 
     actions = engine.process(event(identity, "18hhGfuu3"))
     account_id = account_store.get_account_for_identity(identity)
@@ -1175,6 +1175,40 @@ def test_admin_command_does_not_authorize_when_pending_state_disappears(tmp_path
     assert account_id is not None
     assert actions[0].text == "Adminzugang konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
     assert status_auth_state_authorized(account_store, account_id) is False
+
+
+def test_admin_command_does_not_consume_or_authorize_replaced_pending_state(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("TEEBOTUS_STATUS_AUTH_CODE", "18hhGfuu3")
+    account_store = store(tmp_path)
+    engine = TeeBotusEngine(account_store=account_store)
+    identity = telegram_identity_key(1)
+    engine.process(event(identity, "/admin yes"))
+    account_id = account_store.get_account_for_identity(identity)
+    assert account_id is not None
+    original_get = engine.state.get_pending_flow
+    replaced = False
+
+    def replace_after_get(*args, **kwargs):
+        nonlocal replaced
+        pending = original_get(*args, **kwargs)
+        if args[2] == "admin_auth" and pending is not None and not replaced:
+            replaced = True
+            engine.state.set_pending_flow(
+                "Depressionsbot",
+                account_id,
+                "admin_auth",
+                {**pending, "generation": "replacement"},
+                conversation_scope=kwargs.get("conversation_scope", ""),
+            )
+        return pending
+
+    monkeypatch.setattr(engine.state, "get_pending_flow", replace_after_get)
+
+    actions = engine.process(event(identity, "18hhGfuu3"))
+
+    assert actions[0].text == "Adminzugang konnte gerade nicht gelesen oder vorbereitet werden. Bitte spaeter erneut versuchen."
+    assert status_auth_state_authorized(account_store, account_id) is False
+    assert original_get("Depressionsbot", account_id, "admin_auth")["generation"] == "replacement"
 
 
 def test_admin_command_reports_pending_state_removal_failure_on_cancel(tmp_path, monkeypatch) -> None:
@@ -1186,7 +1220,7 @@ def test_admin_command_reports_pending_state_removal_failure_on_cancel(tmp_path,
 
     monkeypatch.setattr(
         engine.state,
-        "pop_pending_flow",
+        "consume_pending_flow",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("pending state unavailable")),
     )
 

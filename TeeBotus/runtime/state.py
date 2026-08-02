@@ -234,6 +234,23 @@ class RuntimeState:
         self.pending_flow_created_at.pop(key, None)
         return self.pending_flows.pop(key, None)
 
+    def consume_pending_flow(
+        self,
+        instance_name: str,
+        account_id: str,
+        flow_type: str,
+        *,
+        expected: Mapping[str, Any],
+        conversation_scope: str = "",
+    ) -> dict[str, Any] | None:
+        self._purge_expired_pending_flows()
+        key = self._pending_flow_lookup_key(instance_name, account_id, flow_type, conversation_scope)
+        current = self.pending_flows.get(key)
+        if current is None or current != expected:
+            return None
+        self.pending_flow_created_at.pop(key, None)
+        return self.pending_flows.pop(key)
+
     def get_pending_flow(
         self,
         instance_name: str,
@@ -590,6 +607,25 @@ class RuntimeStateStore(RuntimeState):
         self._ensure_instance_scope(instance_name)
         with _PENDING_FLOW_LOCK:
             return super().pop_pending_flow(instance_name, account_id, flow_type, conversation_scope=conversation_scope)
+
+    def consume_pending_flow(
+        self,
+        instance_name: str,
+        account_id: str,
+        flow_type: str,
+        *,
+        expected: Mapping[str, Any],
+        conversation_scope: str = "",
+    ) -> dict[str, Any] | None:
+        self._ensure_instance_scope(instance_name)
+        with _PENDING_FLOW_LOCK:
+            return super().consume_pending_flow(
+                instance_name,
+                account_id,
+                flow_type,
+                expected=expected,
+                conversation_scope=conversation_scope,
+            )
 
     def get_pending_flow(
         self,
