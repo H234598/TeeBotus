@@ -35,6 +35,13 @@ def main(argv: list[str] | None = None, *, runner: Runner = subprocess.run) -> i
     if args.enable_systemd and not args.install_systemd:
         print("--enable-systemd requires --install-systemd.", file=sys.stderr)
         return 2
+    if args.install_systemd:
+        try:
+            args.service_name = normalize_service_name(args.service_name)
+            args.channels = normalize_channels(args.channels)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
 
     python = _resolve_python(args.python)
     if python is None:

@@ -161,9 +161,8 @@ def test_python313_runtime_setup_dry_run_can_print_systemd_install(monkeypatch, 
 def test_python313_runtime_setup_validates_systemd_options_before_setup(monkeypatch, capsys, tmp_path: Path) -> None:
     monkeypatch.setattr(setup_python313.shutil, "which", lambda _name: "/usr/bin/python3.13")
 
-    def runner(command, **_kwargs):
-        assert command[:2] == ["/usr/bin/python3.13", "-c"]
-        return subprocess.CompletedProcess(command, 0, stdout="3.13.13\n", stderr="")
+    def runner(_command, **_kwargs):
+        raise AssertionError("static systemd validation must not invoke Python")
 
     result = setup_python313.main(
         ["--dry-run", "--venv", str(tmp_path / "venv"), "--install-systemd", "--channels", "telegram,irc"],
