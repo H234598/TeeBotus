@@ -50,7 +50,11 @@ def main(argv: list[str] | None = None, *, runner: Runner = subprocess.run) -> i
         print(f"{python} must be Python 3.13, found {found}.", file=sys.stderr)
         return 2
 
-    venv = _resolve_venv(args.venv)
+    try:
+        venv = _resolve_venv(args.venv)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     commands = _setup_commands(
         python=python,
         venv=venv,
@@ -91,8 +95,12 @@ def _resolve_python(value: str) -> str | None:
 
 
 def _resolve_venv(value: str) -> Path:
-    path = Path(str(value or DEFAULT_VENV)).expanduser()
-    return path if path.is_absolute() else (REPO_ROOT / path).resolve()
+    path = Path(str(value or "").strip() or DEFAULT_VENV).expanduser()
+    resolved = (path if path.is_absolute() else REPO_ROOT / path).resolve()
+    repo = REPO_ROOT.resolve()
+    if resolved == repo or resolved in repo.parents:
+        raise ValueError("venv target must not be the repository or one of its parents")
+    return resolved
 
 
 def _python_version(python: str, *, runner: Runner = subprocess.run) -> tuple[int, int, int]:

@@ -82,6 +82,21 @@ def test_python313_runtime_setup_dry_run_prints_safe_commands(monkeypatch, capsy
     assert "python313_runtime=ready" not in captured.out
 
 
+def test_python313_runtime_setup_rejects_repo_as_venv_target(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(setup_python313.shutil, "which", lambda _name: "/usr/bin/python3.13")
+
+    def runner(command, **_kwargs):
+        assert command[:2] == ["/usr/bin/python3.13", "-c"]
+        return subprocess.CompletedProcess(command, 0, stdout="3.13.13\n", stderr="")
+
+    result = setup_python313.main(["--dry-run", "--venv", str(setup_python313.REPO_ROOT)], runner=runner)
+
+    captured = capsys.readouterr()
+    assert result == 2
+    assert "venv target must not be the repository or one of its parents" in captured.err
+    assert " -m venv " not in captured.out
+
+
 def test_python313_runtime_setup_rejects_enable_without_install(monkeypatch, capsys) -> None:
     monkeypatch.setattr(setup_python313.shutil, "which", lambda _name: "/usr/bin/python3.13")
 
