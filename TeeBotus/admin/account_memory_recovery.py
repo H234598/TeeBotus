@@ -862,7 +862,7 @@ def _quarantine_instance_unrecoverable(
     return result
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, *, provider: InstanceSecretProvider | None = None) -> int:
     parser = argparse.ArgumentParser(description="TeeBotus account-memory recovery report and unrecoverable-data quarantine.")
     parser.add_argument("--instances-dir", default=DEFAULT_INSTANCES_DIR)
     parser.add_argument("--instances", default="", help="Comma-separated instance list. Defaults to all folders with Bot_Verhalten.md.")
@@ -875,11 +875,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--quarantine-dir", default="", help="Optional base directory for quarantine artifacts. Defaults below each accounts root.")
     parser.add_argument("--allow-running-bot", action="store_true", help="Allow quarantine apply while TeeBotus runtime processes are running.")
     args = parser.parse_args(list(argv) if argv is not None else None)
+    output_path = Path(args.output) if args.output else None
+    if output_path is not None and not output_path.parent.is_dir():
+        print(f"account-memory-recovery: unable to write output: parent directory does not exist: {output_path.parent}", file=sys.stderr)
+        return 2
     load_project_dotenv_for_instances(args.instances_dir)
     report = build_account_memory_recovery_report(
         instances_dir=args.instances_dir,
         instances=parse_csv(args.instances),
         legacy_instances_dir=args.legacy_instances_dir or None,
+        provider=provider,
     )
     exit_code = 0
     if args.quarantine_unrecoverable:
@@ -896,6 +901,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         metadata_quarantine = quarantine_unreadable_account_metadata(
             instances_dir=args.instances_dir,
             instances=parse_csv(args.instances),
+            provider=provider,
             apply=args.apply,
             quarantine_dir=Path(args.quarantine_dir).expanduser() if args.quarantine_dir else None,
             allow_running_bot=args.allow_running_bot,
@@ -904,9 +910,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if metadata_quarantine.get("status") == "blocked":
             exit_code = 3
     output = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n" if args.format == "json" else render_text_report(report)
-    if args.output:
+    if output_path is not None:
         try:
-            Path(args.output).write_text(output, encoding="utf-8")
+            output_path.write_text(output, encoding="utf-8")
         except OSError as exc:
             print(f"account-memory-recovery: unable to write output: {exc}", file=sys.stderr)
             return 2

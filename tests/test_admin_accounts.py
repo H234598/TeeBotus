@@ -1443,7 +1443,7 @@ def test_memory_recovery_cli_writes_json_without_secret_payloads(tmp_path: Path)
     store.resolve_or_create_account("telegram:user:2", display_label="Ada")
     output = tmp_path / "recovery.json"
 
-    result = recovery_main(["--instances-dir", str(tmp_path), "--format", "json", "--output", str(output)])
+    result = recovery_main(["--instances-dir", str(tmp_path), "--format", "json", "--output", str(output)], provider=provider())
 
     assert result == 0
     text = output.read_text(encoding="utf-8")
@@ -1458,7 +1458,7 @@ def test_memory_recovery_cli_rejects_missing_parent_directory(tmp_path: Path, ca
     store.resolve_or_create_account("telegram:user:2", display_label="Ada")
 
     output_path = tmp_path / "missing" / "recovery" / "report.json"
-    result = recovery_main(["--instances-dir", str(tmp_path), "--format", "json", "--output", str(output_path)])
+    result = recovery_main(["--instances-dir", str(tmp_path), "--format", "json", "--output", str(output_path)], provider=provider())
 
     assert result == 2
     assert "account-memory-recovery:" in capsys.readouterr().err
