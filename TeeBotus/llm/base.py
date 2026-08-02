@@ -15,6 +15,12 @@ class LLMAPIError(LLMError):
 
 
 @dataclass(frozen=True)
+class LLMCitation:
+    url: str
+    title: str = ""
+
+
+@dataclass(frozen=True)
 class LLMResponse:
     text: str
     response_id: str | None = None
@@ -24,6 +30,7 @@ class LLMResponse:
     usage: dict[str, Any] = field(default_factory=dict)
     raw: dict[str, Any] | None = None
     state_key_fingerprint: str = ""
+    citations: tuple[LLMCitation, ...] = ()
 
 
 @dataclass(frozen=True)

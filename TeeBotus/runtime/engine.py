@@ -79,6 +79,7 @@ from TeeBotus.runtime.llm_factory import build_runtime_text_llm_client
 from TeeBotus.runtime.llm_route_command import ROUTE_TO_FLOW, parse_route_to_command, resolve_route_to_target, route_to_known_targets
 from TeeBotus.runtime.location import location_from_mapping, location_from_text
 from TeeBotus.runtime.local_recommendation_research import (
+    GroundedLLMSalonResearchProvider,
     OpenAISalonResearchProvider,
     SalonResearchProvider,
     format_salon_research_result,
@@ -2373,6 +2374,13 @@ class TeeBotusEngine:
                         LOGGER.exception("Salon research instructions unavailable instance=%s", event.instance)
                         instructions = None
                     if (
+                        instructions is not None
+                        and instructions.openai_web_search
+                        and self.llm_client is not None
+                        and callable(getattr(self.llm_client, "create_grounded_reply", None))
+                    ):
+                        provider = GroundedLLMSalonResearchProvider(self.llm_client, instructions)
+                    elif (
                         instructions is not None
                         and instructions.openai_web_search
                         and self.openai_client is not None

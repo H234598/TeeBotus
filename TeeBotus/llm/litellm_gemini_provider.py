@@ -11,7 +11,7 @@ from fractions import Fraction
 from typing import Any
 
 from TeeBotus.instructions import BotInstructions
-from TeeBotus.llm.base import LLMAPIError, LLMResponse
+from TeeBotus.llm.base import LLMAPIError, LLMCitation, LLMResponse
 from TeeBotus.llm.capabilities import GEMINI_INTERACTIONS_CAPABILITIES
 from TeeBotus.llm.free_tier import (
     GeminiBudgetReservation,
@@ -100,6 +100,8 @@ class LiteLLMGeminiStatefulClient:
         user_text: str,
         instructions: BotInstructions,
         previous_response_id: str | None = None,
+        *,
+        _tools: tuple[Mapping[str, object], ...] = (),
     ) -> LLMResponse:
         create_interaction = _load_litellm_create_interaction()
         key_attempts = self.api_key_ring.ordered_keys() if self.api_key_ring else (self.api_key or _fallback_gemini_api_key(),)
@@ -125,6 +127,7 @@ class LiteLLMGeminiStatefulClient:
                 instructions=instructions,
                 api_key=api_key,
                 previous_response_id=previous_response_id if attempt_index == 0 else None,
+                tools=_tools,
             )
             try:
                 interaction = create_interaction(**request)
@@ -161,9 +164,18 @@ class LiteLLMGeminiStatefulClient:
                 service_tier=self.service_tier or None,
                 usage=usage,
                 state_key_fingerprint=_state_key_fingerprint(api_key),
+                citations=_interaction_citations(interaction),
             )
         detail = "; ".join(errors) if errors else "no keys attempted"
         raise LLMAPIError(f"LiteLLM Gemini Stateful interaction failed for all configured keys: {detail}")
+
+    def create_grounded_reply(self, user_text: str, instructions: BotInstructions) -> LLMResponse:
+        return self.create_reply(
+            user_text,
+            instructions,
+            previous_response_id=None,
+            _tools=({"type": "google_search"},),
+        )
 
     def _interaction_kwargs(
         self,
@@ -172,6 +184,7 @@ class LiteLLMGeminiStatefulClient:
         instructions: BotInstructions,
         api_key: str,
         previous_response_id: str | None,
+        tools: tuple[Mapping[str, object], ...] = (),
     ) -> dict[str, object]:
         kwargs: dict[str, object] = {
             "model": self.model,
@@ -185,6 +198,8 @@ class LiteLLMGeminiStatefulClient:
         previous = str(previous_response_id or "").strip()
         if previous:
             kwargs["previous_interaction_id"] = previous
+        if tools:
+            kwargs["tools"] = [dict(tool) for tool in tools]
         if self.service_tier:
             kwargs["service_tier"] = self.service_tier
         return kwargs
@@ -398,6 +413,58 @@ def _interaction_id(interaction: object) -> str | None:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
+
+
+def _interaction_citations(interaction: object) -> tuple[LLMCitation, ...]:
+    payload = _unwrap_interaction_payload(interaction)
+    citations: list[LLMCitation] = []
+    seen: set[str] = set()
+    remaining = 2000
+
+    def visit(value: object, *, direct_source: bool = False, depth: int = 0) -> None:
+        nonlocal remaining
+        if remaining <= 0 or depth > 8 or value is None:
+            return
+        remaining -= 1
+        if not isinstance(value, Mapping | Sequence) or isinstance(value, str | bytes | bytearray):
+            model_dump = _object_value(value, "model_dump")
+            if callable(model_dump):
+                try:
+                    visit(model_dump(), direct_source=direct_source, depth=depth + 1)
+                except Exception:
+                    return
+            return
+        if isinstance(value, Mapping):
+            item_type = str(value.get("type") or "").strip().casefold()
+            source = value.get("url_citation") if item_type == "url_citation" else value
+            if not isinstance(source, Mapping):
+                source = value
+            if isinstance(source, Mapping) and (direct_source or item_type == "url_citation"):
+                url = str(source.get("url") or source.get("uri") or source.get("source") or "").strip()
+                title = str(source.get("title") or "").strip()
+                if _is_https_citation_url(url) and url not in seen:
+                    seen.add(url)
+                    citations.append(LLMCitation(url=url[:2000], title=title[:300]))
+            for key in ("annotations", "content", "outputs", "steps", "output", "root"):
+                visit(value.get(key), depth=depth + 1)
+            visit(value.get("result"), direct_source=item_type == "google_search_result", depth=depth + 1)
+            return
+        for item in value[:500]:
+            visit(item, direct_source=direct_source, depth=depth + 1)
+
+    for key in ("outputs", "steps"):
+        visit(_object_value(payload, key))
+    return tuple(citations)
+
+
+def _is_https_citation_url(value: str) -> bool:
+    from urllib.parse import urlsplit
+
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return False
+    return parsed.scheme == "https" and bool(parsed.hostname) and not parsed.username and not parsed.password
 
 
 def _interaction_usage(interaction: object) -> dict[str, Any]:

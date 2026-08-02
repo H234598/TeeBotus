@@ -555,6 +555,47 @@ def test_openai_salon_provider_forces_user_triggered_web_search_without_conversa
     assert client.calls[0][2] is None
 
 
+def test_engine_uses_active_grounded_llm_for_opted_in_salon_research(tmp_path) -> None:
+    store, account_id = _store(tmp_path)
+    _set_city(store, account_id, "Berlin")
+    record_massage_interest(store, account_id, choice="yes", source={}, now=NOW)
+
+    class Response:
+        text = (
+            '{"salons":[{"name":"Salon Ruhe","city":"Berlin",'
+            '"address":"Ruhestrasse 1, 10115 Berlin","phone":"+49 30 1234567",'
+            '"email":"termin@salon.example","quality_summary":"Aktuelle Bewertungen sind positiv.",'
+            '"contact_source_url":"https://salon.example/kontakt",'
+            '"quality_source_url":"https://reviews.example/salon"}]}'
+        )
+        provider = "litellm_gemini_stateful"
+        citations = (
+            OpenAICitation("https://salon.example/kontakt", "Kontakt"),
+            OpenAICitation("https://reviews.example/salon", "Bewertungen"),
+        )
+
+    class Client:
+        def __init__(self) -> None:
+            self.calls = []
+
+        def create_grounded_reply(self, prompt, instructions):
+            self.calls.append((prompt, instructions))
+            return Response()
+
+    client = Client()
+    engine = TeeBotusEngine(
+        account_store=store,
+        instructions=BotInstructions(openai_web_search=True),
+        llm_client=client,
+    )
+
+    result = engine.process(_event("/massage_salon_search", event_id="telegram:gemini-search"))
+
+    assert len(client.calls) == 1
+    assert "Salon Ruhe" in result[0].text
+    assert "Gemini" not in result[0].text
+
+
 def test_engine_offers_and_runs_salon_research_only_after_explicit_interest(tmp_path) -> None:
     store, account_id = _store(tmp_path)
     _set_city(store, account_id, "Berlin")

@@ -43,6 +43,43 @@ class SalonResearchProvider(Protocol):
     def research(self, city: str) -> SalonResearchResult: ...
 
 
+class GroundedLLMSalonResearchProvider:
+    def __init__(self, client: object, instructions: BotInstructions) -> None:
+        create_grounded_reply = getattr(client, "create_grounded_reply", None)
+        if not callable(create_grounded_reply):
+            raise ValueError("Grounded salon research requires create_grounded_reply")
+        self.client = client
+        self.instructions = instructions
+
+    def research(self, city: str) -> SalonResearchResult:
+        normalized_city = _bounded_text(city, 80)
+        if not normalized_city:
+            raise SalonResearchError("missing residence city")
+        instructions = replace(
+            self.instructions,
+            llm_max_output_tokens=max(self.instructions.llm_max_output_tokens or 0, 1800),
+            openai_max_output_tokens=max(self.instructions.openai_max_output_tokens or 0, 1800),
+        )
+        response = self.client.create_grounded_reply(_salon_research_prompt(normalized_city), instructions)
+        text = str(getattr(response, "text", "") or "").strip()
+        if not text:
+            raise SalonResearchError("empty salon research response")
+        citations = tuple(
+            SalonResearchCitation(
+                url=str(getattr(citation, "url", "") or ""),
+                title=str(getattr(citation, "title", "") or ""),
+            )
+            for citation in (getattr(response, "citations", ()) or ())
+        )
+        provider = _bounded_text(getattr(response, "provider", ""), 80) or "grounded_web_search"
+        return validate_salon_research_payload(
+            _json_object(text),
+            city=normalized_city,
+            citations=citations,
+            provider=provider,
+        )
+
+
 class OpenAISalonResearchProvider:
     def __init__(self, client: object, instructions: BotInstructions) -> None:
         create_reply = getattr(client, "create_reply", None)
@@ -373,6 +410,7 @@ def _parsed_datetime(value: object) -> datetime | None:
 
 
 __all__ = [
+    "GroundedLLMSalonResearchProvider",
     "OpenAISalonResearchProvider",
     "SalonCandidate",
     "SalonResearchCitation",

@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from TeeBotus.instructions import BotInstructions
-from TeeBotus.llm.base import LLMAPIError, LLMResponse
+from TeeBotus.llm.base import LLMAPIError, LLMCitation, LLMResponse
 from TeeBotus.llm.capabilities import LITELLM_TEXT_CAPABILITIES
 from TeeBotus.llm.free_tier import (
     GeminiBudgetReservation,
@@ -157,6 +157,8 @@ class LiteLLMTextClient:
         user_text: str,
         instructions: BotInstructions,
         previous_response_id: str | None = None,
+        *,
+        _tools: tuple[Mapping[str, object], ...] = (),
     ) -> LLMResponse:
         try:
             completion = _import_litellm_completion()
@@ -170,6 +172,12 @@ class LiteLLMTextClient:
             self.fallback_models,
             use_instruction_fallback_models=self.use_instruction_fallback_models,
         )
+        if _tools:
+            models = tuple(
+                model
+                for model in models
+                if _model_uses_google_gemini(provider=self.provider, model=model)
+            )
         if not models:
             raise LLMAPIError("LiteLLM model must not be empty")
 
@@ -178,6 +186,8 @@ class LiteLLMTextClient:
 
         errors: list[str] = []
         base_kwargs = self._completion_kwargs(user_text, instructions)
+        if _tools:
+            base_kwargs["tools"] = [dict(tool) for tool in _tools]
         primary_model = models[0]
         for model in models:
             _validate_litellm_local_service_targets(
@@ -281,9 +291,23 @@ class LiteLLMTextClient:
                     provider=self.provider_name,
                     model=model,
                     usage=usage,
+                    citations=_extract_litellm_citations(response),
                 )
         detail = "; ".join(errors) if errors else "no models attempted"
         raise LLMAPIError(f"LiteLLM completion failed for all configured models: {detail}")
+
+    def create_grounded_reply(self, user_text: str, instructions: BotInstructions) -> LLMResponse:
+        if self.provider not in {
+            "litellm_gemini_stateless",
+            "litellm_gemini_paid_stateless",
+        }:
+            raise LLMAPIError("Grounded web search requires a LiteLLM Gemini stateless provider")
+        return self.create_reply(
+            user_text,
+            instructions,
+            previous_response_id=None,
+            _tools=({"type": "web_search"},),
+        )
 
     def _completion_kwargs(self, user_text: str, instructions: BotInstructions, *, api_key_override: str | None = None) -> dict[str, object]:
         kwargs: dict[str, object] = {
@@ -731,6 +755,37 @@ def _extract_litellm_text(response: object) -> str:
         if text:
             return text
     return ""
+
+
+def _extract_litellm_citations(response: object) -> tuple[LLMCitation, ...]:
+    choices = _response_value(response, "choices")
+    if not isinstance(choices, Sequence) or isinstance(choices, str | bytes | bytearray):
+        return ()
+    citations: list[LLMCitation] = []
+    seen: set[str] = set()
+    for choice in choices[:8]:
+        message = _response_value(choice, "message")
+        annotations = _response_value(message, "annotations")
+        if not isinstance(annotations, Sequence) or isinstance(annotations, str | bytes | bytearray):
+            continue
+        for annotation in annotations[:100]:
+            citation = _response_value(annotation, "url_citation")
+            source = citation if citation is not None else annotation
+            url = str(_response_value(source, "url") or "").strip()
+            title = str(_response_value(source, "title") or "").strip()
+            if not _is_https_citation_url(url) or url in seen:
+                continue
+            seen.add(url)
+            citations.append(LLMCitation(url=url[:2000], title=title[:300]))
+    return tuple(citations)
+
+
+def _is_https_citation_url(value: str) -> bool:
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return False
+    return parsed.scheme == "https" and bool(parsed.hostname) and not parsed.username and not parsed.password
 
 
 def _extract_litellm_choice_text(choice: object) -> str:

@@ -1236,6 +1236,66 @@ def test_gemini_interactions_client_sends_stateful_request(monkeypatch: pytest.M
     ]
 
 
+def test_gemini_interactions_grounded_reply_is_stateless_and_keeps_search_citations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    class Interaction:
+        output_text = "grounded"
+        id = "interaction-grounded"
+        usage = {"input_tokens": 3, "output_tokens": 2}
+        outputs = [
+            {
+                "type": "google_search_result",
+                "result": [
+                    {
+                        "url": "https://salon.example/kontakt",
+                        "title": "Kontakt",
+                    }
+                ],
+            },
+            {
+                "type": "model_output",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "grounded",
+                        "annotations": [
+                            {
+                                "type": "url_citation",
+                                "url": "https://reviews.example/salon",
+                                "title": "Bewertungen",
+                            }
+                        ],
+                    }
+                ],
+            },
+        ]
+
+    def create_interaction(**kwargs):
+        calls.append(kwargs)
+        return Interaction()
+
+    monkeypatch.setitem(sys.modules, "litellm", types.SimpleNamespace(create_interaction=create_interaction))
+    client = GeminiInteractionsClient(
+        GeminiInteractionsSettings(
+            model="gemini/gemini-3.5-flash",
+            api_key="gemini-key",
+            gemini_free_tier_limits=GeminiFreeTierLimits(enabled=False),
+        )
+    )
+
+    response = client.create_grounded_reply("Search", BotInstructions(openai_system_prompt="System."))
+
+    assert calls[0]["tools"] == [{"type": "google_search"}]
+    assert "previous_interaction_id" not in calls[0]
+    assert [(citation.url, citation.title) for citation in response.citations] == [
+        ("https://salon.example/kontakt", "Kontakt"),
+        ("https://reviews.example/salon", "Bewertungen"),
+    ]
+
+
 def test_gemini_interactions_client_uses_google_api_key_env_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     keys: list[str] = []
 

@@ -6,6 +6,7 @@ import types
 import pytest
 
 from TeeBotus.instructions import BotInstructions
+from TeeBotus.llm.free_tier import GeminiFreeTierLimits
 from TeeBotus.llm_client import LLMAPIError, LiteLLMSettings, LiteLLMTextClient
 
 
@@ -45,6 +46,50 @@ def test_plan2_litellm_provider_acceptance_uses_fake_completion_without_network(
             "api_base": "http://127.0.0.1:11434",
             "api_key": "runtime-key",
         }
+    ]
+
+
+def test_gemini_stateless_grounded_reply_requests_web_search_and_keeps_citations(monkeypatch) -> None:
+    calls: list[dict[str, object]] = []
+
+    def completion(**kwargs):
+        calls.append(kwargs)
+        return {
+            "choices": [
+                {
+                    "message": {
+                        "content": "grounded",
+                        "annotations": [
+                            {
+                                "type": "url_citation",
+                                "url_citation": {
+                                    "url": "https://salon.example/kontakt",
+                                    "title": "Kontakt",
+                                },
+                            }
+                        ],
+                    }
+                }
+            ]
+        }
+
+    monkeypatch.setitem(sys.modules, "litellm", types.SimpleNamespace(completion=completion))
+    client = LiteLLMTextClient(
+        LiteLLMSettings(
+            provider="litellm_gemini_stateless",
+            model="gemini/gemini-3.5-flash",
+            fallback_models=("ollama_chat/llama3.1:8b",),
+            api_key="gemini-key",
+            gemini_free_tier_limits=GeminiFreeTierLimits(enabled=False),
+        )
+    )
+
+    response = client.create_grounded_reply("Search", BotInstructions())
+
+    assert calls[0]["tools"] == [{"type": "web_search"}]
+    assert calls[0]["model"] == "gemini/gemini-3.5-flash"
+    assert [(citation.url, citation.title) for citation in response.citations] == [
+        ("https://salon.example/kontakt", "Kontakt")
     ]
 
 
