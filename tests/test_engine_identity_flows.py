@@ -3255,6 +3255,44 @@ def test_engine_skips_bibliothekar_when_typed_route_requires_clarification(tmp_p
     assert searches == []
 
 
+def test_engine_skips_bibliothekar_after_low_confidence_intent_downgrade(tmp_path):
+    searches = []
+
+    class FakeLLMClient:
+        def create_reply(self, _user_text, _instructions, previous_response_id=None):
+            return OpenAIResponse("Bitte formuliere die Frage genauer.", "resp-library-low-confidence", None)
+
+    class FakeBibliothekar:
+        def search(self, query_text, **_kwargs):
+            searches.append(query_text)
+            return type("Selection", (), {"prompt_text": "unerwartete Quelle"})()
+
+    def decision_runner(_prompt, schema):
+        assert schema is MessageDecision
+        return {
+            "intent": {"intent": "bibliothekar_query", "confidence": 0.69},
+            "bibliothekar": {
+                "should_search": True,
+                "query": "unklare Quelle",
+                "confidence": 0.99,
+            },
+        }
+
+    engine = TeeBotusEngine(
+        account_store=store(tmp_path),
+        instructions=BotInstructions(openai_enabled=True, user_memory_enabled=False, bibliothekar_enabled=True),
+        llm_client=FakeLLMClient(),
+        bibliothekar_store=FakeBibliothekar(),
+        structured_decision_runner=decision_runner,
+        skip_memory_candidate_structured_decision=True,
+    )
+
+    actions = engine.process(event(telegram_identity_key(1), "Suche bitte in meiner unklaren Quelle"))
+
+    assert actions[-1].text == "Bitte formuliere die Frage genauer."
+    assert searches == []
+
+
 def test_engine_does_not_classify_unrelated_new_feature_question(tmp_path):
     calls = []
 

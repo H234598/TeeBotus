@@ -4157,7 +4157,7 @@ def _build_bibliothekar_context(
     try:
         filters: dict[str, object] = {}
         if message_decision is not None:
-            if message_decision.intent.requires_clarification:
+            if message_decision.intent.destination == "none" or message_decision.intent.requires_clarification:
                 return ""
             decision = message_decision.bibliothekar
             if decision is None:
