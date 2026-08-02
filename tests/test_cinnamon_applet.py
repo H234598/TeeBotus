@@ -2909,6 +2909,60 @@ def test_cinnamon_applet_dispatcher_refresh_queues_while_read_is_running() -> No
     assert result is True
 
 
+def test_cinnamon_applet_dispatcher_refresh_updates_top_health() -> None:
+    result = _run_js_applet_expression(
+        """
+        (function() {
+          let values = {menuRefreshes: 0};
+          applet.showHistoryDispatcherSection = true;
+          applet.appletRemoved = false;
+          applet.historyDispatcherRunning = true;
+          applet.historyDispatcherRefreshPending = false;
+          applet.historyDispatcherPayload = {
+            schema_version: 1,
+            ok: false,
+            generated_at: new Date().toISOString(),
+            last_error: "dispatch failed",
+            queued: 1,
+            total: 1,
+            collector: {enabled: true, sources: 1},
+            dispatch: {enabled: true, paused: false},
+            queue_preview: []
+          };
+          applet.historyDispatcherError = "";
+          applet.statusPayload = {
+            ok: true,
+            version: "1.2.3",
+            repo: {short_commit: "abc123"},
+            unit: {active_state: "active", sub_state: "running", returncode: 0},
+            health: {status: "ok", classification_version: 2, total_problem_count: 0, command_ok: true},
+            runtime: {returncode: 0, summary: {instances: "Demo", channels: "telegram"}, status_counts: {}},
+            qdrant: {collections: {}}
+          };
+          applet.statusText = "Health OK";
+          applet.headerItem = {label: {set_text: function(value) { values.header = value; }}};
+          applet.summaryItem = {label: {set_text: function(value) { values.summary = value; }}};
+          applet.versionItem = {label: {set_text: function(value) { values.version = value; }}};
+          applet.set_applet_label = function(value) { values.label = value; };
+          applet.set_applet_tooltip = function(value) { values.tooltip = value; };
+          applet._refreshMenuContents = function() { values.menuRefreshes += 1; };
+          applet._finishHistoryDispatcherStatusRefresh();
+          values.statusText = applet.statusText;
+          values.running = applet.historyDispatcherRunning;
+          return values;
+        })()
+        """
+    )
+
+    assert result["running"] is False
+    assert result["menuRefreshes"] == 1
+    assert result["statusText"].startswith("Warnungen 1")
+    assert "Dispatcher Warnung" in result["statusText"]
+    assert "Dispatcher Warnung" in result["tooltip"]
+    assert "Dispatcher Warnung" in result["summary"]
+    assert "Health: Warnung" in result["version"]
+
+
 def test_cinnamon_applet_top_health_includes_dispatcher_warning() -> None:
     result = _run_js_applet_expression(
         """

@@ -833,7 +833,12 @@ TeeBotusApplet.prototype = {
 
   _finishHistoryDispatcherStatusRefresh: function() {
     this.historyDispatcherRunning = false;
-    this._populateHistoryDispatcherMenu();
+    if (this.statusPayload) {
+      this._setStatusText(this._statusSummary(this.statusPayload));
+      this._refreshMenuContents();
+    } else {
+      this._populateHistoryDispatcherMenu();
+    }
     if (this.historyDispatcherRefreshPending && !this.appletRemoved && this.showHistoryDispatcherSection) {
       this.historyDispatcherRefreshPending = false;
       this._refreshHistoryDispatcherStatus();
