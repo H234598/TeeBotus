@@ -389,6 +389,33 @@ def test_engine_decline_discards_pending_location_without_queueing(tmp_path) -> 
     assert store.read_crisis_location_outbox(account_id) == []
 
 
+def test_engine_pending_crisis_location_accepts_standard_cancel_command(tmp_path) -> None:
+    store, account_id = _store(tmp_path)
+    engine = TeeBotusEngine(
+        account_store=store,
+        instructions=BotInstructions(user_memory_enabled=True),
+    )
+    engine.state.set_pending_flow(
+        "Depressionsbot",
+        account_id,
+        "crisis_location",
+        {
+            "channel": "telegram",
+            "chat_id": "123",
+            "identity_key": telegram_identity_key(1),
+            "latitude": 52.52,
+            "longitude": 13.4,
+            "request_id": "a" * 32,
+        },
+    )
+
+    actions = engine.process(_event("/cancel"))
+
+    assert actions[0].text == "Verstanden. Der Standort wird nicht weitergeleitet."
+    assert engine.state.get_pending_flow("Depressionsbot", account_id, "crisis_location") is None
+    assert store.read_crisis_location_outbox(account_id) == []
+
+
 def test_engine_rejects_crisis_location_confirmation_from_other_chat(tmp_path) -> None:
     store, account_id = _store(tmp_path)
 

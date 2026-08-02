@@ -38,6 +38,19 @@ def _engine(account_store: AccountStore, runner) -> TeeBotusEngine:
     )
 
 
+def _message_decision(*, is_executive: bool = True, occupation: str = "Polizist", confidence: float = 0.99) -> dict[str, object]:
+    return {
+        "intent": {"intent": "chat", "destination": "chat", "confidence": 1.0},
+        "executive": {
+            "is_executive": is_executive,
+            "occupation": occupation,
+            "confidence": confidence,
+            "reason_short": "Explicit current occupation" if is_executive else "General discussion",
+            "source": "model",
+        },
+    }
+
+
 def test_executive_claim_requires_typed_decision_and_explicit_confirmation(tmp_path) -> None:
     account_store = _store(tmp_path)
     identity = telegram_identity_key(1)
@@ -46,17 +59,11 @@ def test_executive_claim_requires_typed_decision_and_explicit_confirmation(tmp_p
 
     def runner(prompt: str, schema: type[object]) -> dict[str, object]:
         calls.append((prompt, schema.__name__))
-        return {
-            "is_executive": True,
-            "occupation": "Polizistin",
-            "confidence": 0.98,
-            "reason_short": "Current first-person occupation",
-            "source": "model",
-        }
+        return _message_decision(occupation="Polizistin", confidence=0.98)
 
     actions = _engine(account_store, runner).process(_event(identity, "Ich arbeite als Polizistin."))
 
-    executive_calls = [call for call in calls if call[1] == "ExecutiveOccupationDecision"]
+    executive_calls = [call for call in calls if call[1] == "MessageDecision"]
     assert len(executive_calls) == 1
     assert account_store.executive_exclusion_state(account_id).excluded is False
     assert len(actions) == 1
@@ -70,14 +77,8 @@ def test_executive_discussion_does_not_persist_or_prompt(tmp_path) -> None:
     account_id = account_store.resolve_or_create_account(identity)
 
     def runner(_prompt: str, schema: type[object]) -> dict[str, object]:
-        assert schema.__name__ == "ExecutiveOccupationDecision"
-        return {
-            "is_executive": False,
-            "occupation": "",
-            "confidence": 0.99,
-            "reason_short": "General question about police",
-            "source": "model",
-        }
+        assert schema.__name__ == "MessageDecision"
+        return _message_decision(is_executive=False, occupation="")
 
     actions = _engine(account_store, runner).process(_event(identity, "Was macht die Polizei eigentlich?"))
 
@@ -121,6 +122,20 @@ def test_executive_decision_failure_falls_through_without_persistence(tmp_path) 
     assert all("/executive_confirm" not in [button.text for button in getattr(action, "buttons", ())] for action in actions)
 
 
+def test_pending_executive_exclusion_accepts_standard_cancel_command(tmp_path) -> None:
+    account_store = _store(tmp_path)
+    identity = telegram_identity_key(1)
+    account_id = account_store.resolve_or_create_account(identity)
+    engine = _engine(account_store, lambda _prompt, _schema: _message_decision())
+
+    engine.process(_event(identity, "Ich bin Polizist."))
+    actions = engine.process(_event(identity, "/cancel"))
+
+    assert actions[0].text == "Verstanden. Diese Angabe wird nicht gespeichert."
+    assert engine.state.get_pending_flow("Depressionsbot", account_id, "executive_exclusion") is None
+    assert account_store.executive_exclusion_state(account_id).excluded is False
+
+
 def test_confirmed_executive_is_blocked_before_observers_and_proactive_policy(tmp_path, monkeypatch) -> None:
     account_store = _store(tmp_path)
     identity = telegram_identity_key(1)
@@ -130,13 +145,7 @@ def test_confirmed_executive_is_blocked_before_observers_and_proactive_policy(tm
     def runner(_prompt: str, _schema: type[object]) -> dict[str, object]:
         nonlocal model_calls
         model_calls += 1
-        return {
-            "is_executive": True,
-            "occupation": "Polizist",
-            "confidence": 0.99,
-            "reason_short": "Explicit current occupation",
-            "source": "model",
-        }
+        return _message_decision()
 
     engine = _engine(account_store, runner)
     engine.process(_event(identity, "Ich bin Polizist."))
@@ -179,13 +188,7 @@ def test_memory_reset_removes_confirmed_executive_exclusion(tmp_path) -> None:
     account_id = account_store.resolve_or_create_account(identity)
 
     def runner(_prompt: str, _schema: type[object]) -> dict[str, object]:
-        return {
-            "is_executive": True,
-            "occupation": "Polizist",
-            "confidence": 0.99,
-            "reason_short": "Explicit current occupation",
-            "source": "model",
-        }
+        return _message_decision()
 
     engine = _engine(account_store, runner)
     engine.process(_event(identity, "Ich bin Polizist."))
@@ -207,13 +210,7 @@ def test_executive_exclusion_survives_engine_restart_and_linked_signal_identity(
     account_store.link_identity_to_account(signal_identity, account_id)
 
     def runner(_prompt: str, _schema: type[object]) -> dict[str, object]:
-        return {
-            "is_executive": True,
-            "occupation": "Polizist",
-            "confidence": 0.99,
-            "reason_short": "Explicit current occupation",
-            "source": "model",
-        }
+        return _message_decision()
 
     first_engine = _engine(account_store, runner)
     first_engine.process(_event(telegram_identity, "Ich bin Polizist."))
@@ -232,13 +229,7 @@ def test_memory_reset_failure_keeps_executive_exclusion(tmp_path, monkeypatch) -
     account_id = account_store.resolve_or_create_account(identity)
 
     def runner(_prompt: str, _schema: type[object]) -> dict[str, object]:
-        return {
-            "is_executive": True,
-            "occupation": "Polizist",
-            "confidence": 0.99,
-            "reason_short": "Explicit current occupation",
-            "source": "model",
-        }
+        return _message_decision()
 
     engine = _engine(account_store, runner)
     engine.process(_event(identity, "Ich bin Polizist."))

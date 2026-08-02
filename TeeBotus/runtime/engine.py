@@ -2185,7 +2185,7 @@ class TeeBotusEngine:
         message_decision: MessageDecision | None = None,
     ) -> list[OutgoingAction] | None:
         command = _command_name(event.text)
-        if command and command not in {"/executive_confirm", "/executive_decline"}:
+        if command and command not in {"/cancel", "/executive_confirm", "/executive_decline"}:
             return None
         conversation_scope = _pending_flow_conversation_scope(event)
         try:
@@ -2218,7 +2218,7 @@ class TeeBotusEngine:
                     LOGGER.exception("Executive exclusion confirmation failed instance=%s account=%s", event.instance, account_id)
                     return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_STATE_ERROR, track=False)]
                 return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_BLOCKED, track=False)]
-            if command == "/executive_decline":
+            if command in {"/cancel", "/executive_decline"}:
                 try:
                     popped = self.state.pop_pending_flow(
                         event.instance,
@@ -2278,7 +2278,7 @@ class TeeBotusEngine:
         message_decision: MessageDecision | None = None,
     ) -> list[OutgoingAction] | None:
         command = _command_name(event.text)
-        if event.location is None and command not in {"/crisis_location_forward", "/crisis_location_decline"}:
+        if event.location is None and command not in {"/cancel", "/crisis_location_forward", "/crisis_location_decline"}:
             return None
         if event.location is not None and self.crisis_location_target is None:
             return None
@@ -2294,7 +2294,7 @@ class TeeBotusEngine:
             LOGGER.exception("Crisis-location pending-state lookup failed instance=%s account=%s", event.instance, account_id)
             return [SendText(event.chat_id, CRISIS_LOCATION_STATE_ERROR, track=False)]
         if pending is not None and _pending_flow_matches_event(pending, event):
-            if command == "/crisis_location_decline":
+            if command in {"/cancel", "/crisis_location_decline"}:
                 try:
                     popped = self.state.pop_pending_flow(
                         event.instance,
