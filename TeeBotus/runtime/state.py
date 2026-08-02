@@ -171,6 +171,7 @@ class RuntimeState:
 
     pending_flows: dict[PendingFlowStateKey, dict[str, Any]] = field(default_factory=dict)
     pending_flow_created_at: dict[PendingFlowStateKey, float] = field(default_factory=dict)
+    _pending_flow_next_expiry_at: float = field(default=0.0, init=False, repr=False)
     link_notifications: dict[tuple[str, str, str], dict[str, str]] = field(default_factory=dict)
     previous_response_ids: dict[PreviousResponseStateKey, str] = field(default_factory=dict)
     previous_response_scopes: dict[PreviousResponseStateKey, tuple[str, str, str]] = field(default_factory=dict)
@@ -211,7 +212,7 @@ class RuntimeState:
         self._purge_expired_pending_flows()
         key = self._pending_flow_key(instance_name, account_id, flow_type, conversation_scope)
         self.pending_flows[key] = deepcopy(payload)
-        self.pending_flow_created_at[key] = time.time()
+        self._record_pending_flow_created_at(key)
 
     def pop_pending_flow(
         self,
@@ -259,7 +260,7 @@ class RuntimeState:
         if current is None or current != expected:
             return False
         self.pending_flows[key] = deepcopy(dict(payload))
-        self.pending_flow_created_at[key] = time.time()
+        self._record_pending_flow_created_at(key)
         return True
 
     def get_pending_flow(
@@ -277,10 +278,28 @@ class RuntimeState:
 
     def _purge_expired_pending_flows(self) -> None:
         now = time.time()
+        if self._pending_flow_next_expiry_at > now:
+            return
+        next_expiry_at = 0.0
         for key, created_at in list(self.pending_flow_created_at.items()):
             if created_at <= 0 or now - created_at > PENDING_FLOW_TTL_SECONDS:
                 self.pending_flow_created_at.pop(key, None)
                 self.pending_flows.pop(key, None)
+                continue
+            expiry_at = created_at + PENDING_FLOW_TTL_SECONDS
+            if next_expiry_at <= 0 or expiry_at < next_expiry_at:
+                next_expiry_at = expiry_at
+        self._pending_flow_next_expiry_at = next_expiry_at
+
+    def _record_pending_flow_created_at(self, key: PendingFlowStateKey) -> None:
+        created_at = time.time()
+        self.pending_flow_created_at[key] = created_at
+        if created_at <= 0:
+            self._pending_flow_next_expiry_at = 0.0
+            return
+        expiry_at = created_at + PENDING_FLOW_TTL_SECONDS
+        if self._pending_flow_next_expiry_at <= 0 or expiry_at < self._pending_flow_next_expiry_at:
+            self._pending_flow_next_expiry_at = expiry_at
 
     def _previous_response_key(
         self,

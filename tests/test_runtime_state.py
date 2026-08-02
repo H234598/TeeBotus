@@ -1324,6 +1324,31 @@ def test_runtime_state_store_purges_stale_pending_flows_when_setting_another_flo
     assert stale_key not in state.pending_flow_created_at
 
 
+def test_runtime_state_store_skips_global_expiry_scan_before_next_deadline(tmp_path, monkeypatch):
+    import TeeBotus.runtime.state as state_module
+
+    class CountedTimestamps(dict):
+        item_scans = 0
+
+        def items(self):
+            self.item_scans += 1
+            return super().items()
+
+    clock = [1000.0]
+    monkeypatch.setattr(state_module.time, "time", lambda: clock[0])
+    state = RuntimeStateStore(tmp_path / "Bot" / "data", instance_name="Bot", secret_provider=StaticSecretProvider(b"s" * 32))
+    state.set_pending_flow("Bot", ACCOUNT_ID, "route", {"step": "live"})
+    timestamps = CountedTimestamps(state.pending_flow_created_at)
+    state.pending_flow_created_at = timestamps
+
+    assert state.get_pending_flow("Bot", ACCOUNT_ID, "route") == {"step": "live"}
+    assert timestamps.item_scans == 0
+
+    clock[0] += PENDING_FLOW_TTL_SECONDS + 1
+    assert state.get_pending_flow("Bot", ACCOUNT_ID, "route") is None
+    assert timestamps.item_scans == 1
+
+
 def test_runtime_state_store_scopes_key_fingerprint_only_lookup(tmp_path):
     provider = StaticSecretProvider(b"s" * 32)
     data_dir = tmp_path / "Bot" / "data"
