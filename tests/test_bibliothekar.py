@@ -349,6 +349,28 @@ def test_bibliothekar_index_stale_check_rejects_malformed_container_metadata(tmp
     assert bibliothekar_module._index_is_stale(index, library_dir) is True
 
 
+def test_bibliothekar_index_stale_check_rejects_malformed_document_entry(tmp_path):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+    index["documents"] = {"broken": "not-a-document"}
+
+    assert bibliothekar_module._index_is_stale(index, library_dir) is True
+
+
+def test_bibliothekar_index_stale_check_rejects_duplicate_document_paths(tmp_path):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "notes.txt").write_text("Unique source.", encoding="utf-8")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+    document = next(iter(index["documents"].values()))
+    index["documents"]["duplicate"] = dict(document)
+
+    assert bibliothekar_module._index_is_stale(index, library_dir) is True
+
+
 def test_bibliothekar_read_index_rebuilds_malformed_chunk_count(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

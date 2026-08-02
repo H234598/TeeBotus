@@ -1221,14 +1221,15 @@ def _index_is_stale(index: dict[str, Any], library_dir: Path) -> bool:
     indexed: dict[str, tuple[int, int]] = {}
     for document in documents.values():
         if not isinstance(document, dict):
-            continue
+            return True
         relative = str(document.get("relative_path") or "")
-        if relative:
-            size_bytes = _index_integer(document.get("size_bytes", -1))
-            mtime_ns = _index_integer(document.get("mtime_ns", -1))
-            if size_bytes is None or mtime_ns is None:
-                return True
-            indexed[relative] = (size_bytes, mtime_ns)
+        if not relative or relative in indexed:
+            return True
+        size_bytes = _index_integer(document.get("size_bytes", -1))
+        mtime_ns = _index_integer(document.get("mtime_ns", -1))
+        if size_bytes is None or mtime_ns is None:
+            return True
+        indexed[relative] = (size_bytes, mtime_ns)
     return current != indexed
 
 
