@@ -358,6 +358,102 @@ def test_bibliothekar_rebuild_streams_chunk_jsonl_to_atomic_writer(tmp_path, mon
     assert len(store.chunks_path.read_text(encoding="utf-8").splitlines()) == index["chunk_count"]
 
 
+def test_bibliothekar_rebuild_indexes_documents_while_streaming_chunk_store(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "first.txt").write_text("Erste Bibliothekar Quelle.", encoding="utf-8")
+    (library_dir / "second.txt").write_text("Zweite Bibliothekar Quelle.", encoding="utf-8")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    original_index_document = bibliothekar_module._index_document
+    original_write_text_atomically = bibliothekar_module._write_text_atomically
+    chunk_writer_active = False
+    indexing_states = []
+
+    def track_index_document(*args, **kwargs):
+        indexing_states.append(chunk_writer_active)
+        return original_index_document(*args, **kwargs)
+
+    def track_chunk_writer(path, text):
+        nonlocal chunk_writer_active
+        if path != store.chunks_path:
+            return original_write_text_atomically(path, text)
+        chunk_writer_active = True
+        try:
+            return original_write_text_atomically(path, text)
+        finally:
+            chunk_writer_active = False
+
+    monkeypatch.setattr(bibliothekar_module, "_index_document", track_index_document)
+    monkeypatch.setattr(bibliothekar_module, "_write_text_atomically", track_chunk_writer)
+
+    index = store.rebuild()
+
+    assert index["chunk_count"] == 2
+    assert indexing_states == [True, True]
+
+
+def test_bibliothekar_rebuild_releases_document_chunks_before_indexing_next_document(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "first.txt").write_text("Erste Quelle.", encoding="utf-8")
+    (library_dir / "second.txt").write_text("Zweite Quelle.", encoding="utf-8")
+    live_first_chunks = weakref.WeakSet()
+    first_chunks_live_during_second_index = []
+    index_calls = 0
+
+    class TrackedChunk(dict):
+        __hash__ = object.__hash__
+
+    def fake_index_document(path, _library_dir, _now, _source_metadata):
+        nonlocal index_calls
+        index_calls += 1
+        if index_calls == 2:
+            gc.collect()
+            first_chunks_live_during_second_index.append(bool(live_first_chunks))
+        chunk = TrackedChunk(
+            {
+                "chunk_id": f"chunk-{index_calls}",
+                "categories": ["allgemein"],
+                "topics": ["quelle"],
+                "text": path.stem,
+            }
+        )
+        if index_calls == 1:
+            live_first_chunks.add(chunk)
+        return {"document_id": f"document-{index_calls}"}, [chunk]
+
+    monkeypatch.setattr(bibliothekar_module, "_index_document", fake_index_document)
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+
+    index = store.rebuild()
+    persisted_ids = {
+        json.loads(line)["chunk_id"]
+        for line in store.chunks_path.read_text(encoding="utf-8").splitlines()
+    }
+
+    assert index["chunk_count"] == 2
+    assert persisted_ids == {"chunk-1", "chunk-2"}
+    assert first_chunks_live_during_second_index == [False]
+
+
+def test_bibliothekar_streamed_index_summaries_match_persisted_chunks(tmp_path):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "therapy.txt").write_text("Depression Therapie Schlaf Aktivierung.", encoding="utf-8")
+    (library_dir / "work.txt").write_text("Arbeit Projekt Team Termin Planung.", encoding="utf-8")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+
+    index = store.rebuild()
+    chunks = [json.loads(line) for line in store.chunks_path.read_text(encoding="utf-8").splitlines()]
+
+    assert index["chunk_count"] == len(chunks)
+    assert index["categories"] == bibliothekar_module._summarize_categories(chunks)
+    assert index["topics"] == bibliothekar_module._top_keywords(
+        " ".join(" ".join(chunk.get("topics", [])) for chunk in chunks),
+        limit=48,
+    )
+
+
 def test_bibliothekar_rebuilds_nonempty_chunk_store_for_zero_chunk_index(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

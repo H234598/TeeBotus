@@ -336,17 +336,39 @@ class BibliothekarStore:
         now = _utc_timestamp()
         source_metadata = _read_harvest_source_metadata(self.library_dir)
         documents: dict[str, Any] = {}
-        chunks: list[dict[str, Any]] = []
-        for path in _iter_document_paths(self.library_dir):
+        chunk_count = 0
+        category_counts: dict[str, int] = {}
+        topic_counts: dict[str, int] = {}
+        topic_terms_seen = 0
+
+        def document_chunk_lines(path: Path) -> Iterator[str]:
+            nonlocal chunk_count, topic_terms_seen
             try:
                 document, document_chunks = _index_document(path, self.library_dir, now, source_metadata)
             except OSError as exc:
                 LOGGER.warning("Skipped unsafe or unavailable Bibliothek document %s: %s", path, exc)
-                continue
+                return
+            documents[str(document["document_id"])] = document
             for chunk in document_chunks:
                 chunk["instance_name"] = self.instance_name
-            documents[str(document["document_id"])] = document
-            chunks.extend(document_chunks)
+                chunk_count += 1
+                categories = chunk.get("categories") if isinstance(chunk.get("categories"), list) else []
+                for category in categories:
+                    category_key = str(category)
+                    category_counts[category_key] = category_counts.get(category_key, 0) + 1
+                remaining_topic_terms = 100000 - topic_terms_seen
+                if remaining_topic_terms > 0:
+                    topic_text = " ".join(chunk.get("topics", []))
+                    for keyword in _keywords(topic_text, limit=remaining_topic_terms):
+                        topic_counts[keyword] = topic_counts.get(keyword, 0) + 1
+                        topic_terms_seen += 1
+                yield json.dumps(chunk, ensure_ascii=False, sort_keys=True) + "\n"
+
+        def chunk_lines() -> Iterator[str]:
+            for path in _iter_document_paths(self.library_dir):
+                yield from document_chunk_lines(path)
+
+        _write_text_atomically(self.chunks_path, chunk_lines())
         index = {
             "schema_version": LIBRARY_SCHEMA_VERSION,
             "scope": "instance_library",
@@ -357,13 +379,11 @@ class BibliothekarStore:
             "harvest_manifest": _harvest_manifest_signature(self.library_dir),
             "documents": documents,
             "chunk_store": LIBRARY_CHUNKS_FILENAME,
-            "chunk_count": len(chunks),
-            "categories": _summarize_categories(chunks),
-            "topics": _top_keywords(" ".join(" ".join(chunk.get("topics", [])) for chunk in chunks), limit=48),
+            "chunk_count": chunk_count,
+            "categories": dict(sorted(category_counts.items(), key=lambda item: item[1], reverse=True)),
+            "topics": _top_counted_keywords(topic_counts, limit=48),
         }
         _write_json(self.index_path, index)
-        chunk_lines = (json.dumps(chunk, ensure_ascii=False, sort_keys=True) + "\n" for chunk in chunks)
-        _write_text_atomically(self.chunks_path, chunk_lines)
         return index
 
 
@@ -1159,6 +1179,10 @@ def _top_keywords(text: str, *, limit: int) -> list[str]:
     counts: dict[str, int] = {}
     for keyword in _keywords(text, limit=100000):
         counts[keyword] = counts.get(keyword, 0) + 1
+    return _top_counted_keywords(counts, limit=limit)
+
+
+def _top_counted_keywords(counts: dict[str, int], *, limit: int) -> list[str]:
     return [keyword for keyword, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:limit]]
 
 
