@@ -4,7 +4,7 @@ from TeeBotus.instructions import BotInstructions
 from TeeBotus.decisions import is_executive_occupation_candidate
 from TeeBotus.runtime.accounts import AccountStore, StaticSecretProvider, signal_identity_key, telegram_identity_key
 from TeeBotus.runtime.actions import SendText
-from TeeBotus.runtime.engine import TeeBotusEngine
+from TeeBotus.runtime.engine import EXECUTIVE_EXCLUSION_STATE_ERROR, TeeBotusEngine
 from TeeBotus.runtime.events import IncomingEvent
 from TeeBotus.runtime.proactive_agent import proactive_policy_decision
 
@@ -133,6 +133,20 @@ def test_pending_executive_exclusion_accepts_standard_cancel_command(tmp_path) -
 
     assert actions[0].text == "Verstanden. Diese Angabe wird nicht gespeichert."
     assert engine.state.get_pending_flow("Depressionsbot", account_id, "executive_exclusion") is None
+    assert account_store.executive_exclusion_state(account_id).excluded is False
+
+
+def test_executive_confirmation_does_not_mutate_when_pending_state_cannot_be_consumed(tmp_path, monkeypatch) -> None:
+    account_store = _store(tmp_path)
+    identity = telegram_identity_key(1)
+    account_id = account_store.resolve_or_create_account(identity)
+    engine = _engine(account_store, lambda _prompt, _schema: _message_decision())
+    engine.process(_event(identity, "Ich bin Polizist."))
+    monkeypatch.setattr(engine.state, "consume_pending_flow", lambda *_args, **_kwargs: None)
+
+    actions = engine.process(_event(identity, "/executive_confirm"))
+
+    assert actions[0].text == EXECUTIVE_EXCLUSION_STATE_ERROR
     assert account_store.executive_exclusion_state(account_id).excluded is False
 
 

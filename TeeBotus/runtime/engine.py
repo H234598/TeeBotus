@@ -2209,16 +2209,23 @@ class TeeBotusEngine:
                 return None
             if command == "/executive_confirm":
                 try:
-                    self.account_store.confirm_executive_exclusion(
-                        account_id,
-                        occupation=str(pending.get("occupation") or ""),
-                        source=event.channel,
-                    )
-                    self.state.pop_pending_flow(
+                    consumed = self.state.consume_pending_flow(
                         event.instance,
                         account_id,
                         EXECUTIVE_EXCLUSION_FLOW,
+                        expected=pending,
                         conversation_scope=conversation_scope,
+                    )
+                except Exception:  # noqa: BLE001 - confirmation must never claim success after persistence failure.
+                    LOGGER.exception("Executive exclusion confirmation failed instance=%s account=%s", event.instance, account_id)
+                    return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_STATE_ERROR, track=False)]
+                if consumed is None:
+                    return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_STATE_ERROR, track=False)]
+                try:
+                    self.account_store.confirm_executive_exclusion(
+                        account_id,
+                        occupation=str(consumed.get("occupation") or ""),
+                        source=event.channel,
                     )
                 except Exception:  # noqa: BLE001 - confirmation must never claim success after persistence failure.
                     LOGGER.exception("Executive exclusion confirmation failed instance=%s account=%s", event.instance, account_id)
@@ -2226,10 +2233,11 @@ class TeeBotusEngine:
                 return [SendText(event.chat_id, EXECUTIVE_EXCLUSION_BLOCKED, track=False)]
             if command in {"/cancel", "/executive_decline"}:
                 try:
-                    popped = self.state.pop_pending_flow(
+                    popped = self.state.consume_pending_flow(
                         event.instance,
                         account_id,
                         EXECUTIVE_EXCLUSION_FLOW,
+                        expected=pending,
                         conversation_scope=conversation_scope,
                     )
                 except Exception:  # noqa: BLE001 - cancellation must fail closed when state is unavailable.
