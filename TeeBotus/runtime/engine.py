@@ -2714,12 +2714,13 @@ class TeeBotusEngine:
         return [SendText(event.chat_id, format_travel_time_estimate(salon_name=salon_name, estimate=estimate), track=False)]
 
     def _memory_reset_actions(self, event: IncomingEvent, account_id: str, instructions: BotInstructions) -> list[OutgoingAction] | None:
-        def pop_memory_reset() -> bool:
+        def consume_memory_reset(expected: dict[str, Any]) -> bool:
             try:
-                popped = self.state.pop_pending_flow(
+                popped = self.state.consume_pending_flow(
                     event.instance,
                     account_id,
                     "memory_reset",
+                    expected=expected,
                     conversation_scope=_pending_flow_conversation_scope(event),
                 )
             except Exception:  # noqa: BLE001 - reset state failures must fail closed.
@@ -2744,7 +2745,7 @@ class TeeBotusEngine:
             if not _pending_flow_matches_event(pending, event):
                 return None
             if _is_memory_reset_confirmation(event.text):
-                if not pop_memory_reset():
+                if not consume_memory_reset(pending):
                     return [SendText(event.chat_id, instructions.user_memory_reset_error)]
                 try:
                     _delete_semantic_memory_index(self.account_store, account_id, instructions)
@@ -2754,16 +2755,16 @@ class TeeBotusEngine:
                     return [SendText(event.chat_id, instructions.user_memory_reset_error)]
                 return [SendText(event.chat_id, instructions.user_memory_reset_success)]
             if _is_memory_reset_cancellation(event.text):
-                if not pop_memory_reset():
+                if not consume_memory_reset(pending):
                     return [SendText(event.chat_id, instructions.user_memory_reset_error)]
                 return [SendText(event.chat_id, instructions.user_memory_reset_cancelled)]
             if _is_memory_reset_intent(event.text):
                 if _memory_reset_targets_forbidden(event.text):
-                    if not pop_memory_reset():
+                    if not consume_memory_reset(pending):
                         return [SendText(event.chat_id, instructions.user_memory_reset_error)]
                     return [SendText(event.chat_id, instructions.user_memory_reset_only_own)]
                 return [SendText(event.chat_id, instructions.user_memory_reset_confirm, buttons=MEMORY_RESET_BUTTONS)]
-            if not pop_memory_reset():
+            if not consume_memory_reset(pending):
                 return [SendText(event.chat_id, instructions.user_memory_reset_error)]
             return None
         if not _is_memory_reset_intent(event.text):

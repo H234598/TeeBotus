@@ -5567,7 +5567,7 @@ def test_engine_memory_reset_does_not_mutate_when_confirmation_state_disappears(
     engine = TeeBotusEngine(account_store=account_store, instructions=BotInstructions(user_memory_enabled=True))
 
     engine.process(event(identity, "/reset_memorys", channel="signal"))
-    monkeypatch.setattr(engine.state, "pop_pending_flow", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(engine.state, "consume_pending_flow", lambda *_args, **_kwargs: None)
     reset_calls: list[str] = []
     monkeypatch.setattr(account_store, "reset_structured_memory", lambda account_id: reset_calls.append(account_id))
 
@@ -5577,12 +5577,47 @@ def test_engine_memory_reset_does_not_mutate_when_confirmation_state_disappears(
     assert reset_calls == []
 
 
+def test_engine_memory_reset_does_not_mutate_or_remove_replaced_confirmation_state(tmp_path, monkeypatch):
+    account_store = store(tmp_path)
+    identity = signal_identity_key(source_uuid="memory-reset-state-replaced")
+    engine = TeeBotusEngine(account_store=account_store, instructions=BotInstructions(user_memory_enabled=True))
+    engine.process(event(identity, "/reset_memorys", channel="signal"))
+    account_id = account_store.get_account_for_identity(identity)
+    assert account_id is not None
+    original_get = engine.state.get_pending_flow
+    replaced = False
+
+    def replace_after_get(*args, **kwargs):
+        nonlocal replaced
+        pending = original_get(*args, **kwargs)
+        if args[2] == "memory_reset" and pending is not None and not replaced:
+            replaced = True
+            engine.state.set_pending_flow(
+                "Depressionsbot",
+                account_id,
+                "memory_reset",
+                {**pending, "generation": "replacement"},
+                conversation_scope=kwargs.get("conversation_scope", ""),
+            )
+        return pending
+
+    monkeypatch.setattr(engine.state, "get_pending_flow", replace_after_get)
+    reset_calls: list[str] = []
+    monkeypatch.setattr(account_store, "reset_structured_memory", lambda current_account_id: reset_calls.append(current_account_id))
+
+    actions = engine.process(event(identity, "ja", channel="signal"))
+
+    assert actions[0].text == BotInstructions().user_memory_reset_error
+    assert reset_calls == []
+    assert original_get("Depressionsbot", account_id, "memory_reset")["generation"] == "replacement"
+
+
 def test_engine_memory_reset_cancel_does_not_claim_success_when_state_disappears(tmp_path, monkeypatch):
     account_store = store(tmp_path)
     identity = signal_identity_key(source_uuid="memory-reset-cancel-state-disappears")
     engine = TeeBotusEngine(account_store=account_store, instructions=BotInstructions(user_memory_enabled=True))
     engine.process(event(identity, "/reset_memorys", channel="signal"))
-    monkeypatch.setattr(engine.state, "pop_pending_flow", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(engine.state, "consume_pending_flow", lambda *_args, **_kwargs: None)
 
     actions = engine.process(event(identity, "nein", channel="signal"))
 
@@ -5594,7 +5629,7 @@ def test_engine_memory_reset_forbidden_target_does_not_hide_state_failure(tmp_pa
     identity = signal_identity_key(source_uuid="memory-reset-forbidden-state-failure")
     engine = TeeBotusEngine(account_store=account_store, instructions=BotInstructions(user_memory_enabled=True))
     engine.process(event(identity, "/reset_memorys", channel="signal"))
-    monkeypatch.setattr(engine.state, "pop_pending_flow", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(engine.state, "consume_pending_flow", lambda *_args, **_kwargs: None)
 
     actions = engine.process(event(identity, "loesche alle user memorys", channel="signal"))
 
@@ -5608,7 +5643,7 @@ def test_engine_memory_reset_pending_cleanup_failure_does_not_fall_through_to_ll
     engine.process(event(identity, "/reset_memorys", channel="signal"))
     monkeypatch.setattr(
         engine.state,
-        "pop_pending_flow",
+        "consume_pending_flow",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("pending state unavailable")),
     )
 
