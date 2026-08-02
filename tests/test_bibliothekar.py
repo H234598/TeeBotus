@@ -628,6 +628,35 @@ def test_bibliothekar_read_json_refuses_symlinked_external_index(tmp_path):
     assert bibliothekar_module._read_json(index_path) is None
 
 
+def test_bibliothekar_storage_refuses_symlinked_external_metadata_directory(tmp_path):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    outside_dir = tmp_path / "outside-meta"
+    outside_dir.mkdir()
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    store.meta_dir.symlink_to(outside_dir, target_is_directory=True)
+
+    with pytest.raises(OSError):
+        store.rebuild()
+
+    assert list(outside_dir.iterdir()) == []
+
+
+def test_bibliothekar_storage_refuses_symlinked_external_lock_file(tmp_path):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    store.meta_dir.mkdir()
+    outside_lock = tmp_path / "outside.lock"
+    outside_lock.write_text("external lock", encoding="utf-8")
+    store.lock_path.symlink_to(outside_lock)
+
+    with pytest.raises(OSError):
+        store.rebuild()
+
+    assert outside_lock.read_text(encoding="utf-8") == "external lock"
+
+
 def test_bibliothekar_file_sha256_refuses_symlinked_external_file(tmp_path):
     outside_file = tmp_path / "outside.txt"
     outside_file.write_text("external content", encoding="utf-8")

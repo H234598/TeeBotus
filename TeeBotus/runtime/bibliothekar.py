@@ -188,17 +188,35 @@ class BibliothekarStore:
 
     @contextlib.contextmanager
     def _storage_lock(self):
-        self.meta_dir.mkdir(parents=True, exist_ok=True)
+        if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+            raise OSError("secure no-follow Bibliothekar storage is unavailable")
+        self.library_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.mkdir(self.meta_dir, mode=0o700)
+        except FileExistsError:
+            pass
+        directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
         with self._storage_thread_lock:
-            if fcntl is None:
-                yield
-                return
-            with self.lock_path.open("a+b") as handle:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-                try:
+            meta_fd = os.open(self.meta_dir, directory_flags)
+            try:
+                if fcntl is None:
                     yield
+                    return
+                lock_flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+                lock_fd = os.open(self.lock_path.name, lock_flags, 0o600, dir_fd=meta_fd)
+                try:
+                    with os.fdopen(lock_fd, "a+b") as handle:
+                        lock_fd = -1
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                        try:
+                            yield
+                        finally:
+                            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
                 finally:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                    if lock_fd >= 0:
+                        os.close(lock_fd)
+            finally:
+                os.close(meta_fd)
 
     def ensure(self) -> Path:
         with self._storage_lock():
