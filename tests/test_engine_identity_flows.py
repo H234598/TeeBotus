@@ -2202,6 +2202,23 @@ def test_status_admin_details_are_hidden_unless_explicitly_authorized(tmp_path):
         assert heading in admin_text
 
 
+def test_user_status_hides_route_exception_details(tmp_path, monkeypatch):
+    def fail_route(_purpose):
+        raise RuntimeError("invalid config at /home/teladi/private/provider.yaml")
+
+    monkeypatch.setattr("TeeBotus.llm.profiles.select_llm_route", fail_route)
+
+    text = build_status_reply(
+        instance_name="Depressionsbot",
+        project_root=tmp_path,
+        bibliothekar_enabled=True,
+    )
+
+    assert "- Bibliothekar/Antworten: unbekannt - RuntimeError" in text
+    assert "/home/teladi/private/provider.yaml" not in text
+    assert "invalid config" not in text
+
+
 def test_status_warns_for_stateful_gemini_free_tier_interaction_retention(tmp_path):
     class StatefulGeminiClient:
         provider_name = "litellm_gemini_stateful"

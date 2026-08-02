@@ -691,7 +691,7 @@ def _route_status_label(
             label += f" Ersatz bei Route-/Providerfehler={route.fallback_model}"
         return label
     except Exception as exc:  # noqa: BLE001 - status must stay diagnostic.
-        return f"unbekannt - {type(exc).__name__}: {exc}"
+        return f"unbekannt - {type(exc).__name__}"
 
 
 def _fallback_category_status(client: object | None, configured_fallbacks: tuple[str, ...] | list[str] | str) -> str:
