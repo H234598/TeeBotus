@@ -1082,8 +1082,8 @@ def _index_is_stale(index: dict[str, Any], library_dir: Path) -> bool:
             continue
         relative = str(document.get("relative_path") or "")
         if relative:
-            size_bytes = _index_integer(document.get("size_bytes") or -1)
-            mtime_ns = _index_integer(document.get("mtime_ns") or -1)
+            size_bytes = _index_integer(document.get("size_bytes", -1))
+            mtime_ns = _index_integer(document.get("mtime_ns", -1))
             if size_bytes is None or mtime_ns is None:
                 return True
             indexed[relative] = (size_bytes, mtime_ns)
@@ -1139,9 +1139,9 @@ def _chunk_store_is_stale(index: dict[str, Any], chunks_path: Path) -> bool:
             if expected_count > 0 and source_stat.st_size == 0:
                 return True
             signature_matches = (
-                _index_integer(index.get("chunk_store_size_bytes") or -1) == int(source_stat.st_size)
-                and _index_integer(index.get("chunk_store_mtime_ns") or -1) == int(source_stat.st_mtime_ns)
-                and _index_integer(index.get("chunk_store_inode") or -1) == int(source_stat.st_ino)
+                _index_integer(index.get("chunk_store_size_bytes", -1)) == int(source_stat.st_size)
+                and _index_integer(index.get("chunk_store_mtime_ns", -1)) == int(source_stat.st_mtime_ns)
+                and _index_integer(index.get("chunk_store_inode", -1)) == int(source_stat.st_ino)
             )
             if signature_matches:
                 return False

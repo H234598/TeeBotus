@@ -638,6 +638,31 @@ def test_bibliothekar_index_stale_check_handles_directory_traversal_failure(tmp_
     assert bibliothekar_module._index_is_stale(index, library_dir) is True
 
 
+def test_bibliothekar_index_stale_check_accepts_unchanged_empty_source(tmp_path):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "empty.txt").write_bytes(b"")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+
+    index = store.rebuild()
+
+    assert bibliothekar_module._index_is_stale(index, library_dir) is False
+
+
+def test_bibliothekar_chunk_store_stale_check_uses_empty_file_signature_fast_path(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    (library_dir / "empty.txt").write_bytes(b"")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+
+    def reject_unnecessary_hash(_source):
+        raise AssertionError("matching empty chunk-store signature must not be rehashed")
+
+    monkeypatch.setattr(bibliothekar_module, "_binary_stream_sha256", reject_unnecessary_hash)
+    assert bibliothekar_module._chunk_store_is_stale(index, store.chunks_path) is False
+
+
 def test_bibliothekar_index_stale_check_rejects_symlink_swap_with_matching_stat(tmp_path, monkeypatch):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)
