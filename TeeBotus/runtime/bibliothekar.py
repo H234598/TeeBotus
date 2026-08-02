@@ -1018,8 +1018,13 @@ def _index_is_stale(index: dict[str, Any], library_dir: Path) -> bool:
     current: dict[str, tuple[int, int]] = {}
     for path in _iter_document_paths(library_dir):
         relative = path.relative_to(library_dir).as_posix()
-        stat = path.stat()
-        current[relative] = (stat.st_size, stat.st_mtime_ns)
+        try:
+            source_stat = path.stat(follow_symlinks=False)
+        except OSError:
+            return True
+        if not stat_module.S_ISREG(source_stat.st_mode):
+            return True
+        current[relative] = (source_stat.st_size, source_stat.st_mtime_ns)
     indexed: dict[str, tuple[int, int]] = {}
     for document in documents.values():
         if not isinstance(document, dict):

@@ -3,6 +3,7 @@ from __future__ import annotations
 import gc
 import hashlib
 import json
+import os
 import sys
 import threading
 import time
@@ -512,6 +513,49 @@ def test_bibliothekar_chunk_store_signature_fast_path_skips_hash_and_parse(tmp_p
     )
 
     assert bibliothekar_module._chunk_store_is_stale(index, store.chunks_path) is False
+
+
+def test_bibliothekar_index_stale_check_handles_source_disappearing_after_discovery(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    source = library_dir / "notes.txt"
+    source.write_text("Transient source.", encoding="utf-8")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+    original_iter_document_paths = bibliothekar_module._iter_document_paths
+
+    def disappear_after_discovery(active_library_dir):
+        for path in original_iter_document_paths(active_library_dir):
+            path.unlink()
+            yield path
+
+    monkeypatch.setattr(bibliothekar_module, "_iter_document_paths", disappear_after_discovery)
+
+    assert bibliothekar_module._index_is_stale(index, library_dir) is True
+
+
+def test_bibliothekar_index_stale_check_rejects_symlink_swap_with_matching_stat(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    source = library_dir / "notes.txt"
+    source.write_text("Indexed content.", encoding="utf-8")
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+    index = store.rebuild()
+    indexed_document = next(iter(index["documents"].values()))
+    outside = tmp_path / "outside.txt"
+    outside.write_text("Outside content.", encoding="utf-8")
+    os.utime(outside, ns=(indexed_document["mtime_ns"], indexed_document["mtime_ns"]))
+    original_iter_document_paths = bibliothekar_module._iter_document_paths
+
+    def swap_after_discovery(active_library_dir):
+        for path in original_iter_document_paths(active_library_dir):
+            path.unlink()
+            path.symlink_to(outside)
+            yield path
+
+    monkeypatch.setattr(bibliothekar_module, "_iter_document_paths", swap_after_discovery)
+
+    assert bibliothekar_module._index_is_stale(index, library_dir) is True
 
 
 def test_bibliothekar_rebuilds_nonempty_chunk_store_for_zero_chunk_index(tmp_path):
