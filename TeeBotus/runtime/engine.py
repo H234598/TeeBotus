@@ -2924,6 +2924,24 @@ class TeeBotusEngine:
         )
 
     def _pending_youtube_actions(self, event: IncomingEvent, account_id: str, instructions: BotInstructions) -> list[OutgoingAction] | None:
+        command = _command_name(event.text)
+
+        def cancel_pending(flow_type: str) -> list[OutgoingAction]:
+            try:
+                popped = self.state.pop_pending_flow(
+                    event.instance,
+                    account_id,
+                    flow_type,
+                    conversation_scope=_pending_flow_conversation_scope(event),
+                )
+            except Exception:  # noqa: BLE001 - cancellation must not claim state cleanup on failure.
+                LOGGER.exception("YouTube pending-state cancellation failed instance=%s account=%s flow=%s", event.instance, account_id, flow_type)
+                return [SendText(event.chat_id, YOUTUBE_PENDING_STATE_ERROR, track=False)]
+            if popped is None:
+                LOGGER.error("YouTube pending state disappeared during cancellation instance=%s account=%s flow=%s", event.instance, account_id, flow_type)
+                return [SendText(event.chat_id, YOUTUBE_PENDING_STATE_ERROR, track=False)]
+            return [SendText(event.chat_id, "YouTube-Transkription abgebrochen.", track=False)]
+
         try:
             pending_link = self.state.get_pending_flow(
                 event.instance,
@@ -2935,6 +2953,8 @@ class TeeBotusEngine:
             LOGGER.exception("YouTube link pending-state lookup failed instance=%s account=%s", event.instance, account_id)
             return [SendText(event.chat_id, YOUTUBE_PENDING_STATE_ERROR, track=False)]
         if pending_link is not None and _pending_flow_matches_event(pending_link, event):
+            if command == "/cancel":
+                return cancel_pending(YOUTUBE_LINK_FLOW)
             url = _extract_youtube_url(event.text)
             if url:
                 try:
@@ -2968,6 +2988,8 @@ class TeeBotusEngine:
             LOGGER.exception("YouTube options pending-state lookup failed instance=%s account=%s", event.instance, account_id)
             return [SendText(event.chat_id, YOUTUBE_PENDING_STATE_ERROR, track=False)]
         if pending_options is not None and _pending_flow_matches_event(pending_options, event):
+            if command == "/cancel":
+                return cancel_pending(YOUTUBE_OPTIONS_FLOW)
             url = str(pending_options.get("url") or "").strip()
             if not url:
                 try:

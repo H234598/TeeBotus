@@ -6456,6 +6456,24 @@ def test_engine_youtube_transcript_does_not_start_when_pending_link_pop_fails(mo
     assert actions[0].text == "YouTube-Transkript konnte gerade nicht fortgesetzt werden."
 
 
+def test_engine_youtube_pending_link_can_be_cancelled(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "TeeBotus.runtime.engine.transcribe_youtube_video",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("cancel must not transcribe")),
+    )
+    account_store = store(tmp_path)
+    identity = telegram_identity_key(1)
+    engine = TeeBotusEngine(account_store=account_store, instructions=BotInstructions())
+
+    engine.process(event(identity, "/youtube_transcript", channel="signal"))
+    account_id = account_store.get_account_for_identity(identity)
+    actions = engine.process(event(identity, "/cancel", channel="signal"))
+
+    assert account_id is not None
+    assert actions[0].text == "YouTube-Transkription abgebrochen."
+    assert engine.state.get_pending_flow("Depressionsbot", account_id, "youtube_link") is None
+
+
 def test_engine_youtube_transcript_starts_local_by_default_when_no_subtitles(monkeypatch, tmp_path):
     from TeeBotus.core.youtube import YouTubeTranscriptError
 
@@ -6516,6 +6534,61 @@ def test_engine_youtube_transcript_uses_pending_local_options_followup(monkeypat
     assert isinstance(second[0], SendTyping)
     assert second[1].text == "YouTube-Transkript (lokales Whisper):\n\nLocal transcript."
     assert engine.state.get_pending_flow("Depressionsbot", account_id, "youtube_options") is None
+
+
+def test_engine_youtube_pending_options_can_be_cancelled(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "TeeBotus.runtime.engine.transcribe_youtube_video",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("cancel must not transcribe")),
+    )
+    account_store = store(tmp_path)
+    identity = telegram_identity_key(1)
+    account_id = account_store.resolve_or_create_account(identity)
+    engine = TeeBotusEngine(account_store=account_store, instructions=BotInstructions())
+    engine.state.set_pending_flow(
+        "Depressionsbot",
+        account_id,
+        "youtube_options",
+        {
+            "chat_id": "chat-1",
+            "channel": "matrix",
+            "url": "https://youtu.be/abc123",
+            "original_text": "/youtube_transcript https://youtu.be/abc123",
+        },
+    )
+
+    actions = engine.process(event(identity, "/cancel", channel="matrix"))
+
+    assert actions[0].text == "YouTube-Transkription abgebrochen."
+    assert engine.state.get_pending_flow("Depressionsbot", account_id, "youtube_options") is None
+
+
+@pytest.mark.parametrize("flow_type", ["youtube_link", "youtube_options"])
+def test_engine_youtube_pending_cancel_fails_closed_when_state_pop_fails(monkeypatch, tmp_path, flow_type):
+    account_store = store(tmp_path)
+    identity = telegram_identity_key(1)
+    account_id = account_store.resolve_or_create_account(identity)
+    engine = TeeBotusEngine(account_store=account_store, instructions=BotInstructions())
+    engine.state.set_pending_flow(
+        "Depressionsbot",
+        account_id,
+        flow_type,
+        {
+            "chat_id": "chat-1",
+            "channel": "telegram",
+            "url": "https://youtu.be/abc123",
+            "original_text": "/youtube_transcript https://youtu.be/abc123",
+        },
+    )
+    monkeypatch.setattr(
+        engine.state,
+        "pop_pending_flow",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("pending state unavailable")),
+    )
+
+    actions = engine.process(event(identity, "/cancel"))
+
+    assert actions[0].text == "YouTube-Transkript konnte gerade nicht fortgesetzt werden."
 
 
 @pytest.mark.parametrize("pop_result", [None, RuntimeError("pending state unavailable")])
