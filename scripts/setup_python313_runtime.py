@@ -101,7 +101,10 @@ def _python_version(python: str, *, runner: Runner = subprocess.run) -> tuple[in
         "-c",
         "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')",
     ]
-    result = runner(command, check=True, capture_output=True, text=True)
+    try:
+        result = runner(command, check=True, capture_output=True, text=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"Could not run Python version check for {python!r}: {type(exc).__name__}") from exc
     raw = str(result.stdout).strip()
     parts = raw.split(".")
     if len(parts) != 3 or not all(part.isdigit() for part in parts):

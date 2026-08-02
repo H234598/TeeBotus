@@ -42,6 +42,20 @@ def test_python313_runtime_setup_rejects_wrong_python(monkeypatch, capsys) -> No
     assert "must be Python 3.13" in captured.err
 
 
+def test_python313_runtime_setup_reports_failed_version_probe(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(setup_python313.shutil, "which", lambda _name: "/usr/bin/python3.13")
+
+    def runner(command, **_kwargs):
+        raise subprocess.CalledProcessError(1, command)
+
+    result = setup_python313.main([], runner=runner)
+
+    captured = capsys.readouterr()
+    assert result == 2
+    assert "Could not run Python version check" in captured.err
+    assert "Traceback" not in captured.err
+
+
 def test_python313_runtime_setup_dry_run_prints_safe_commands(monkeypatch, capsys, tmp_path: Path) -> None:
     monkeypatch.setattr(setup_python313.shutil, "which", lambda _name: "/usr/bin/python3.13")
 
