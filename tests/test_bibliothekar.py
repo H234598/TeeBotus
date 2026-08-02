@@ -1513,6 +1513,36 @@ def test_bibliothekar_harvest_manifest_normalizes_sha256_keys(tmp_path):
     assert chunk["source_harvest_route"] == "accepted"
 
 
+def test_bibliothekar_harvest_manifest_rejects_malformed_sha256_before_file_hash(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    accepted_path = library_dir / "accepted" / "therapie.txt"
+    promoted_path = library_dir / "books" / "therapie.txt"
+    malformed_sha256 = "z" * 64
+    rows = [
+        {
+            "accepted_for_ingest": True,
+            "route": "accepted",
+            "sha256": malformed_sha256,
+            "stored_path": str(accepted_path),
+        },
+        {
+            "event": "promoted",
+            "sha256": malformed_sha256,
+            "source_path": str(accepted_path),
+            "stored_path": str(promoted_path),
+        },
+    ]
+    monkeypatch.setattr(
+        bibliothekar_module,
+        "_manifest_file_matches_sha256",
+        lambda *_args: pytest.fail("malformed SHA-256 reached file hashing"),
+    )
+
+    metadata = bibliothekar_module._harvest_source_metadata_from_rows(library_dir, rows)
+
+    assert metadata == {}
+
+
 def test_bibliothekar_harvest_manifest_ignores_metadata_when_promoted_file_hash_changed(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     book_dir = library_dir / "books"

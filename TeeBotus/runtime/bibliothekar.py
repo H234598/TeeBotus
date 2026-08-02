@@ -777,7 +777,15 @@ def _manifest_token(value: object) -> str:
 
 
 def _manifest_sha256(value: object) -> str:
-    return str(value or "").strip().casefold()
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if len(text) != 64:
+        return ""
+    normalized = text.casefold()
+    if any(character not in "0123456789abcdef" for character in normalized):
+        return ""
+    return normalized
 
 
 def _source_quality_from_source_status(status: str) -> str:
