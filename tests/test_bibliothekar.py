@@ -2463,6 +2463,36 @@ def test_bibliothekar_rebuild_skips_symlinked_library_files(tmp_path):
     assert "PRIVATE HOST SECRET" not in chunks_text
 
 
+def test_bibliothekar_rebuild_rejects_file_swapped_to_symlink_after_discovery(tmp_path, monkeypatch):
+    library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
+    library_dir.mkdir(parents=True)
+    outside_secret = tmp_path / "outside-race-secret.txt"
+    outside_secret.write_text("PRIVATE RACE SECRET MUST NOT BE INDEXED", encoding="utf-8")
+    (library_dir / "safe.txt").write_text("SAFE LIBRARY CONTENT", encoding="utf-8")
+    raced_path = library_dir / "swap.txt"
+    raced_path.write_text("ORIGINAL LIBRARY CONTENT", encoding="utf-8")
+    original_iter_document_paths = bibliothekar_module._iter_document_paths
+
+    def swap_after_discovery(active_library_dir):
+        for path in original_iter_document_paths(active_library_dir):
+            if path == raced_path:
+                path.unlink()
+                path.symlink_to(outside_secret)
+            yield path
+
+    monkeypatch.setattr(bibliothekar_module, "_iter_document_paths", swap_after_discovery)
+    store = BibliothekarStore("Depressionsbot", tmp_path / "instances")
+
+    index = store.rebuild()
+    chunks_text = store.chunks_path.read_text(encoding="utf-8")
+    index_text = json.dumps(index, ensure_ascii=False, sort_keys=True)
+
+    assert "SAFE LIBRARY CONTENT" in chunks_text
+    assert "PRIVATE RACE SECRET" not in chunks_text
+    assert "PRIVATE RACE SECRET" not in index_text
+    assert "swap.txt" not in index_text
+
+
 def test_haystack_backend_search_falls_back_to_local_store_when_qdrant_is_down(tmp_path):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

@@ -8,13 +8,14 @@ import json
 import logging
 import os
 import re
+import stat as stat_module
 import tempfile
 import threading
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, BinaryIO, Iterable, Iterator
 from xml.etree import ElementTree
 
 try:
@@ -329,7 +330,11 @@ class BibliothekarStore:
         documents: dict[str, Any] = {}
         chunks: list[dict[str, Any]] = []
         for path in _iter_document_paths(self.library_dir):
-            document, document_chunks = _index_document(path, self.library_dir, now, source_metadata)
+            try:
+                document, document_chunks = _index_document(path, self.library_dir, now, source_metadata)
+            except OSError as exc:
+                LOGGER.warning("Skipped unsafe or unavailable Bibliothek document %s: %s", path, exc)
+                continue
             for chunk in document_chunks:
                 chunk["instance_name"] = self.instance_name
             documents[str(document["document_id"])] = document
@@ -428,6 +433,34 @@ def _iter_document_paths(library_dir: Path) -> Iterable[Path]:
         and _is_allowed_library_source_path(path, library_dir)
         and path.suffix.casefold() in SUPPORTED_SUFFIXES
     )
+
+
+@contextlib.contextmanager
+def _open_library_document(path: Path, library_dir: Path) -> Iterator[tuple[BinaryIO, os.stat_result]]:
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+        raise OSError("secure no-follow file access is unavailable")
+    if not _is_allowed_library_source_path(path, library_dir):
+        raise OSError("unsafe Bibliothekar source path")
+    relative_path = path.relative_to(library_dir)
+    directory_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW
+    file_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
+    with contextlib.ExitStack() as stack:
+        directory_fd = os.open(library_dir, directory_flags)
+        stack.callback(os.close, directory_fd)
+        for part in relative_path.parts[:-1]:
+            directory_fd = os.open(part, directory_flags, dir_fd=directory_fd)
+            stack.callback(os.close, directory_fd)
+        file_fd = os.open(relative_path.name, file_flags, dir_fd=directory_fd)
+        try:
+            source = os.fdopen(file_fd, "rb")
+        except Exception:
+            os.close(file_fd)
+            raise
+        with source:
+            source_stat = os.fstat(source.fileno())
+            if not stat_module.S_ISREG(source_stat.st_mode):
+                raise OSError("Bibliothekar source is not a regular file")
+            yield source, source_stat
 
 
 def _is_allowed_library_source_path(path: Path, library_dir: Path) -> bool:
@@ -643,8 +676,15 @@ def _index_document(
     relative_path = path.relative_to(library_dir).as_posix()
     source_meta = dict((source_metadata or {}).get(relative_path) or {})
     document_id = _stable_id("doc", relative_path)
-    stat = path.stat()
-    file_sha256 = _file_sha256(path)
+    error = ""
+    sections: list[tuple[str, str]] = []
+    with _open_library_document(path, library_dir) as (source, source_stat):
+        file_sha256 = _binary_stream_sha256(source)
+        try:
+            sections = _extract_sections(path, source)
+        except Exception as exc:  # noqa: BLE001 - document extractors must not break bot startup.
+            error = f"{type(exc).__name__}: {exc}"[:300]
+            LOGGER.warning("Failed to index Bibliothek document %s: %s", path, exc)
     source_id = f"sha256:{file_sha256}"
     file_type = path.suffix.casefold().lstrip(".")
     language = "de"
@@ -656,13 +696,6 @@ def _index_document(
     source_quality_reason = str(source_meta.get("source_quality_reason") or "").strip()
     source_requires_human_review = _coerce_bool(source_meta.get("source_requires_human_review"))
     source_harvest_route = str(source_meta.get("source_harvest_route") or "manual").strip() or "manual"
-    error = ""
-    sections: list[tuple[str, str]] = []
-    try:
-        sections = _extract_sections(path)
-    except Exception as exc:  # noqa: BLE001 - document extractors must not break bot startup.
-        error = f"{type(exc).__name__}: {exc}"[:300]
-        LOGGER.warning("Failed to index Bibliothek document %s: %s", path, exc)
     document_text = " ".join(section_text for _, section_text in sections)
     topics = _top_keywords(document_text, limit=24)
     categories = _categories_for_keywords(topics)
@@ -677,8 +710,8 @@ def _index_document(
         "file_type": file_type,
         "suffix": path.suffix.casefold(),
         "language": language,
-        "size_bytes": stat.st_size,
-        "mtime_ns": stat.st_mtime_ns,
+        "size_bytes": source_stat.st_size,
+        "mtime_ns": source_stat.st_mtime_ns,
         "indexed_at": now,
         "ingested_at": now,
         "embedding_model": DEFAULT_EMBEDDING_MODEL,
@@ -735,18 +768,19 @@ def _index_document(
     return document, chunks
 
 
-def _extract_sections(path: Path) -> list[tuple[str, str]]:
+def _extract_sections(path: Path, source: BinaryIO) -> list[tuple[str, str]]:
+    source.seek(0)
     suffix = path.suffix.casefold()
     if suffix == ".pdf":
-        return _extract_pdf_sections(path)
+        return _extract_pdf_sections(source)
     if suffix == ".docx":
-        return _extract_docx_sections(path)
+        return _extract_docx_sections(source)
     if suffix == ".epub":
-        return _extract_epub_sections(path)
-    return _extract_text_sections(path)
+        return _extract_epub_sections(source)
+    return _extract_text_sections(source)
 
 
-def _extract_pdf_sections(path: Path) -> list[tuple[str, str]]:
+def _extract_pdf_sections(source: BinaryIO) -> list[tuple[str, str]]:
     try:
         from pypdf import PdfReader  # type: ignore[import-not-found]
     except Exception:
@@ -754,7 +788,7 @@ def _extract_pdf_sections(path: Path) -> list[tuple[str, str]]:
             from PyPDF2 import PdfReader  # type: ignore[import-not-found]
         except Exception as exc:
             raise RuntimeError("Kein PDF-Textparser installiert (pypdf oder PyPDF2).") from exc
-    reader = PdfReader(str(path))
+    reader = PdfReader(source)
     sections = []
     for index, page in enumerate(reader.pages, start=1):
         text = page.extract_text() or ""
@@ -763,8 +797,8 @@ def _extract_pdf_sections(path: Path) -> list[tuple[str, str]]:
     return sections
 
 
-def _extract_docx_sections(path: Path) -> list[tuple[str, str]]:
-    with zipfile.ZipFile(path) as archive:
+def _extract_docx_sections(source: BinaryIO) -> list[tuple[str, str]]:
+    with zipfile.ZipFile(source) as archive:
         payload = archive.read("word/document.xml")
     root = ElementTree.fromstring(payload)
     paragraphs: list[str] = []
@@ -778,9 +812,9 @@ def _extract_docx_sections(path: Path) -> list[tuple[str, str]]:
     return [(f"Absatz {index}", paragraph) for index, paragraph in enumerate(paragraphs, start=1)]
 
 
-def _extract_epub_sections(path: Path) -> list[tuple[str, str]]:
+def _extract_epub_sections(source: BinaryIO) -> list[tuple[str, str]]:
     sections: list[tuple[str, str]] = []
-    with zipfile.ZipFile(path) as archive:
+    with zipfile.ZipFile(source) as archive:
         names = [
             name
             for name in archive.namelist()
@@ -795,8 +829,8 @@ def _extract_epub_sections(path: Path) -> list[tuple[str, str]]:
     return sections
 
 
-def _extract_text_sections(path: Path) -> list[tuple[str, str]]:
-    text = path.read_text(encoding="utf-8", errors="replace")
+def _extract_text_sections(source: BinaryIO) -> list[tuple[str, str]]:
+    text = source.read().decode("utf-8", errors="replace")
     lines = text.splitlines()
     if not lines:
         return []
@@ -1107,6 +1141,17 @@ def _file_sha256(path: Path) -> str:
     with path.open("rb") as file:
         for block in iter(lambda: file.read(1024 * 1024), b""):
             digest.update(block)
+    return digest.hexdigest()
+
+
+def _binary_stream_sha256(source: BinaryIO) -> str:
+    digest = hashlib.sha256()
+    source.seek(0)
+    try:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    finally:
+        source.seek(0)
     return digest.hexdigest()
 
 
