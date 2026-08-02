@@ -358,6 +358,29 @@ def test_bibliothekar_rebuild_streams_chunk_jsonl_to_atomic_writer(tmp_path, mon
     assert len(store.chunks_path.read_text(encoding="utf-8").splitlines()) == index["chunk_count"]
 
 
+def test_bibliothekar_atomic_writer_fsyncs_parent_directory_after_replace(tmp_path, monkeypatch):
+    target = tmp_path / "atomic.txt"
+    events = []
+    original_replace = bibliothekar_module.os.replace
+
+    def track_replace(source, destination):
+        events.append("replace")
+        original_replace(source, destination)
+
+    monkeypatch.setattr(bibliothekar_module.os, "replace", track_replace)
+    monkeypatch.setattr(
+        bibliothekar_module,
+        "_fsync_directory",
+        lambda path: events.append(f"fsync:{path}"),
+        raising=False,
+    )
+
+    bibliothekar_module._write_text_atomically(target, "durable content")
+
+    assert target.read_text(encoding="utf-8") == "durable content"
+    assert events == ["replace", f"fsync:{tmp_path}"]
+
+
 def test_bibliothekar_rebuild_indexes_documents_while_streaming_chunk_store(tmp_path, monkeypatch):
     library_dir = tmp_path / "instances" / "Depressionsbot" / "data" / "Bibliothek"
     library_dir.mkdir(parents=True)

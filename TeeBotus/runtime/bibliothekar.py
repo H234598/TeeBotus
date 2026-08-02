@@ -1169,12 +1169,24 @@ def _write_text_atomically(path: Path, text: str | Iterable[str]) -> None:
             file.flush()
             os.fsync(file.fileno())
         os.replace(temporary_name, path)
+        _fsync_directory(path.parent)
     finally:
         if temporary_name:
             try:
                 os.unlink(temporary_name)
             except FileNotFoundError:
                 pass
+
+
+def _fsync_directory(path: Path) -> None:
+    if not hasattr(os, "O_DIRECTORY"):
+        return
+    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(path, flags)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def _summarize_categories(chunks: list[dict[str, Any]]) -> dict[str, int]:
