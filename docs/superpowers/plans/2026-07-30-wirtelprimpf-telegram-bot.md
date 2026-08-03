@@ -98,7 +98,7 @@ requirements:
 
 | Bereich | Beobachteter Stand in `75917fa9` | Konsequenz |
 |---|---|---|
-| Account-State | `read_agent_state()` und `write_agent_state()` sind einzeln durch Account- und Backendlock geschützt. | Eine gemeinsame atomare Read-Modify-Write-Schnittstelle fehlt; Task 7 offen. |
+| Account-State | Historisch waren `read_agent_state()` und `write_agent_state()` nur einzeln geschützt; aktuell bündelt `mutate_agent_state()` Read-Modify-Write unter dem bestehenden Account- und Backendlock. | Task 7 ist `complete-local-root-reviewed`. |
 | Telegram-Foto | `SendAttachment`/`sendDocument` vorhanden, kein `SendPhoto`. | Task 8 offen. |
 | Callback-Länge | `_telegram_callback_data()` schneidet über 64 UTF-8-Bytes still ab. | Muss Fehler werfen; kein semantisch beschädigtes Token. |
 | Callback-ID | Callback wird als synthetische Nachricht erzeugt; `event_id` verwendet derzeit die Nachrichten-ID. | Callback-Query-ID muss die Idempotenz-ID werden. |
@@ -116,8 +116,8 @@ requirements:
 | Mastertask | TeeBotus-Anteil | Status | Gate/Evidenz |
 |---:|---|---|---|
 | 1 | Worktree/Plan/Baseline | `complete-local` | Basis `9c7971c8`; Fullsuite: 5032 passed, 3 skipped, 17 subtests, Exit 0 in 478.18 s; lokales `origin/main` liegt 197 Commits zurück. |
-| 7 | Atomare Account-State-Mutation | `complete-local-root-review-pending` | Replaycommits `248d5412` und `96ffbbd7`; 433 geforderte Tests plus expliziter Primary-Bytevertragstest sowie zieldateibezogenes Ruff grün. |
-| 8 | Fotoaction, Kommandos, Callback-Idempotenz | `complete-local-root-review-pending` | Replayquelle `ab276fcc`; aktuelle Integrationsmatrix: 392 passed, 17 subtests; alle 7 geänderten Pythonfiles Ruff-grün. |
+| 7 | Atomare Account-State-Mutation | `complete-local-root-reviewed` | Replaycommits `248d5412` und `96ffbbd7`; 433 geforderte Tests plus expliziter Primary-Bytevertragstest; Code-Spec und Qualität im Rootreview ohne offene Findings. |
+| 8 | Fotoaction, Kommandos, Callback-Idempotenz | `complete-local-root-reviewed` | Replayquelle `ab276fcc`; aktuelle Integrationsmatrix: 392 passed, 17 subtests; Code-Spec und Qualität im Rootreview ohne Produktcode-Findings. |
 | 9 | Generischer RuntimeFeature-Hook | `pending` | Keine Produktimplementation vorhanden. |
 | 10 | Config, State, Models, Copy, Beispielinstanz | `pending` | Keine Produktimplementation vorhanden. |
 | 11 | Sicherer Generatorclient | `pending` | Cross-Repo-Vertrag/Fixtures mit Generatortrack synchronisieren. |
@@ -250,7 +250,7 @@ Fixture-Invarianten:
 - [x] REFACTOR: keine Wirtelprimpf-Fachlogik in `accounts.py`.
 - [x] Geforderte AccountStore-/Migrations-/Runtime-State-Matrix: 433 passed; zieldateibezogenes Ruff grün.
 - [x] Review-Fixrunde 1: expliziter Test belegt, dass ein Mutationsfehler weder den nichtleeren Primary ersetzt noch dessen entschlüsselten State verändert; 1 passed, Ruff grün.
-- [x] Replaycommits `248d5412` und `96ffbbd7` mit Evidenz; Rootreview ausstehend.
+- [x] Replaycommits `248d5412` und `96ffbbd7` mit Evidenz; Rootreview sauber.
 
 ### Block C – Task 8: Telegram-Primitiven
 
@@ -260,7 +260,7 @@ Fixture-Invarianten:
 - [x] GREEN: Action, Adapter, API und Journal ergänzt.
 - [x] REFACTOR: bestehende Attachment-/Text-/Replypfade unverändert gehalten.
 - [x] Adapter-/Runner-/Journalregressionen und zieldateibezogenes Ruff grün; mypy gemäß Gateentscheidung nicht installiert.
-- [x] Replayquelle `ab276fcc` integriert; aktuelle Pflichtmatrix: 392 passed, 17 subtests; Rootreview ausstehend.
+- [x] Replayquelle `ab276fcc` integriert; aktuelle Pflichtmatrix: 392 passed, 17 subtests; Rootreview sauber.
 
 ### Block D – Task 9: RuntimeFeature
 
@@ -337,12 +337,13 @@ Fixture-Invarianten:
 | 2026-08-03 | Integrationsbasis | Fetch, Branch-/Worktree- und Divergenzprüfung | Basis `9c7971c8`; `origin/main@75917fa9` liegt 197 Commits zurück | Worktree `/home/teladi/codex_worktrees/TeeBotus-wirtelprimpf-integration`; Branch `agent/wirtelprimpf-bot-current-main` |
 | 2026-08-03 | Aktuelle Baseline | `.venv/bin/python -m pytest -q -p no:cacheprovider` | Exit 0; 5032 passed, 3 skipped, 17 subtests; 478.18 s | netzisoliert; TeeBotus-Metadaten `1.10.0` |
 | 2026-08-03 | Task 7 Replay | Cherry-pick `12d3e2b3`, danach `c84d6c60` | konfliktfrei; stabiler Task-7-Patch-ID unverändert | `248d5412`, `96ffbbd7` |
-| 2026-08-03 | Task 7 Regression | `pytest` für Wirtelprimpf-State, AccountStore, Account-Migration und Runtime-State | Exit 0; 433 passed; 33.97 s | `complete-local-root-review-pending` |
+| 2026-08-03 | Task 7 Regression | `pytest` für Wirtelprimpf-State, AccountStore, Account-Migration und Runtime-State | Exit 0; 433 passed; 33.97 s | `complete-local-root-reviewed` |
 | 2026-08-03 | Task 7 Review-Fixrunde 1 | `pytest -q tests/test_wirtelprimpf_state.py::test_mutation_failure_never_replaces_primary_with_empty_state` | Exit 0; 1 passed | Primary bleibt nach Mutatorausnahme bytegleich, nichtleer und logisch unverändert; kein Produktionscode nötig |
-| 2026-08-03 | Task 7 Qualität | targeted Ruff und `git diff --check` | Exit 0; getrackter Status sauber | keine neue Ruff-Schuld; Rootreview ausstehend |
+| 2026-08-03 | Task 7 Qualität | targeted Ruff und `git diff --check` | Exit 0; getrackter Status sauber | keine neue Ruff-Schuld; Rootreview sauber |
 | 2026-08-03 | Task 8 Replay | Cherry-pick `ab276fcc` | Konflikte in Runtimeimport, Journaltest und Plan semantisch aufgelöst | aktuelle Main-Sicherheits-/Dispatchersemantik erhalten |
-| 2026-08-03 | Task 8 Regression | fünf geforderte Telegram-Primitiven-/Adapter-/Journal-/Bot-/Runner-Testdateien | Exit 0; 392 passed, 17 subtests; 21.43 s | netzisoliert; `complete-local-root-review-pending` |
+| 2026-08-03 | Task 8 Regression | fünf geforderte Telegram-Primitiven-/Adapter-/Journal-/Bot-/Runner-Testdateien | Exit 0; 392 passed, 17 subtests; 21.43 s | netzisoliert; `complete-local-root-reviewed` |
 | 2026-08-03 | Task 8 Ruff | alle 7 geänderten Pythonfiles | Exit 0 | keine neue Ruff-Schuld |
+| 2026-08-03 | Tasks 7/8 Rootreview | Code-Spec- und Qualitätsreview | Task 7 sauber; Task 8 ohne Produktcode-Findings; Doku-Finding in Fixrunde 1 geschlossen | beide `complete-local-root-reviewed` |
 
 ## 8. Stop- und Eskalationsbedingungen
 
