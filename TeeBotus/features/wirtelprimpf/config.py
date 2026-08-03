@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import os
 import shutil
@@ -15,6 +16,7 @@ WIRTELPRIMPF_INSTANCE_NAME = "WirtelprimpfBot"
 GENERATOR_REPO_NAME = "Wirtelprimpf-generator"
 GENERATOR_REPO_URL = "https://github.com/H234598/Wirtelprimpf-generator"
 HUB_URL = "https://wirtelprimpf.telacore.org/"
+ARCHIVE_CAPACITY = 50
 
 _ENV_PREFIX = "TEEBOTUS_WIRTELPRIMPF_"
 _ENV_SUFFIX = "_WIRTELPRIMPFBOT"
@@ -33,6 +35,8 @@ class WirtelprimpfConfig:
     generator_script: Path | None = None
     generator_env_file: Path | None = None
     repo_path: Path | None = None
+    platform_state_path: Path | None = None
+    archive_root: Path | None = None
     repo_url: str = GENERATOR_REPO_URL
     website_url: str | None = HUB_URL
     timezone: str = "Europe/Berlin"
@@ -81,6 +85,8 @@ class WirtelprimpfConfig:
             generator_script=_optional_path(env.get(_env_key("GENERATOR_SCRIPT"))),
             generator_env_file=_optional_path(env.get(_env_key("GENERATOR_ENV_FILE"))),
             repo_path=_optional_path(env.get(_env_key("REPO_PATH"))),
+            platform_state_path=_optional_path(env.get(_env_key("PLATFORM_STATE"))),
+            archive_root=_optional_path(env.get(_env_key("ARCHIVE_ROOT"))),
             repo_url=repo_url,
             website_url=website_url,
             timezone=timezone,
@@ -100,13 +106,15 @@ class WirtelprimpfConfig:
             max_export_bytes=_parse_int(env, "MAX_EXPORT_BYTES", 45_000_000, 1_000_000, 50_000_000),
         )
 
-    def validate_runtime_paths(self) -> None:
+    def validate_runtime_paths(self) -> Path | None:
         if not self.enabled:
-            return
+            return None
         generator_python = _required_path(self.generator_python, "GENERATOR_PYTHON")
         generator_script = _required_path(self.generator_script, "GENERATOR_SCRIPT")
         generator_env_file = _required_path(self.generator_env_file, "GENERATOR_ENV_FILE")
         repo_path = _required_path(self.repo_path, "REPO_PATH")
+        platform_state_path = _required_path(self.platform_state_path, "PLATFORM_STATE")
+        archive_root = _required_path(self.archive_root, "ARCHIVE_ROOT")
 
         _validate_directory(repo_path, "REPO_PATH")
         if repo_path.name != GENERATOR_REPO_NAME:
@@ -131,6 +139,64 @@ class WirtelprimpfConfig:
         env_mode = stat.S_IMODE(generator_env_file.stat(follow_symlinks=False).st_mode)
         if not env_mode & stat.S_IRUSR or env_mode & ~0o600:
             raise ValueError(f"{_env_key('GENERATOR_ENV_FILE')} permissions must be at most 0600")
+
+        _validate_regular_file(platform_state_path, "PLATFORM_STATE")
+        _reject_group_or_other_write(platform_state_path, "PLATFORM_STATE")
+        _validate_directory(archive_root, "ARCHIVE_ROOT")
+        return self.active_archive_path()
+
+    def active_archive_path(self) -> Path:
+        platform_state_path = _required_path(self.platform_state_path, "PLATFORM_STATE")
+        archive_root = _required_path(self.archive_root, "ARCHIVE_ROOT")
+        _validate_regular_file(platform_state_path, "PLATFORM_STATE")
+        _validate_directory(archive_root, "ARCHIVE_ROOT")
+        state = _read_json_object(platform_state_path, "platform state")
+        expected_state_keys = {
+            "active_archive_index",
+            "completed_volumes",
+            "current_volume",
+            "rotation",
+            "schema_version",
+        }
+        if set(state) != expected_state_keys or state.get("schema_version") != "1.0.0":
+            raise ValueError("invalid Wirtelprimpf platform state")
+        active_index = state.get("active_archive_index")
+        completed = state.get("completed_volumes")
+        current = state.get("current_volume")
+        if (
+            isinstance(active_index, bool)
+            or not isinstance(active_index, int)
+            or active_index < 1
+            or isinstance(completed, bool)
+            or not isinstance(completed, int)
+            or completed < 0
+            or isinstance(current, bool)
+            or not isinstance(current, int)
+            or current != completed + 1
+            or state.get("rotation") is not None
+            or active_index != ((current - 1) // ARCHIVE_CAPACITY) + 1
+        ):
+            raise ValueError("invalid Wirtelprimpf platform state")
+
+        repository = f"Wirtelprimpf-{active_index:04d}"
+        archive = archive_root / repository
+        _validate_directory(archive, "ARCHIVE_ROOT")
+        _validate_git_worktree(archive, "ARCHIVE_ROOT")
+        manifest = _read_json_object(archive / "archive-manifest.json", "archive manifest")
+        expected_manifest = {
+            "archive_index": active_index,
+            "domain": f"wirtelprimpf-{active_index:04d}.telacore.org",
+            "repository": repository,
+            "schema_version": "1.0.0",
+            "status": "active",
+            "volume_end": active_index * ARCHIVE_CAPACITY,
+            "volume_start": ((active_index - 1) * ARCHIVE_CAPACITY) + 1,
+        }
+        if manifest != expected_manifest:
+            raise ValueError("invalid Wirtelprimpf archive manifest")
+        if _read_git_json_object(archive, "archive-manifest.json") != expected_manifest:
+            raise ValueError("invalid Wirtelprimpf remote archive manifest")
+        return archive
 
 
 def _parse_bool(env: Mapping[str, str], name: str, default: bool) -> bool:
@@ -217,9 +283,9 @@ def _validate_directory(path: Path, name: str) -> None:
     _reject_group_or_other_write(path, name)
 
 
-def _validate_git_worktree(repo_path: Path) -> None:
-    error = f"{_env_key('REPO_PATH')} must be a Git worktree"
-    _reject_symlink_components(repo_path / ".git", "REPO_PATH")
+def _validate_git_worktree(repo_path: Path, name: str = "REPO_PATH") -> None:
+    error = f"{_env_key(name)} must be a Git worktree"
+    _reject_symlink_components(repo_path / ".git", name)
     try:
         git_binary = shutil.which("git", path=os.defpath)
         if git_binary is None:
@@ -245,6 +311,54 @@ def _validate_git_worktree(repo_path: Path) -> None:
         raise ValueError(error) from exc
     if top_level != resolved_repo:
         raise ValueError(error)
+
+
+def _read_json_object(path: Path, label: str) -> dict[str, object]:
+    _reject_symlink_components(path, label.upper().replace(" ", "_"))
+    try:
+        file_stat = path.stat(follow_symlinks=False)
+        if not stat.S_ISREG(file_stat.st_mode) or file_stat.st_size > 65_536:
+            raise ValueError(f"invalid Wirtelprimpf {label}")
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"invalid Wirtelprimpf {label}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"invalid Wirtelprimpf {label}")
+    return payload
+
+
+def _read_git_json_object(repo_path: Path, relative: str) -> dict[str, object]:
+    try:
+        git_binary = shutil.which("git", path=os.defpath)
+        if git_binary is None:
+            raise OSError("git executable not found")
+        result = subprocess.run(
+            [
+                git_binary,
+                "-C",
+                str(repo_path),
+                "show",
+                f"refs/remotes/origin/main:{relative}",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            env={},
+            shell=False,
+            timeout=_GIT_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError("invalid Wirtelprimpf remote archive manifest") from exc
+    if result.returncode != 0 or not result.stdout or len(result.stdout) > 65_536:
+        raise ValueError("invalid Wirtelprimpf remote archive manifest")
+    try:
+        payload = json.loads(result.stdout.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("invalid Wirtelprimpf remote archive manifest") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("invalid Wirtelprimpf remote archive manifest")
+    return payload
 
 
 def _reject_symlink_components(path: Path, name: str) -> None:

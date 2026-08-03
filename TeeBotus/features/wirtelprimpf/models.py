@@ -623,7 +623,7 @@ class GeneratorCapabilities:
 
 
 CatalogOperation: TypeAlias = Literal["classic", "story", "secret_agent"]
-CatalogSource: TypeAlias = Literal["sidecar", "legacy"]
+CatalogSource: TypeAlias = Literal["manifest", "sidecar", "legacy"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -654,12 +654,19 @@ class CatalogRecord:
     full_story_path: Path | None
     image_sha256: str | None
     image_bytes: int | None
-    repo_tracked: bool
+    manifest_confirmed: bool
     source: CatalogSource
     valid: bool
     invalid_reason: str = ""
     story_sha256: str | None = None
     story_bytes: int | None = None
+    image_url: str | None = None
+    image_mime_type: str | None = None
+    release_tag: str | None = None
+    archive_repository: str | None = None
+    asset_name: str | None = None
+    original_sha256: str | None = None
+
 
 
 @dataclass(frozen=True, slots=True)

@@ -45,6 +45,9 @@ FORBIDDEN_TRACKED_PATH_PATTERNS = (
     re.compile(r"\.(sqlite3?|db)$"),
     re.compile(r"\.(pem|key)$"),
 )
+SAFE_TRACKED_EXAMPLE_PATHS = {
+    "examples/instances/WirtelprimpfBot/Bot_Verhalten.md.example",
+}
 TEXT_SUFFIXES = {
     ".cfg",
     ".env",
@@ -79,7 +82,7 @@ def test_git_index_does_not_track_runtime_secret_or_memory_paths() -> None:
     tracked = subprocess.check_output(["git", "ls-files"], cwd=PROJECT_ROOT, text=True).splitlines()
     findings = []
     for path in tracked:
-        if path == ".env.example":
+        if path == ".env.example" or path in SAFE_TRACKED_EXAMPLE_PATHS:
             continue
         if any(pattern.search(path) for pattern in FORBIDDEN_TRACKED_PATH_PATTERNS):
             findings.append(path)

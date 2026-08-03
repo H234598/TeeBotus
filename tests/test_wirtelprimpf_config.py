@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -75,16 +76,77 @@ def valid_runtime(tmp_path: Path) -> tuple[dict[str, str], dict[str, Path]]:
     generator_env_file.parent.mkdir()
     generator_env_file.write_text("OPENAI_API_KEY=fixture\n", encoding="utf-8")
     generator_env_file.chmod(0o600)
+    archive_root = tmp_path / "archives"
+    archive = archive_root / "Wirtelprimpf-0001"
+    _run_git("init", "--quiet", str(archive))
+    (archive / "archive-manifest.json").write_text(
+        json.dumps(
+            {
+                "archive_index": 1,
+                "book_end": 5,
+                "book_start": 1,
+                "domain": "wirtelprimpf-0001.telacore.org",
+                "repository": "Wirtelprimpf-0001",
+                "schema_version": "1.0.0",
+                "status": "active",
+                "stories_per_book": 10,
+                "story_end": 50,
+                "story_start": 1,
+                "volume_end": 50,
+                "volume_start": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    _run_git("-C", str(archive), "add", "archive-manifest.json")
+    _run_git(
+        "-C",
+        str(archive),
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        "fixture archive",
+    )
+    _run_git("-C", str(archive), "update-ref", "refs/remotes/origin/main", "HEAD")
+    platform_state = tmp_path / "state" / "platform-state.json"
+    platform_state.parent.mkdir()
+    platform_state.write_text(
+        json.dumps(
+            {
+                "active_archive_index": 1,
+                "completed_volumes": 1,
+                "current_volume": 2,
+                "rotation": None,
+                "schema_version": "1.0.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+    platform_state.chmod(0o600)
     env = {
         _key("ENABLED"): "true",
         _key("GENERATOR_PYTHON"): str(paths["generator_python"]),
         _key("GENERATOR_SCRIPT"): str(paths["generator_script"]),
         _key("GENERATOR_ENV_FILE"): str(generator_env_file),
         _key("REPO_PATH"): str(repo),
+        _key("PLATFORM_STATE"): str(platform_state),
+        _key("ARCHIVE_ROOT"): str(archive_root),
         _key("REPO_URL"): GENERATOR_REPO_URL,
         _key("WEBSITE_URL"): HUB_URL,
     }
-    return env, {**paths, "generator_env_file": generator_env_file}
+    return env, {
+        **paths,
+        "generator_env_file": generator_env_file,
+        "platform_state": platform_state,
+        "archive_root": archive_root,
+        "archive": archive,
+    }
 
 
 def test_config_is_disabled_by_default() -> None:
@@ -95,6 +157,8 @@ def test_config_is_disabled_by_default() -> None:
     assert config.generator_script is None
     assert config.generator_env_file is None
     assert config.repo_path is None
+    assert config.platform_state_path is None
+    assert config.archive_root is None
     assert config.repo_url == GENERATOR_REPO_URL
     assert config.website_url == HUB_URL
     assert config.timezone == "Europe/Berlin"
@@ -148,9 +212,12 @@ def test_config_accepts_valid_generator_runtime_in_real_git_main_worktree(
 
     assert config.enabled is True
     assert config.repo_path == paths["repo"]
+    assert config.platform_state_path == paths["platform_state"]
+    assert config.archive_root == paths["archive_root"]
+    assert config.active_archive_path() == paths["archive"]
     assert config.generator_script == paths["generator_script"]
     assert config.repo_url == GENERATOR_REPO_URL
-    config.validate_runtime_paths()
+    assert config.validate_runtime_paths() == paths["archive"]
 
 
 def test_enabled_config_reports_missing_runtime_paths() -> None:
@@ -281,7 +348,14 @@ def test_config_rejects_unknown_timezone() -> None:
 
 @pytest.mark.parametrize(
     "field_name",
-    ["generator_python", "generator_script", "generator_env_file", "repo_path"],
+    [
+        "generator_python",
+        "generator_script",
+        "generator_env_file",
+        "repo_path",
+        "platform_state_path",
+        "archive_root",
+    ],
 )
 def test_runtime_paths_must_be_absolute(
     valid_runtime: tuple[dict[str, str], dict[str, Path]],
@@ -537,6 +611,68 @@ def test_repo_path_rejects_legacy_katzenbilder_checkout(
 
     with pytest.raises(ValueError, match="Wirtelprimpf-generator"):
         replace(config, repo_path=legacy_repo).validate_runtime_paths()
+
+
+def test_active_archive_manifest_must_match_platform_state(
+    valid_runtime: tuple[dict[str, str], dict[str, Path]],
+) -> None:
+    env, paths = valid_runtime
+    config = WirtelprimpfConfig.from_env(WIRTELPRIMPF_INSTANCE_NAME, env)
+    manifest = paths["archive"] / "archive-manifest.json"
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    payload["archive_index"] = 2
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="archive manifest"):
+        config.validate_runtime_paths()
+
+
+def test_active_archive_rejects_unexpected_platform_state_fields(
+    valid_runtime: tuple[dict[str, str], dict[str, Path]],
+) -> None:
+    env, paths = valid_runtime
+    config = WirtelprimpfConfig.from_env(WIRTELPRIMPF_INSTANCE_NAME, env)
+    payload = json.loads(paths["platform_state"].read_text(encoding="utf-8"))
+    payload["archive_path"] = "/tmp/untrusted"
+    paths["platform_state"].write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="platform state"):
+        config.validate_runtime_paths()
+
+
+def test_active_archive_accepts_valid_pending_rotation(
+    valid_runtime: tuple[dict[str, str], dict[str, Path]],
+) -> None:
+    env, paths = valid_runtime
+    config = WirtelprimpfConfig.from_env(WIRTELPRIMPF_INSTANCE_NAME, env)
+    paths["platform_state"].write_text(
+        json.dumps(
+            {
+                "active_archive_index": 1,
+                "completed_volumes": 50,
+                "current_volume": 51,
+                "rotation": {
+                    "manifest_sha256": None,
+                    "phase": "ARCHIVE_FINALIZED",
+                    "remote_id": None,
+                    "source_archive_index": 1,
+                    "source_repository": "Wirtelprimpf-0001",
+                    "source_revision": None,
+                    "target_archive_index": 2,
+                    "target_branch": "main",
+                    "target_domain": "wirtelprimpf-0002.telacore.org",
+                    "target_repository": "Wirtelprimpf-0002",
+                    "target_revision": None,
+                    "transaction_id": "rotation-fixture",
+                    "triggering_volume": 50,
+                },
+                "schema_version": "1.0.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert config.active_archive_path() == paths["archive"]
 
 
 def test_repo_accepts_real_git_linked_worktree(

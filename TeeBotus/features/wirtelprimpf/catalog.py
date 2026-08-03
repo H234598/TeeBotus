@@ -4,21 +4,23 @@ import hashlib
 import json
 import os
 import re
-import secrets
 import shutil
 import sqlite3
 import stat
 import subprocess
 import threading
-import time
-from collections.abc import Iterator, Mapping, Sequence
+import uuid
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
 from datetime import datetime, timezone
+from http.client import HTTPMessage
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
-from typing import BinaryIO, Protocol, cast
-from uuid import UUID, uuid5
+from typing import IO, Protocol, cast
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from zoneinfo import ZoneInfo
 
 from TeeBotus.features.wirtelprimpf.models import (
     CatalogIssue,
@@ -26,24 +28,29 @@ from TeeBotus.features.wirtelprimpf.models import (
     CatalogRebuildResult,
     CatalogRecord,
     CatalogSource,
-    GeneratorModelError,
-    GeneratorPublication,
+    GeneratorResult,
     StoryVolume,
 )
 
 
-_MAX_METADATA_BYTES = 1_048_576
-_MAX_MARKDOWN_BYTES = 16 * 1_048_576
-_MAX_ARTIFACT_BYTES = 80 * 1_048_576
-_SHA256_RE = re.compile(r"[0-9a-f]{64}")
-_LEGACY_STEM_RE = re.compile(
-    r"wirtelprimpf_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{6}(?:_[a-z][a-z0-9_-]*-\d{2})?"
-)
-_STORY_DOCUMENT_RE = re.compile(r"Wirtelprimpf_Story_([IVXLCDM]+)\.md")
+_REMOTE_REF = "refs/remotes/origin/main"
+_OWNER = "H234598"
+_MEDIA_SCHEMA = "1.0.0"
+_MAX_MANIFEST_BYTES = 32 * 1_048_576
+_MAX_STORY_BYTES = 16 * 1_048_576
+_MAX_ASSET_BYTES = 80 * 1_048_576
+_SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
+_SAFE_COMPONENT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}\Z")
+_ASSET_ID_RE = re.compile(r"archive-([0-9]{4})-[0-9a-f]{16}-[0-9a-f]{8}\Z")
+_ARCHIVE_RE = re.compile(r"Wirtelprimpf-([0-9]{4})\Z")
+_RELEASE_TAG_RE = re.compile(r"archive-([0-9]{4})-media-([0-9]{4})\Z")
+_STORY_DOCUMENT_RE = re.compile(r"Wirtelprimpf_Story_([IVXLCDM]+)\.md\Z")
 _H1_RE = re.compile(r"^#\s+(.+?)\s*$", re.MULTILINE)
-_H2_RE = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
-_EXCLUDED_DIRECTORIES = frozenset({"working", "secret-agents"})
-_LEGACY_NAMESPACE = UUID("f1032c76-d0a2-5fb1-a0f7-950ac2e8b1c3")
+_H2_RE = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*$", re.MULTILINE)
+_SOURCE_TIMESTAMP_RE = re.compile(
+    r"^wirtelprimpf_(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})(?:-\d{6})?"
+)
+_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"})
 _EXPECTED_COLUMNS = (
     "generation_id",
     "request_id",
@@ -57,12 +64,18 @@ _EXPECTED_COLUMNS = (
     "full_story_path",
     "image_sha256",
     "image_bytes",
-    "repo_tracked",
+    "manifest_confirmed",
     "source",
     "valid",
     "invalid_reason",
     "story_sha256",
     "story_bytes",
+    "image_url",
+    "image_mime_type",
+    "release_tag",
+    "archive_repository",
+    "asset_name",
+    "original_sha256",
 )
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS generations (
@@ -78,120 +91,96 @@ CREATE TABLE IF NOT EXISTS generations (
   full_story_path TEXT,
   image_sha256 TEXT,
   image_bytes INTEGER,
-  repo_tracked INTEGER NOT NULL,
+  manifest_confirmed INTEGER NOT NULL,
   source TEXT NOT NULL,
   valid INTEGER NOT NULL,
   invalid_reason TEXT NOT NULL DEFAULT '',
   story_sha256 TEXT,
-  story_bytes INTEGER
+  story_bytes INTEGER,
+  image_url TEXT,
+  image_mime_type TEXT,
+  release_tag TEXT,
+  archive_repository TEXT,
+  asset_name TEXT,
+  original_sha256 TEXT
 );
 CREATE INDEX IF NOT EXISTS generations_story_time
   ON generations(operation, story_volume, created_at_utc);
+CREATE INDEX IF NOT EXISTS generations_original_sha
+  ON generations(original_sha256);
 """
-_UPSERT = """
-INSERT INTO generations (
-  generation_id, request_id, created_at_utc, operation, cat_identity,
-  story_volume, metadata_path, image_path, story_part_path, full_story_path,
-  image_sha256, image_bytes, repo_tracked, source, valid, invalid_reason,
-  story_sha256, story_bytes
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+_UPSERT = f"""
+INSERT INTO generations ({', '.join(_EXPECTED_COLUMNS)})
+VALUES ({', '.join('?' for _column in _EXPECTED_COLUMNS)})
 ON CONFLICT(generation_id) DO UPDATE SET
-  request_id=excluded.request_id,
-  created_at_utc=excluded.created_at_utc,
-  operation=excluded.operation,
-  cat_identity=excluded.cat_identity,
-  story_volume=excluded.story_volume,
-  metadata_path=excluded.metadata_path,
-  image_path=excluded.image_path,
-  story_part_path=excluded.story_part_path,
-  full_story_path=excluded.full_story_path,
-  image_sha256=excluded.image_sha256,
-  image_bytes=excluded.image_bytes,
-  repo_tracked=excluded.repo_tracked,
-  source=excluded.source,
-  valid=excluded.valid,
-  invalid_reason=excluded.invalid_reason,
-  story_sha256=excluded.story_sha256,
-  story_bytes=excluded.story_bytes
+{', '.join(f'{column}=excluded.{column}' for column in _EXPECTED_COLUMNS[1:])}
 """
 
 
 class CatalogError(RuntimeError):
-    """Raised when catalog persistence or trusted metadata processing fails."""
+    """Catalog persistence or trusted release metadata failed."""
 
 
 class CatalogValidationError(CatalogError):
-    """Raised when a sidecar or its referenced files fail closed."""
+    """Release metadata or asset bytes violated the manifest contract."""
 
 
 class RandomLike(Protocol):
     def choice(self, values: Sequence[CatalogRecord]) -> CatalogRecord: ...
 
 
-@dataclass(frozen=True, slots=True)
-class _Artifact:
-    kind: str
-    local_path: str
-    repo_path: str | None
-    sha256: str
-    bytes: int
-
-
-@dataclass(frozen=True, slots=True)
-class _Metadata:
-    generation_id: str
-    request_id: str
-    created_at_utc: datetime
-    operation: CatalogOperation
-    cat_identity: str | None
-    story_volume: int | None
-    artifacts: tuple[_Artifact, ...]
-    publication: GeneratorPublication
+AssetLoader = Callable[[str, int], tuple[bytes, str]]
 
 
 class WirtelprimpfCatalog:
-    """Rebuildable, PII-free SQLite index over Wirtelprimpf media."""
+    """Rebuildable PII-free index over one release-only archive."""
 
-    def __init__(self, repository_root: Path, database_path: Path) -> None:
-        self.repository_root = _checked_directory(Path(repository_root), "repository root")
-        self.media_root = _checked_directory(
-            self.repository_root / "Wirtelprimpf",
-            "Wirtelprimpf media root",
-        )
+    def __init__(
+        self,
+        archive_root: Path,
+        database_path: Path,
+        *,
+        asset_loader: AssetLoader | None = None,
+    ) -> None:
+        self.repository_root = _checked_directory(Path(archive_root), "archive root")
+        match = _ARCHIVE_RE.fullmatch(self.repository_root.name)
+        if match is None:
+            raise CatalogValidationError("archive root name violates repository contract")
+        self.archive_index = int(match.group(1))
+        self.archive_repository = self.repository_root.name
         self.database_path = _prepare_database_path(Path(database_path))
+        self.media_root = self.database_path.parent / "media-cache"
+        _prepare_private_directory(self.media_root)
+        self._asset_loader = asset_loader or _download_release_asset
         self._lock = threading.RLock()
-        self._tracked_paths: frozenset[str] = frozenset()
         self._initialize_database()
 
     def rebuild(self) -> CatalogRebuildResult:
-        tracked = self._tracked_repository_paths()
+        paths = self._remote_paths()
+        image_paths = [path for path in paths if PurePosixPath(path).suffix.casefold() in _IMAGE_SUFFIXES]
+        if image_paths:
+            raise CatalogValidationError("release-only archive tracks image blobs")
+        manifest_bytes = self._git_blob("media-manifest.json", _MAX_MANIFEST_BYTES)
+        manifest = _json_object(manifest_bytes, "media manifest")
+        shards = self._validate_manifest_header(manifest)
+        story_index = self._story_index(paths)
+        raw_media = cast(list[object], manifest["media"])
+        raw_counts: dict[str, int] = {}
         records: list[CatalogRecord] = []
         issues: list[CatalogIssue] = []
-        skipped = 0
-        sidecar_stems: set[str] = set()
-        for relative in sorted(tracked):
-            if not relative.endswith(".meta.json") or _excluded_relative(relative):
-                continue
-            sidecar_stems.add(relative.removesuffix(".meta.json"))
-            metadata_path = self.repository_root / relative
+        for raw in raw_media:
+            if isinstance(raw, Mapping) and isinstance(raw.get("release_tag"), str):
+                tag = cast(str, raw["release_tag"])
+                raw_counts[tag] = raw_counts.get(tag, 0) + 1
             try:
-                record = self._sidecar_record(
-                    metadata_path,
-                    allowed_root=metadata_path.parent,
-                    tracked=tracked,
-                )
+                records.append(self._manifest_record(raw, paths, story_index))
             except CatalogValidationError as exc:
-                skipped += 1
-                issues.append(CatalogIssue(path=metadata_path, reason=str(exc)))
-                continue
-            records.append(record)
-            if not record.valid:
-                issues.append(CatalogIssue(path=metadata_path, reason=record.invalid_reason))
-
-        legacy_records, legacy_issues = self._legacy_records(tracked, sidecar_stems)
-        records.extend(legacy_records)
-        skipped += len(legacy_issues)
-        issues.extend(legacy_issues)
+                issues.append(CatalogIssue(self.repository_root / "media-manifest.json", str(exc)))
+        for tag, expected_count in shards.items():
+            if raw_counts.get(tag, 0) != expected_count:
+                raise CatalogValidationError("media manifest shard record count mismatch")
+        if set(raw_counts) != set(shards):
+            raise CatalogValidationError("media manifest references an unknown release shard")
 
         with self._lock, self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -202,13 +191,36 @@ class WirtelprimpfCatalog:
                 connection.rollback()
                 raise
             connection.commit()
-            self._tracked_paths = frozenset(tracked)
         return CatalogRebuildResult(
-            indexed=sum(record.valid for record in records),
-            invalid=sum(not record.valid for record in records),
-            skipped=skipped,
+            indexed=len(records),
+            invalid=0,
+            skipped=len(issues),
             issues=tuple(issues),
         )
+
+    def confirm_result(self, result: GeneratorResult) -> CatalogRecord | None:
+        if not isinstance(result, GeneratorResult):
+            raise CatalogValidationError("generator result is invalid")
+        if (
+            result.status != "succeeded"
+            or not result.publication.repository_updated
+            or result.publication.push_status != "pushed"
+        ):
+            return None
+        images = [artifact for artifact in result.artifacts if artifact.kind == "image"]
+        if len(images) != 1:
+            raise CatalogValidationError("generator result requires exactly one image")
+        self.rebuild()
+        matches = self._records(
+            "valid = 1 AND manifest_confirmed = 1 AND original_sha256 = ?",
+            (images[0].sha256,),
+        )
+        if len(matches) != 1:
+            raise CatalogValidationError("published image is not uniquely manifest-confirmed")
+        return matches[0]
+
+    def upsert_metadata(self, _metadata_path: Path) -> CatalogRecord:
+        raise CatalogValidationError("local sidecars are not release-manifest authority")
 
     def record_count(self) -> int:
         with self._lock, self._connection() as connection:
@@ -216,92 +228,119 @@ class WirtelprimpfCatalog:
         return 0 if row is None else int(row[0])
 
     def snapshot_record_count(self) -> int:
-        """Read count without creating WAL files or changing database permissions."""
+        return snapshot_catalog_record_count(self.database_path)
 
-        with self._lock:
-            return snapshot_catalog_record_count(self.database_path)
+    def inspect_source(self) -> CatalogRebuildResult:
+        """Validate remote-tracking manifests without mutating live catalog state."""
 
-    def upsert_metadata(self, metadata_path: Path) -> CatalogRecord:
-        candidate = Path(metadata_path)
-        trusted_parent = _checked_directory(candidate.parent, "metadata parent")
-        record = self._sidecar_record(
-            candidate,
-            allowed_root=trusted_parent,
-            tracked=self._tracked_paths,
-        )
-        if not record.valid:
-            raise CatalogValidationError("metadata artifact validation failed")
-        with self._lock, self._connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            try:
-                connection.execute(_UPSERT, _record_values(record))
-            except BaseException:
-                connection.rollback()
-                raise
-            connection.commit()
-        return record
+        with TemporaryDirectory(prefix="teebotus-catalog-source-") as directory:
+            return WirtelprimpfCatalog(
+                self.repository_root,
+                Path(directory) / "catalog.sqlite3",
+                asset_loader=self._asset_loader,
+            ).rebuild()
 
     def random_normal_image(self, *, rng: RandomLike) -> CatalogRecord | None:
         records = self._records(
-            "valid = 1 AND repo_tracked = 1 AND operation IN ('classic', 'story') "
-            "AND image_path IS NOT NULL",
+            "valid = 1 AND manifest_confirmed = 1 AND operation IN ('classic', 'story') "
+            "AND image_url IS NOT NULL",
             (),
         )
-        if not records:
-            return None
-        return rng.choice(records)
+        return None if not records else rng.choice(records)
 
     def read_verified_image(self, record: CatalogRecord, *, max_bytes: int) -> bytes:
-        if not isinstance(record, CatalogRecord) or not record.valid or record.image_path is None:
-            raise CatalogValidationError("random image record is not valid")
-        if record.image_sha256 is None or record.image_bytes is None:
-            raise CatalogValidationError("random image record has no integrity metadata")
-        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
-            raise CatalogValidationError("random image max_bytes must be positive")
-        if record.image_bytes > max_bytes:
-            raise CatalogValidationError("random image exceeds Telegram photo limit")
-        data = _read_regular_file(
-            record.image_path,
-            _record_artifact_root(record, self.media_root),
-            max_bytes,
-            "random image",
+        if (
+            not isinstance(record, CatalogRecord)
+            or not record.valid
+            or not record.manifest_confirmed
+            or record.source != "manifest"
+            or record.image_path is None
+            or record.image_url is None
+            or record.image_mime_type is None
+            or record.image_sha256 is None
+            or record.image_bytes is None
+            or record.image_bytes < 1
+        ):
+            raise CatalogValidationError("image record is not manifest-confirmed")
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < record.image_bytes:
+            raise CatalogValidationError("image exceeds configured delivery limit")
+        expected_path = self.media_root / "assets" / f"{record.image_sha256}.webp"
+        if record.image_path != expected_path:
+            raise CatalogValidationError("image cache path violates manifest contract")
+        _validate_release_url(
+            record.image_url,
+            owner=_OWNER,
+            repository=self.archive_repository,
+            tag=record.release_tag,
+            asset_name=record.asset_name,
         )
+        if os.path.lexists(expected_path):
+            try:
+                return _verified_file_bytes(
+                    expected_path,
+                    self.media_root,
+                    record.image_bytes,
+                    record.image_sha256,
+                    "cached release asset",
+                )
+            except CatalogValidationError:
+                if expected_path.is_symlink() or not expected_path.is_file():
+                    raise
+                expected_path.unlink()
+        try:
+            data, content_type = self._asset_loader(record.image_url, record.image_bytes)
+        except CatalogValidationError:
+            raise
+        except Exception as exc:
+            raise CatalogValidationError("release asset download failed") from exc
+        if not isinstance(data, bytes) or not isinstance(content_type, str):
+            raise CatalogValidationError("release asset loader returned invalid data")
+        if content_type.split(";", 1)[0].strip().casefold() not in {
+            record.image_mime_type,
+            "application/octet-stream",
+        }:
+            raise CatalogValidationError("release asset MIME type mismatch")
         if len(data) != record.image_bytes or hashlib.sha256(data).hexdigest() != record.image_sha256:
-            raise CatalogValidationError("random image changed after catalog selection")
+            raise CatalogValidationError("release asset hash or size mismatch")
+        if record.image_mime_type == "image/webp" and not _is_webp(data):
+            raise CatalogValidationError("release asset bytes do not match WebP MIME type")
+        _atomic_private_bytes(expected_path, data)
         return data
 
     def read_verified_story_part(self, record: CatalogRecord, *, max_bytes: int) -> str:
-        if not isinstance(record, CatalogRecord) or not record.valid or record.story_part_path is None:
-            raise CatalogValidationError("story record has no valid story part")
-        if record.story_sha256 is None or record.story_bytes is None:
-            raise CatalogValidationError("story record has no integrity metadata")
-        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
-            raise CatalogValidationError("story part max_bytes must be positive")
-        data = _read_regular_file(
+        if (
+            not isinstance(record, CatalogRecord)
+            or not record.valid
+            or not record.manifest_confirmed
+            or record.story_part_path is None
+            or record.story_sha256 is None
+            or record.story_bytes is None
+        ):
+            raise CatalogValidationError("story record is not manifest-confirmed")
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < record.story_bytes:
+            raise CatalogValidationError("story part exceeds configured limit")
+        data = _verified_file_bytes(
             record.story_part_path,
-            _record_artifact_root(record, self.media_root),
-            max_bytes,
+            self.media_root,
+            record.story_bytes,
+            record.story_sha256,
             "story part",
         )
-        if (
-            len(data) != record.story_bytes
-            or hashlib.sha256(data).hexdigest() != record.story_sha256
-        ):
-            raise CatalogValidationError("story part changed after catalog selection")
         try:
             return data.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise CatalogValidationError("story part is not UTF-8") from exc
 
     def invalidate(self, generation_id: str, reason: str) -> None:
-        checked_id = _plain_string(generation_id, "generation_id")
-        checked_reason = _plain_string(reason, "invalid reason")
+        if not isinstance(generation_id, str) or not generation_id:
+            raise CatalogValidationError("generation_id is invalid")
+        if not isinstance(reason, str) or not reason:
+            raise CatalogValidationError("invalid reason is empty")
         try:
             with self._lock, self._connection() as connection:
-                connection.execute("BEGIN IMMEDIATE")
                 cursor = connection.execute(
                     "UPDATE generations SET valid = 0, invalid_reason = ? WHERE generation_id = ?",
-                    (checked_reason, checked_id),
+                    (reason, generation_id),
                 )
                 if cursor.rowcount != 1:
                     raise CatalogValidationError("catalog record does not exist")
@@ -311,7 +350,8 @@ class WirtelprimpfCatalog:
 
     def story_volumes(self) -> tuple[StoryVolume, ...]:
         records = self._records(
-            "valid = 1 AND operation = 'story' AND story_volume IS NOT NULL",
+            "valid = 1 AND manifest_confirmed = 1 AND operation = 'story' "
+            "AND story_volume IS NOT NULL",
             (),
         )
         grouped: dict[int, list[CatalogRecord]] = {}
@@ -324,16 +364,11 @@ class WirtelprimpfCatalog:
                 (entry.full_story_path for entry in entries if entry.full_story_path is not None),
                 None,
             )
-            title = _story_title(full_story, self.media_root) if full_story is not None else None
+            title = _story_title(full_story) if full_story is not None else None
             volumes.append(
                 StoryVolume(
                     volume=volume,
-                    title=title
-                    or (
-                        f"Wirtelprimpf Story {_int_to_roman(volume)}"
-                        if volume <= 3999
-                        else f"Band {volume}"
-                    ),
+                    title=title or f"Wirtelprimpf Story {_int_to_roman(volume)}",
                     full_story_path=full_story,
                     artifact_count=len(entries),
                 )
@@ -344,7 +379,7 @@ class WirtelprimpfCatalog:
         if isinstance(volume, bool) or not isinstance(volume, int) or volume < 1:
             raise ValueError("story volume must be a positive integer")
         return self._records(
-            "valid = 1 AND operation = 'story' AND story_volume = ?",
+            "valid = 1 AND manifest_confirmed = 1 AND operation = 'story' AND story_volume = ?",
             (volume,),
         )
 
@@ -358,233 +393,344 @@ class WirtelprimpfCatalog:
         if start >= end:
             raise ValueError("catalog interval start must precede end")
         return self._records(
-            "valid = 1 AND operation = 'story' AND created_at_utc >= ? AND created_at_utc < ?",
+            "valid = 1 AND manifest_confirmed = 1 AND operation = 'story' "
+            "AND created_at_utc >= ? AND created_at_utc < ?",
             (start.isoformat(), end.isoformat()),
         )
 
-    def _sidecar_record(
-        self,
-        metadata_path: Path,
-        *,
-        allowed_root: Path,
-        tracked: frozenset[str],
-    ) -> CatalogRecord:
-        encoded = _read_regular_file(metadata_path, allowed_root, _MAX_METADATA_BYTES, "metadata")
-        try:
-            payload = json.loads(encoded.decode("utf-8"))
-        except (UnicodeError, json.JSONDecodeError) as exc:
-            raise CatalogValidationError("invalid sidecar JSON") from exc
-        if not isinstance(payload, Mapping):
-            raise CatalogValidationError("sidecar JSON must be an object")
-        metadata = _parse_metadata(payload)
-        images = [artifact for artifact in metadata.artifacts if artifact.kind == "image"]
-        stories = [artifact for artifact in metadata.artifacts if artifact.kind == "story"]
-        invalid_reason = ""
-        if len(images) != 1:
-            invalid_reason = "metadata requires exactly one image artifact"
-        elif len(stories) > 1:
-            invalid_reason = "metadata contains duplicate story artifacts"
-        elif metadata.operation != "secret_agent" and any(
-            _excluded_relative(artifact.local_path)
-            or (
-                artifact.repo_path is not None
-                and _excluded_relative(artifact.repo_path)
-            )
-            for artifact in metadata.artifacts
-        ):
-            invalid_reason = "normal metadata references excluded artifact namespace"
-
-        if not invalid_reason:
-            try:
-                for artifact in metadata.artifacts:
-                    path = allowed_root / artifact.local_path
-                    observed = _artifact_digest(path, allowed_root)
-                    if observed != (artifact.sha256, artifact.bytes):
-                        raise CatalogValidationError("artifact hash or size mismatch")
-            except CatalogValidationError as exc:
-                invalid_reason = str(exc)
-
-        image = images[0] if len(images) == 1 else None
-        image_path = None if image is None else allowed_root / image.local_path
-        story = stories[0] if len(stories) == 1 else None
-        story_path = None if story is None else allowed_root / story.local_path
-        full_story = self._full_story_path(metadata.story_volume, tracked)
-        metadata_relative = _repository_relative(metadata_path, self.repository_root)
-        actual_image_relative = (
-            None if image_path is None else _repository_relative(image_path, self.repository_root)
-        )
-        image_repo_path = None if image is None else image.repo_path
+    def _validate_manifest_header(self, manifest: Mapping[str, object]) -> dict[str, int]:
+        required = {
+            "archive_index",
+            "archive_repository",
+            "media",
+            "media_count",
+            "owner",
+            "schema_version",
+            "shards",
+        }
+        if set(manifest) not in (required, required | {"generated_at"}):
+            raise CatalogValidationError("media manifest fields are invalid")
+        media = manifest.get("media")
+        shards = manifest.get("shards")
         if (
-            not invalid_reason
-            and metadata_relative is not None
-            and image_repo_path != actual_image_relative
+            manifest.get("schema_version") != _MEDIA_SCHEMA
+            or manifest.get("archive_index") != self.archive_index
+            or manifest.get("archive_repository") != self.archive_repository
+            or manifest.get("owner") != _OWNER
+            or not isinstance(media, list)
+            or not isinstance(shards, list)
+            or manifest.get("media_count") != len(media)
         ):
-            invalid_reason = "image repo_path does not match actual repository path"
-        repo_tracked = (
-            not invalid_reason
-            and metadata_relative is not None
-            and metadata_relative in tracked
-            and actual_image_relative is not None
-            and actual_image_relative in tracked
-            and image_repo_path == actual_image_relative
-            and not _excluded_relative(actual_image_relative)
-        )
-        return CatalogRecord(
-            generation_id=metadata.generation_id,
-            request_id=metadata.request_id,
-            created_at_utc=metadata.created_at_utc,
-            operation=metadata.operation,
-            cat_identity=metadata.cat_identity,
-            story_volume=metadata.story_volume,
-            metadata_path=metadata_path,
-            image_path=image_path,
-            story_part_path=story_path,
-            full_story_path=full_story,
-            image_sha256=None if image is None else image.sha256,
-            image_bytes=None if image is None else image.bytes,
-            repo_tracked=repo_tracked,
-            source="sidecar",
-            valid=not invalid_reason,
-            invalid_reason=invalid_reason,
-            story_sha256=None if story is None else story.sha256,
-            story_bytes=None if story is None else story.bytes,
-        )
+            raise CatalogValidationError("media manifest identity or count mismatch")
+        result: dict[str, int] = {}
+        previous = 0
+        allowed = {
+            "asset_count",
+            "bundle_asset_name",
+            "bundle_sha256",
+            "index",
+            "manifest_asset_name",
+            "manifest_sha256",
+            "open",
+            "record_count",
+            "tag",
+        }
+        for raw in shards:
+            if not isinstance(raw, Mapping) or not {"asset_count", "index", "record_count", "tag"} <= set(raw):
+                raise CatalogValidationError("media manifest shard is invalid")
+            if not set(raw) <= allowed:
+                raise CatalogValidationError("media manifest shard fields are invalid")
+            index = raw.get("index")
+            count = raw.get("record_count")
+            assets = raw.get("asset_count")
+            if (
+                isinstance(index, bool)
+                or not isinstance(index, int)
+                or index != previous + 1
+                or isinstance(count, bool)
+                or not isinstance(count, int)
+                or count < 0
+                or isinstance(assets, bool)
+                or not isinstance(assets, int)
+                or assets < 0
+            ):
+                raise CatalogValidationError("media manifest shard counters are invalid")
+            tag = f"archive-{self.archive_index:04d}-media-{index:04d}"
+            if raw.get("tag") != tag or tag in result:
+                raise CatalogValidationError("media manifest shard tag is invalid")
+            result[tag] = count
+            previous = index
+        return result
 
-    def _full_story_path(self, volume: int | None, tracked: frozenset[str]) -> Path | None:
-        if volume is None or volume > 3999:
-            return None
-        name = f"Wirtelprimpf_Story_{_int_to_roman(volume)}.md"
-        relative = f"Wirtelprimpf/{name}"
-        if relative not in tracked or _excluded_relative(relative):
-            return None
-        candidate = self.repository_root / relative
-        try:
-            resolved_relative = candidate.resolve(strict=True).relative_to(
-                self.repository_root
-            ).as_posix()
-            if resolved_relative not in tracked:
-                return None
-            _read_safe_story_document(candidate, self.media_root)
-        except (CatalogValidationError, OSError, ValueError):
-            return None
-        return candidate
-
-    def _legacy_records(
+    def _manifest_record(
         self,
-        tracked: frozenset[str],
-        sidecar_stems: set[str],
-    ) -> tuple[list[CatalogRecord], list[CatalogIssue]]:
-        groups: dict[str, dict[str, str]] = {}
-        for relative in tracked:
-            if _excluded_relative(relative):
-                continue
-            path = PurePosixPath(relative)
-            if path.suffix not in {".png", ".txt", ".md"}:
-                continue
-            key = str(path.with_suffix(""))
-            groups.setdefault(key, {})[path.suffix] = relative
-        story_documents = self._story_documents(tracked)
-        records: list[CatalogRecord] = []
-        issues: list[CatalogIssue] = []
-        for key, artifacts in sorted(groups.items()):
-            if key in sidecar_stems or ".png" not in artifacts:
-                continue
-            image = self.repository_root / artifacts[".png"]
-            if _LEGACY_STEM_RE.fullmatch(image.stem) is None:
-                continue
-            prompt_relative = artifacts.get(".txt")
-            if prompt_relative is None:
-                issues.append(CatalogIssue(path=image, reason="legacy image has no prompt"))
-                continue
-            prompt = self.repository_root / prompt_relative
-            story = self.repository_root / artifacts[".md"] if ".md" in artifacts else None
-            source_paths = [image, prompt]
-            if story is not None:
-                source_paths.append(story)
-            try:
-                volume, full_story = self._legacy_story_volume(story, story_documents)
-                digests = {
-                    path: _artifact_digest(path, self.media_root)
-                    for path in source_paths
-                }
-            except CatalogValidationError as exc:
-                issues.append(CatalogIssue(path=image, reason=str(exc)))
-                continue
-            image_hash, image_bytes = digests[image]
-            story_hash, story_bytes = digests[story] if story is not None else (None, None)
-            seed = "\n".join(
-                f"{path.relative_to(self.repository_root).as_posix()}:{digests[path][0]}"
-                for path in source_paths
+        raw: object,
+        paths: frozenset[str],
+        story_index: Mapping[str, tuple[int, str, bytes]],
+    ) -> CatalogRecord:
+        required = {
+            "asset_id",
+            "byte_size",
+            "height",
+            "kind",
+            "mime_type",
+            "original",
+            "prompt_path",
+            "release_tag",
+            "sha256",
+            "source_path",
+            "story_part_path",
+            "variants",
+            "width",
+        }
+        if not isinstance(raw, Mapping) or set(raw) not in (required, required | {"record"}):
+            raise CatalogValidationError("media record fields are invalid")
+        asset_id = _string(raw.get("asset_id"), "asset_id")
+        asset_match = _ASSET_ID_RE.fullmatch(asset_id)
+        if asset_match is None or int(asset_match.group(1)) != self.archive_index:
+            raise CatalogValidationError("media asset_id is invalid")
+        kind = raw.get("kind")
+        if kind not in {"classic", "story", "legacy"}:
+            raise CatalogValidationError("private or unknown media kind is not catalogable")
+        operation: CatalogOperation = "story" if kind == "story" else "classic"
+        source_path = _portable_path(raw.get("source_path"), "source_path")
+        prompt_path = _portable_path(raw.get("prompt_path"), "prompt_path")
+        _resolve_remote_path(prompt_path, paths)
+        story_value = raw.get("story_part_path")
+        story_relative = None if story_value is None else _portable_path(story_value, "story_part_path")
+        original_sha = _sha256(raw.get("sha256"), "original sha256")
+        _positive_int(raw.get("byte_size"), "original byte_size", _MAX_ASSET_BYTES)
+        _positive_int(raw.get("width"), "original width", 100_000)
+        _positive_int(raw.get("height"), "original height", 100_000)
+        if raw.get("mime_type") not in {"image/png", "image/jpeg", "image/webp"}:
+            raise CatalogValidationError("original MIME type is invalid")
+        tag = _release_tag(raw.get("release_tag"), self.archive_index)
+        original = raw.get("original")
+        if not isinstance(original, Mapping) or set(original) != {"asset_name", "url"}:
+            raise CatalogValidationError("original release asset is invalid")
+        original_name = _asset_name(original.get("asset_name"))
+        _validate_release_url(
+            _string(original.get("url"), "original URL"),
+            owner=_OWNER,
+            repository=self.archive_repository,
+            tag=tag,
+            asset_name=original_name,
+        )
+        variants = raw.get("variants")
+        if not isinstance(variants, list):
+            raise CatalogValidationError("media variants are invalid")
+        selected: Mapping[str, object] | None = None
+        requested_widths: set[int] = set()
+        for variant in variants:
+            if not isinstance(variant, Mapping) or set(variant) != {
+                "actual_height",
+                "actual_width",
+                "asset_name",
+                "byte_size",
+                "mime_type",
+                "requested_width",
+                "sha256",
+                "url",
+            }:
+                raise CatalogValidationError("media variant fields are invalid")
+            requested_width = _positive_int(
+                variant.get("requested_width"),
+                "variant requested_width",
+                100_000,
             )
-            request_id = str(uuid5(_LEGACY_NAMESPACE, seed))
-            created = datetime.fromtimestamp(
-                max(path.stat(follow_symlinks=False).st_mtime for path in source_paths),
-                timezone.utc,
+            if requested_width in requested_widths:
+                raise CatalogValidationError("media record contains duplicate variant widths")
+            requested_widths.add(requested_width)
+            if variant.get("mime_type") != "image/webp":
+                raise CatalogValidationError("media variant MIME type is invalid")
+            variant_name = _asset_name(variant.get("asset_name"))
+            _validate_release_url(
+                _string(variant.get("url"), "variant URL"),
+                owner=_OWNER,
+                repository=self.archive_repository,
+                tag=tag,
+                asset_name=variant_name,
             )
-            records.append(
-                CatalogRecord(
-                    generation_id=f"legacy_{request_id.replace('-', '')}",
-                    request_id=request_id,
-                    created_at_utc=created,
-                    operation="story" if story is not None else "classic",
-                    cat_identity=None,
-                    story_volume=volume,
-                    metadata_path=image.with_name(f"{image.stem}.meta.json"),
-                    image_path=image,
-                    story_part_path=story,
-                    full_story_path=full_story,
-                    image_sha256=image_hash,
-                    image_bytes=image_bytes,
-                    repo_tracked=True,
-                    source="legacy",
-                    valid=True,
-                    story_sha256=story_hash,
-                    story_bytes=story_bytes,
-                )
+            _sha256(variant.get("sha256"), "variant sha256")
+            _positive_int(variant.get("byte_size"), "variant byte_size", _MAX_ASSET_BYTES)
+            _positive_int(variant.get("actual_width"), "variant width", 100_000)
+            _positive_int(variant.get("actual_height"), "variant height", 100_000)
+            if requested_width == 640:
+                if selected is not None:
+                    raise CatalogValidationError("media record contains duplicate w640 variants")
+                selected = variant
+        if selected is None or selected.get("mime_type") != "image/webp":
+            raise CatalogValidationError("media record has no WebP w640 variant")
+        asset_name = _asset_name(selected.get("asset_name"))
+        image_url = _string(selected.get("url"), "variant URL")
+        _validate_release_url(
+            image_url,
+            owner=_OWNER,
+            repository=self.archive_repository,
+            tag=tag,
+            asset_name=asset_name,
+        )
+        image_sha = _sha256(selected.get("sha256"), "variant sha256")
+        image_bytes = _positive_int(selected.get("byte_size"), "variant byte_size", _MAX_ASSET_BYTES)
+        _positive_int(selected.get("actual_width"), "variant width", 100_000)
+        _positive_int(selected.get("actual_height"), "variant height", 100_000)
+        record_asset = raw.get("record")
+        if record_asset is not None:
+            if not isinstance(record_asset, Mapping) or set(record_asset) != {
+                "asset_name",
+                "byte_size",
+                "sha256",
+                "url",
+            }:
+                raise CatalogValidationError("media record sidecar asset is invalid")
+            record_name = _asset_name(record_asset.get("asset_name"))
+            _validate_release_url(
+                _string(record_asset.get("url"), "record URL"),
+                owner=_OWNER,
+                repository=self.archive_repository,
+                tag=tag,
+                asset_name=record_name,
             )
-        return records, issues
+            _sha256(record_asset.get("sha256"), "record sha256")
+            _positive_int(record_asset.get("byte_size"), "record byte_size", _MAX_ASSET_BYTES)
 
-    def _story_documents(self, tracked: frozenset[str]) -> dict[int, tuple[Path, frozenset[str]]]:
-        documents: dict[int, tuple[Path, frozenset[str]]] = {}
-        for relative in tracked:
-            if _excluded_relative(relative):
-                continue
-            path = PurePosixPath(relative)
-            match = _STORY_DOCUMENT_RE.fullmatch(path.name)
+        story_volume: int | None = None
+        story_part_path: Path | None = None
+        full_story_path: Path | None = None
+        story_sha: str | None = None
+        story_bytes: int | None = None
+        if operation == "story":
+            if story_relative is None:
+                raise CatalogValidationError("story media has no story_part_path")
+            remote_story = _resolve_remote_path(story_relative, paths)
+            part = self._git_blob(remote_story, _MAX_STORY_BYTES)
+            try:
+                part_text = part.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise CatalogValidationError("story part is not UTF-8") from exc
+            headings = _H2_RE.findall(part_text)
+            if not headings:
+                raise CatalogValidationError("story part has no canonical timestamp")
+            created = _local_timestamp(headings[0])
+            story_sha = hashlib.sha256(part).hexdigest()
+            story_bytes = len(part)
+            story_part_path = self._cache_story(remote_story, part)
+            canonical_matches = {
+                (story_index[heading][0], story_index[heading][1])
+                for heading in headings
+                if heading in story_index
+            }
+            if len(canonical_matches) == 1:
+                story_volume, full_remote = canonical_matches.pop()
+                full = story_index[next(heading for heading in headings if heading in story_index)][2]
+                full_story_path = self._cache_story(full_remote, full)
+        else:
+            if story_relative is not None:
+                raise CatalogValidationError("classic media unexpectedly references a story part")
+            match = _SOURCE_TIMESTAMP_RE.match(PurePosixPath(source_path).name)
             if match is None:
+                raise CatalogValidationError("classic media source has no canonical timestamp")
+            created = _local_timestamp(f"{match.group(1)} {match.group(2).replace('-', ':')}")
+
+        cache_path = self.media_root / "assets" / f"{image_sha}.webp"
+        return CatalogRecord(
+            generation_id=asset_id,
+            request_id=asset_id,
+            created_at_utc=created,
+            operation=operation,
+            cat_identity=None,
+            story_volume=story_volume,
+            metadata_path=self.repository_root / "media-manifest.json",
+            image_path=cache_path,
+            story_part_path=story_part_path,
+            full_story_path=full_story_path,
+            image_sha256=image_sha,
+            image_bytes=image_bytes,
+            manifest_confirmed=True,
+            source="manifest",
+            valid=True,
+            story_sha256=story_sha,
+            story_bytes=story_bytes,
+            image_url=image_url,
+            image_mime_type="image/webp",
+            release_tag=tag,
+            archive_repository=self.archive_repository,
+            asset_name=asset_name,
+            original_sha256=original_sha,
+        )
+
+    def _story_index(
+        self,
+        paths: frozenset[str],
+    ) -> dict[str, tuple[int, str, bytes]]:
+        index: dict[str, tuple[int, str, bytes]] = {}
+        for path in sorted(paths):
+            match = _STORY_DOCUMENT_RE.fullmatch(PurePosixPath(path).name)
+            if match is None or not path.startswith("Wirtelprimpf/"):
                 continue
             volume = _roman_to_int(match.group(1))
-            if volume is None or volume in documents:
-                continue
-            candidate = self.repository_root / relative
+            data = self._git_blob(path, _MAX_STORY_BYTES)
             try:
-                resolved_relative = candidate.resolve(strict=True).relative_to(
-                    self.repository_root
-                ).as_posix()
-                if resolved_relative not in tracked:
-                    continue
-                text = _read_safe_story_document(candidate, self.media_root)
-            except (CatalogValidationError, OSError, ValueError):
-                continue
-            documents[volume] = (candidate, frozenset(_H2_RE.findall(text)))
-        return documents
+                text = data.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise CatalogValidationError("canonical story document is not UTF-8") from exc
+            for heading in _H2_RE.findall(text):
+                if heading in index:
+                    raise CatalogValidationError("canonical story timestamp is ambiguous")
+                index[heading] = (volume, path, data)
+        return index
 
-    def _legacy_story_volume(
-        self,
-        story: Path | None,
-        documents: Mapping[int, tuple[Path, frozenset[str]]],
-    ) -> tuple[int | None, Path | None]:
-        if story is None:
-            return None, None
-        headings = _H2_RE.findall(_read_markdown(story, self.media_root))
-        matches = [
-            (volume, document)
-            for volume, (document, document_headings) in documents.items()
-            if len(headings) == 1 and headings[0] in document_headings
-        ]
-        if len(matches) != 1:
-            raise CatalogValidationError("legacy story volume is ambiguous")
-        return matches[0]
+    def _cache_story(self, remote_path: str, data: bytes) -> Path:
+        digest = hashlib.sha256(data).hexdigest()
+        target = self.media_root / "stories" / digest[:16] / PurePosixPath(remote_path).name
+        if os.path.lexists(target):
+            _verified_file_bytes(target, self.media_root, len(data), digest, "cached story")
+        else:
+            _atomic_private_bytes(target, data)
+        return target
+
+    def _remote_paths(self) -> frozenset[str]:
+        encoded = self._git(["ls-tree", "-r", "--name-only", "-z", _REMOTE_REF], 8 * 1_048_576)
+        try:
+            values = encoded.decode("utf-8").split("\0")
+        except UnicodeDecodeError as exc:
+            raise CatalogError("archive Git paths are not UTF-8") from exc
+        return frozenset(_portable_path(value, "Git path") for value in values if value)
+
+    def _git_blob(self, relative: str, limit: int) -> bytes:
+        relative = _portable_path(relative, "Git blob path")
+        size_raw = self._git(["cat-file", "-s", f"{_REMOTE_REF}:{relative}"], 128)
+        try:
+            size = int(size_raw.decode("ascii").strip())
+        except (UnicodeError, ValueError) as exc:
+            raise CatalogError("archive Git blob size is invalid") from exc
+        if size < 0 or size > limit:
+            raise CatalogValidationError("archive Git blob exceeds size limit")
+        data = self._git(["show", f"{_REMOTE_REF}:{relative}"], limit)
+        if len(data) != size:
+            raise CatalogError("archive Git blob size changed during read")
+        return data
+
+    def _git(self, args: list[str], limit: int) -> bytes:
+        try:
+            git = shutil.which("git", path=os.defpath)
+            if git is None:
+                raise OSError("git is unavailable")
+            completed = subprocess.run(
+                [git, "-C", str(self.repository_root), *args],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                env={},
+                shell=False,
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise CatalogError("could not read archive remote-tracking state") from exc
+        if completed.returncode != 0 or len(completed.stdout) > limit:
+            raise CatalogError("could not read archive remote-tracking state")
+        return completed.stdout
 
     def _records(self, where: str, parameters: tuple[object, ...]) -> tuple[CatalogRecord, ...]:
         query = (
@@ -598,42 +744,12 @@ class WirtelprimpfCatalog:
             raise CatalogError("could not query Wirtelprimpf catalog") from exc
         return tuple(_record_from_row(row) for row in rows)
 
-    def _tracked_repository_paths(self) -> frozenset[str]:
-        try:
-            completed = subprocess.run(
-                ["git", "ls-files", "-z", "--", "Wirtelprimpf"],
-                cwd=self.repository_root,
-                check=False,
-                capture_output=True,
-                text=False,
-                shell=False,
-            )
-        except OSError as exc:
-            raise CatalogError("could not read Wirtelprimpf Git index") from exc
-        if completed.returncode != 0:
-            raise CatalogError("could not read Wirtelprimpf Git index")
-        try:
-            values = completed.stdout.decode("utf-8").split("\0")
-        except UnicodeDecodeError as exc:
-            raise CatalogError("Wirtelprimpf Git index paths are not UTF-8") from exc
-        tracked: set[str] = set()
-        for value in values:
-            if not value:
-                continue
-            portable = _portable_relative(value, "Git path")
-            if not portable.startswith("Wirtelprimpf/"):
-                raise CatalogError("Git returned a path outside Wirtelprimpf")
-            tracked.add(portable)
-        return frozenset(tracked)
-
     def _initialize_database(self) -> None:
         for attempt in range(2):
             try:
                 with self._connection() as connection:
                     connection.executescript(_SCHEMA)
-                    columns = tuple(
-                        row[1] for row in connection.execute("PRAGMA table_info(generations)")
-                    )
+                    columns = tuple(row[1] for row in connection.execute("PRAGMA table_info(generations)"))
                     if columns != _EXPECTED_COLUMNS:
                         raise sqlite3.DatabaseError("catalog schema mismatch")
                     if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
@@ -663,41 +779,24 @@ class WirtelprimpfCatalog:
 
 
 def snapshot_catalog_record_count(database_path: Path) -> int:
-    """Count a stable DB+WAL copy without touching SQLite sidecars at source."""
-
-    source_database = Path(database_path)
-    if not os.path.lexists(source_database):
+    source = Path(database_path)
+    if not os.path.lexists(source):
         return 0
     for _attempt in range(3):
-        before = _catalog_snapshot_fingerprints(source_database)
+        before = _snapshot_fingerprints(source)
         with TemporaryDirectory(prefix="teebotus-catalog-snapshot-") as directory:
-            snapshot_database = Path(directory) / "catalog.sqlite3"
+            snapshot = Path(directory) / "catalog.sqlite3"
             try:
                 for suffix in before:
-                    source = (
-                        source_database
-                        if not suffix
-                        else Path(f"{source_database}{suffix}")
-                    )
-                    destination = (
-                        snapshot_database
-                        if not suffix
-                        else Path(f"{snapshot_database}{suffix}")
-                    )
-                    shutil.copyfile(source, destination)
+                    shutil.copyfile(source if not suffix else Path(f"{source}{suffix}"), snapshot if not suffix else Path(f"{snapshot}{suffix}"))
             except FileNotFoundError:
                 continue
-            if before != _catalog_snapshot_fingerprints(source_database):
+            if before != _snapshot_fingerprints(source):
                 continue
             try:
-                connection = sqlite3.connect(
-                    f"{snapshot_database.resolve().as_uri()}?mode=ro",
-                    uri=True,
-                )
+                connection = sqlite3.connect(f"{snapshot.resolve().as_uri()}?mode=ro", uri=True)
                 try:
-                    row = connection.execute(
-                        "SELECT COUNT(*) FROM generations"
-                    ).fetchone()
+                    row = connection.execute("SELECT COUNT(*) FROM generations").fetchone()
                 finally:
                     connection.close()
             except sqlite3.DatabaseError:
@@ -706,12 +805,10 @@ def snapshot_catalog_record_count(database_path: Path) -> int:
     raise CatalogError("could not read stable Wirtelprimpf catalog snapshot")
 
 
-def _catalog_snapshot_fingerprints(
-    database_path: Path,
-) -> dict[str, tuple[int, int, int, int, int]]:
-    fingerprints: dict[str, tuple[int, int, int, int, int]] = {}
+def _snapshot_fingerprints(database: Path) -> dict[str, tuple[int, int, int, int, int]]:
+    result: dict[str, tuple[int, int, int, int, int]] = {}
     for suffix in ("", "-wal"):
-        path = database_path if not suffix else Path(f"{database_path}{suffix}")
+        path = database if not suffix else Path(f"{database}{suffix}")
         try:
             path_stat = path.stat(follow_symlinks=False)
         except FileNotFoundError:
@@ -719,113 +816,22 @@ def _catalog_snapshot_fingerprints(
                 raise CatalogError("Wirtelprimpf catalog database disappeared")
             continue
         if not stat.S_ISREG(path_stat.st_mode):
-            raise CatalogError("Wirtelprimpf catalog snapshot source is not a regular file")
-        fingerprints[suffix] = (
+            raise CatalogError("Wirtelprimpf catalog snapshot source is not regular")
+        result[suffix] = (
             path_stat.st_dev,
             path_stat.st_ino,
             path_stat.st_size,
             path_stat.st_mtime_ns,
             path_stat.st_ctime_ns,
         )
-    return fingerprints
-
-
-def _parse_metadata(value: Mapping[str, object]) -> _Metadata:
-    expected = {
-        "schema_version",
-        "generation_id",
-        "request_id",
-        "created_at_utc",
-        "operation",
-        "cat_identity",
-        "story_volume",
-        "artifacts",
-        "publication",
-    }
-    if set(value) != expected:
-        raise CatalogValidationError("sidecar fields violate schema 1")
-    if value["schema_version"] != 1 or isinstance(value["schema_version"], bool):
-        raise CatalogValidationError("unsupported sidecar schema")
-    generation_id = _plain_string(value["generation_id"], "generation_id")
-    request_id = _plain_string(value["request_id"], "request_id")
-    try:
-        if str(UUID(request_id)) != request_id:
-            raise ValueError
-    except ValueError as exc:
-        raise CatalogValidationError("request_id must be a canonical UUID") from exc
-    raw_created = _plain_string(value["created_at_utc"], "created_at_utc")
-    try:
-        created = datetime.fromisoformat(raw_created.replace("Z", "+00:00"))
-    except ValueError as exc:
-        raise CatalogValidationError("created_at_utc is invalid") from exc
-    if created.tzinfo is None or created.utcoffset() is None:
-        raise CatalogValidationError("created_at_utc must include an offset")
-    operation_value = value["operation"]
-    if not isinstance(operation_value, str) or operation_value not in {"classic", "story", "secret_agent"}:
-        raise CatalogValidationError("sidecar operation is invalid")
-    operation = cast(CatalogOperation, operation_value)
-    cat_identity = value["cat_identity"]
-    if operation == "secret_agent":
-        if cat_identity not in {"morticia", "gomez"}:
-            raise CatalogValidationError("secret-agent sidecar requires cat_identity")
-    elif cat_identity is not None:
-        raise CatalogValidationError("normal sidecar must not contain cat_identity")
-    story_volume = value["story_volume"]
-    if story_volume is not None and (
-        isinstance(story_volume, bool) or not isinstance(story_volume, int) or story_volume < 1
-    ):
-        raise CatalogValidationError("story_volume is invalid")
-    artifact_values = value["artifacts"]
-    if not isinstance(artifact_values, list) or not artifact_values:
-        raise CatalogValidationError("sidecar artifacts must be a non-empty array")
-    publication_value = value["publication"]
-    if not isinstance(publication_value, Mapping):
-        raise CatalogValidationError("sidecar publication must be an object")
-    try:
-        publication = GeneratorPublication.from_mapping(publication_value)
-    except GeneratorModelError as exc:
-        raise CatalogValidationError("sidecar publication is invalid") from exc
-    return _Metadata(
-        generation_id=generation_id,
-        request_id=request_id,
-        created_at_utc=created.astimezone(timezone.utc),
-        operation=operation,
-        cat_identity=cast(str | None, cat_identity),
-        story_volume=cast(int | None, story_volume),
-        artifacts=tuple(_parse_artifact(item) for item in artifact_values),
-        publication=publication,
-    )
-
-
-def _parse_artifact(value: object) -> _Artifact:
-    if not isinstance(value, Mapping) or set(value) != {"kind", "local_path", "repo_path", "sha256", "bytes"}:
-        raise CatalogValidationError("sidecar artifact fields are invalid")
-    kind = value["kind"]
-    if not isinstance(kind, str) or kind not in {"image", "prompt", "story"}:
-        raise CatalogValidationError("sidecar artifact kind is invalid")
-    local_path = _portable_relative(value["local_path"], "artifact local_path")
-    repo_value = value["repo_path"]
-    repo_path = None if repo_value is None else _portable_relative(repo_value, "artifact repo_path")
-    sha256 = value["sha256"]
-    if not isinstance(sha256, str) or _SHA256_RE.fullmatch(sha256) is None:
-        raise CatalogValidationError("sidecar artifact hash is invalid")
-    byte_count = value["bytes"]
-    if isinstance(byte_count, bool) or not isinstance(byte_count, int) or byte_count < 0:
-        raise CatalogValidationError("sidecar artifact size is invalid")
-    return _Artifact(
-        kind=kind,
-        local_path=local_path,
-        repo_path=repo_path,
-        sha256=sha256,
-        bytes=byte_count,
-    )
+    return result
 
 
 def _record_values(record: CatalogRecord) -> tuple[object, ...]:
     return (
         record.generation_id,
         record.request_id,
-        record.created_at_utc.astimezone(timezone.utc).isoformat(),
+        record.created_at_utc.isoformat(),
         record.operation,
         record.cat_identity,
         record.story_volume,
@@ -835,21 +841,26 @@ def _record_values(record: CatalogRecord) -> tuple[object, ...]:
         None if record.full_story_path is None else str(record.full_story_path),
         record.image_sha256,
         record.image_bytes,
-        int(record.repo_tracked),
+        int(record.manifest_confirmed),
         record.source,
         int(record.valid),
         record.invalid_reason,
         record.story_sha256,
         record.story_bytes,
+        record.image_url,
+        record.image_mime_type,
+        record.release_tag,
+        record.archive_repository,
+        record.asset_name,
+        record.original_sha256,
     )
 
 
 def _record_from_row(row: sqlite3.Row) -> CatalogRecord:
-    created = datetime.fromisoformat(cast(str, row["created_at_utc"]).replace("Z", "+00:00"))
     return CatalogRecord(
         generation_id=row["generation_id"],
         request_id=row["request_id"],
-        created_at_utc=created,
+        created_at_utc=datetime.fromisoformat(row["created_at_utc"]),
         operation=cast(CatalogOperation, row["operation"]),
         cat_identity=row["cat_identity"],
         story_volume=row["story_volume"],
@@ -859,22 +870,182 @@ def _record_from_row(row: sqlite3.Row) -> CatalogRecord:
         full_story_path=None if row["full_story_path"] is None else Path(row["full_story_path"]),
         image_sha256=row["image_sha256"],
         image_bytes=row["image_bytes"],
-        repo_tracked=bool(row["repo_tracked"]),
+        manifest_confirmed=bool(row["manifest_confirmed"]),
         source=cast(CatalogSource, row["source"]),
         valid=bool(row["valid"]),
         invalid_reason=row["invalid_reason"],
         story_sha256=row["story_sha256"],
         story_bytes=row["story_bytes"],
+        image_url=row["image_url"],
+        image_mime_type=row["image_mime_type"],
+        release_tag=row["release_tag"],
+        archive_repository=row["archive_repository"],
+        asset_name=row["asset_name"],
+        original_sha256=row["original_sha256"],
     )
 
 
-def _record_artifact_root(record: CatalogRecord, media_root: Path) -> Path:
-    return record.metadata_path.parent if record.source == "sidecar" else media_root
+def _download_release_asset(url: str, max_bytes: int) -> tuple[bytes, str]:
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or not 1 <= max_bytes <= _MAX_ASSET_BYTES:
+        raise CatalogValidationError("release asset size limit is invalid")
+    handler = _SafeReleaseRedirect()
+    opener = build_opener(handler)
+    request = Request(url, headers={"Accept": "application/octet-stream", "User-Agent": "TeeBotus/1"})
+    try:
+        with opener.open(request, timeout=30) as response:
+            final = urlsplit(response.geturl())
+            if final.scheme != "https" or final.hostname not in {"github.com", "release-assets.githubusercontent.com"}:
+                raise CatalogValidationError("release asset redirected outside GitHub")
+            declared = response.headers.get("Content-Length")
+            if declared is not None and int(declared) > max_bytes:
+                raise CatalogValidationError("release asset exceeds manifest size")
+            data = response.read(max_bytes + 1)
+            content_type = response.headers.get_content_type()
+    except CatalogValidationError:
+        raise
+    except (HTTPError, URLError, OSError, ValueError) as exc:
+        raise CatalogValidationError("release asset download failed") from exc
+    if len(data) > max_bytes:
+        raise CatalogValidationError("release asset exceeds manifest size")
+    return data, content_type
+
+
+class _SafeReleaseRedirect(HTTPRedirectHandler):
+    def __init__(self) -> None:
+        super().__init__()
+        self._count = 0
+
+    def redirect_request(
+        self,
+        req: Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> Request | None:
+        self._count += 1
+        parsed = urlsplit(newurl)
+        if (
+            self._count > 3
+            or parsed.scheme != "https"
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.hostname != "release-assets.githubusercontent.com"
+        ):
+            raise CatalogValidationError("release asset redirect is not allowed")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _validate_release_url(
+    url: str,
+    *,
+    owner: str,
+    repository: str,
+    tag: str | None,
+    asset_name: str | None,
+) -> None:
+    if tag is None or asset_name is None:
+        raise CatalogValidationError("release asset identity is incomplete")
+    parsed = urlsplit(url)
+    expected_path = (
+        f"/{quote(owner, safe='')}/{quote(repository, safe='')}/releases/download/"
+        f"{quote(tag, safe='')}/{quote(asset_name, safe='')}"
+    )
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != "github.com"
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.port is not None
+        or parsed.query
+        or parsed.fragment
+        or parsed.path != expected_path
+    ):
+        raise CatalogValidationError("release asset URL violates archive contract")
+
+
+def _resolve_remote_path(relative: str, paths: frozenset[str]) -> str:
+    candidates = (relative, f"Wirtelprimpf/{relative}")
+    matches = [candidate for candidate in candidates if candidate in paths]
+    if len(matches) != 1:
+        raise CatalogValidationError("manifest story path is not uniquely tracked")
+    return matches[0]
+
+
+def _json_object(data: bytes, label: str) -> dict[str, object]:
+    try:
+        payload = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CatalogValidationError(f"{label} is not valid JSON") from exc
+    if not isinstance(payload, dict):
+        raise CatalogValidationError(f"{label} must be an object")
+    return payload
+
+
+def _portable_path(value: object, label: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise CatalogValidationError(f"{label} is invalid")
+    path = PurePosixPath(value)
+    if path.is_absolute() or value != path.as_posix() or any(part in {"", ".", ".."} for part in path.parts):
+        raise CatalogValidationError(f"{label} is unsafe")
+    return value
+
+
+def _string(value: object, label: str) -> str:
+    if not isinstance(value, str) or not value or len(value) > 1024 or any(ord(char) < 32 for char in value):
+        raise CatalogValidationError(f"{label} is invalid")
+    return value
+
+
+def _sha256(value: object, label: str) -> str:
+    if not isinstance(value, str) or _SHA256_RE.fullmatch(value) is None:
+        raise CatalogValidationError(f"{label} is invalid")
+    return value
+
+
+def _positive_int(value: object, label: str, maximum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
+        raise CatalogValidationError(f"{label} is invalid")
+    return value
+
+
+def _asset_name(value: object) -> str:
+    name = _string(value, "asset_name")
+    if _SAFE_COMPONENT_RE.fullmatch(name) is None:
+        raise CatalogValidationError("asset_name is unsafe")
+    return name
+
+
+def _release_tag(value: object, archive_index: int) -> str:
+    tag = _string(value, "release_tag")
+    match = _RELEASE_TAG_RE.fullmatch(tag)
+    if match is None or int(match.group(1)) != archive_index or int(match.group(2)) < 1:
+        raise CatalogValidationError("release_tag is invalid")
+    return tag
+
+
+def _local_timestamp(value: str) -> datetime:
+    try:
+        local = datetime.strptime(value, "%Y-%m-%d %H:%M:%S").replace(tzinfo=ZoneInfo("Europe/Berlin"))
+    except ValueError as exc:
+        raise CatalogValidationError("media timestamp is invalid") from exc
+    return local.astimezone(timezone.utc)
+
+
+def _aware_utc(value: datetime, label: str) -> datetime:
+    if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{label} must be timezone-aware")
+    return value.astimezone(timezone.utc)
+
+
+def _is_webp(data: bytes) -> bool:
+    return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
 
 
 def _checked_directory(path: Path, label: str) -> Path:
     if not path.is_absolute() or ".." in path.parts:
-        raise CatalogValidationError(f"{label} must be an absolute normalized path")
+        raise CatalogValidationError(f"{label} must be absolute and normalized")
     _reject_symlink_chain(path)
     try:
         path_stat = path.stat(follow_symlinks=False)
@@ -889,172 +1060,138 @@ def _checked_directory(path: Path, label: str) -> Path:
 def _prepare_database_path(path: Path) -> Path:
     if not path.is_absolute() or ".." in path.parts:
         raise CatalogValidationError("catalog database path must be absolute and normalized")
-    _reject_symlink_chain(path.parent)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        parent_stat = path.parent.stat(follow_symlinks=False)
-    except OSError as exc:
-        raise CatalogError("could not prepare catalog database directory") from exc
-    if not stat.S_ISDIR(parent_stat.st_mode):
-        raise CatalogError("catalog database parent must be a directory")
-    os.chmod(path.parent, 0o700)
-    if os.path.lexists(path):
-        path_stat = path.lstat()
-        if not stat.S_ISREG(path_stat.st_mode):
-            raise CatalogError("catalog database must be a regular non-symlink file")
+    _prepare_private_directory(path.parent)
+    if os.path.lexists(path) and (path.is_symlink() or not path.is_file()):
+        raise CatalogError("catalog database must be a regular file")
     return path
 
 
-def _read_regular_file(path: Path, root: Path, limit: int, label: str) -> bytes:
-    with _open_regular_file(path, root, limit, label) as (handle, _size):
-        encoded = handle.read(limit + 1)
-    if len(encoded) > limit:
-        raise CatalogValidationError(f"{label} exceeds size limit")
-    return encoded
-
-
-@contextmanager
-def _open_regular_file(
-    path: Path,
-    root: Path,
-    limit: int,
-    label: str,
-) -> Iterator[tuple[BinaryIO, int]]:
-    root = _checked_directory(root, f"{label} root")
-    try:
-        relative = path.relative_to(root)
-    except ValueError as exc:
-        raise CatalogValidationError(f"{label} escapes allowed root") from exc
-    if not relative.parts or any(part in {"", ".", ".."} for part in relative.parts):
-        raise CatalogValidationError(f"{label} path is invalid")
-    try:
-        resolved = path.resolve(strict=True)
-        resolved.relative_to(root)
-    except (OSError, ValueError) as exc:
-        raise CatalogValidationError(f"{label} escapes allowed root") from exc
-    if resolved != path:
-        raise CatalogValidationError(f"{label} must not contain a symlink")
+def _prepare_private_directory(path: Path) -> None:
     _reject_symlink_chain(path)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
-        descriptor = os.open(path, flags)
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if not stat.S_ISDIR(path.stat(follow_symlinks=False).st_mode):
+            raise OSError("not a directory")
+        os.chmod(path, 0o700)
     except OSError as exc:
-        raise CatalogValidationError(f"{label} must be a readable regular non-symlink file") from exc
+        raise CatalogError("could not prepare private catalog directory") from exc
+
+
+def _atomic_private_bytes(path: Path, data: bytes) -> None:
+    _prepare_private_directory(path.parent)
+    if path.is_symlink():
+        raise CatalogValidationError("cache target must not be a symlink")
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.part")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        file_stat = os.fstat(descriptor)
-        if not stat.S_ISREG(file_stat.st_mode):
-            raise CatalogValidationError(f"{label} must be a regular file")
-        if file_stat.st_size > limit:
-            raise CatalogValidationError(f"{label} exceeds size limit")
-        with os.fdopen(descriptor, "rb", closefd=True) as handle:
-            descriptor = -1
-            yield handle, file_stat.st_size
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        os.chmod(path, 0o600)
     finally:
-        if descriptor >= 0:
-            os.close(descriptor)
+        temporary.unlink(missing_ok=True)
 
 
-def _artifact_digest(path: Path, root: Path) -> tuple[str, int]:
-    digest = hashlib.sha256()
-    observed_bytes = 0
-    with _open_regular_file(path, root, _MAX_ARTIFACT_BYTES, "artifact") as (handle, _size):
-        while chunk := handle.read(1_048_576):
-            observed_bytes += len(chunk)
-            if observed_bytes > _MAX_ARTIFACT_BYTES:
-                raise CatalogValidationError("artifact exceeds size limit")
-            digest.update(chunk)
-    return digest.hexdigest(), observed_bytes
-
-
-def _read_markdown(path: Path, root: Path) -> str:
-    encoded = _read_regular_file(path, root, _MAX_MARKDOWN_BYTES, "story document")
+def _verified_file_bytes(path: Path, root: Path, size: int, digest: str, label: str) -> bytes:
+    _checked_directory(root, f"{label} root")
     try:
-        return encoded.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise CatalogValidationError("story document is not UTF-8") from exc
-
-
-def _read_safe_story_document(path: Path, root: Path) -> str:
-    checked_root = _checked_directory(root, "story document root")
-    try:
-        path.relative_to(checked_root)
-        resolved = path.resolve(strict=True)
-        relative = resolved.relative_to(checked_root)
+        path.relative_to(root)
+        _reject_symlink_chain(path)
+        path_stat = path.stat(follow_symlinks=False)
+        if not stat.S_ISREG(path_stat.st_mode) or path_stat.st_size != size:
+            raise CatalogValidationError(f"{label} hash or size mismatch")
+        data = path.read_bytes()
     except (OSError, ValueError) as exc:
-        raise CatalogValidationError("story document escapes allowed root") from exc
-    if resolved.suffix.casefold() != ".md" or _excluded_relative(relative.as_posix()):
-        raise CatalogValidationError("story document resolves to excluded media")
-    encoded = _read_regular_file(
-        resolved,
-        checked_root,
-        _MAX_MARKDOWN_BYTES,
-        "story document",
-    )
+        raise CatalogValidationError(f"{label} is unavailable") from exc
+    if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+        raise CatalogValidationError(f"{label} hash or size mismatch")
+    return data
+
+
+def _ensure_private_database_file(path: Path) -> None:
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    cloexec = getattr(os, "O_CLOEXEC", 0)
     try:
-        return encoded.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise CatalogValidationError("story document is not UTF-8") from exc
-
-
-def _story_title(path: Path, root: Path) -> str | None:
+        descriptor = os.open(
+            path,
+            os.O_RDWR | os.O_CREAT | os.O_EXCL | nofollow | cloexec,
+            0o600,
+        )
+    except FileExistsError:
+        try:
+            descriptor = os.open(path, os.O_RDWR | nofollow | cloexec)
+        except OSError as exc:
+            raise sqlite3.DatabaseError("catalog database is not regular") from exc
+    except OSError as exc:
+        raise sqlite3.DatabaseError("could not create private catalog database") from exc
     try:
-        match = _H1_RE.search(_read_safe_story_document(path, root))
-    except CatalogValidationError:
-        return None
-    return None if match is None else match.group(1).strip()
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise sqlite3.DatabaseError("catalog database is not regular")
+        os.fchmod(descriptor, 0o600)
+    finally:
+        os.close(descriptor)
 
 
-def _plain_string(value: object, field: str) -> str:
-    if not isinstance(value, str) or not value or len(value) > 512:
-        raise CatalogValidationError(f"{field} must be a non-empty bounded string")
-    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in value):
-        raise CatalogValidationError(f"{field} contains control characters")
-    return value
+def _secure_database_files(database: Path) -> None:
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        path = database if not suffix else Path(f"{database}{suffix}")
+        if os.path.lexists(path):
+            if path.is_symlink() or not path.is_file():
+                raise CatalogError("catalog database sidecar is not regular")
+            os.chmod(path, 0o600)
 
 
-def _portable_relative(value: object, field: str) -> str:
-    if not isinstance(value, str) or not value or "\\" in value or "\x00" in value:
-        raise CatalogValidationError(f"{field} must be a portable relative path")
-    raw_parts = value.split("/")
-    path = PurePosixPath(value)
-    if path.is_absolute() or any(part in {"", ".", ".."} for part in raw_parts):
-        raise CatalogValidationError(f"{field} must be a portable relative path")
-    return path.as_posix()
-
-
-def _excluded_relative(value: str) -> bool:
-    parts = tuple(part.casefold() for part in PurePosixPath(value).parts)
-    return any(part in _EXCLUDED_DIRECTORIES for part in parts) or any(
-        ".tmp" in part or ".corrupt" in part for part in parts
-    )
-
-
-def _repository_relative(path: Path, root: Path) -> str | None:
-    try:
-        return path.relative_to(root).as_posix()
-    except ValueError:
-        return None
+def _quarantine_database(database: Path) -> None:
+    stamp = f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex}"
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        source = database if not suffix else Path(f"{database}{suffix}")
+        if not os.path.lexists(source):
+            continue
+        if source.is_symlink() or not source.is_file():
+            raise CatalogError("unsafe catalog database cannot be quarantined")
+        target = database.with_name(f"{database.name}.corrupt-{stamp}{suffix}")
+        os.replace(source, target)
+        os.chmod(target, 0o600)
 
 
 def _reject_symlink_chain(path: Path) -> None:
-    for candidate in (path, *path.parents):
-        try:
-            if candidate.is_symlink():
-                raise CatalogValidationError(f"path contains symlink: {path}")
-        except OSError as exc:
-            raise CatalogValidationError(f"could not inspect path: {path}") from exc
+    current = Path(path.anchor)
+    for part in path.parts[1:]:
+        current /= part
+        if current.is_symlink():
+            raise CatalogValidationError("catalog path contains a symlink")
 
 
-def _aware_utc(value: datetime, label: str) -> datetime:
-    if value.tzinfo is None or value.utcoffset() is None:
-        raise ValueError(f"{label} must be timezone-aware")
-    return value.astimezone(timezone.utc)
+def _story_title(path: Path) -> str | None:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    match = _H1_RE.search(text)
+    return None if match is None else match.group(1).strip()
+
+
+def _roman_to_int(value: str) -> int:
+    values = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}
+    total = 0
+    previous = 0
+    for char in reversed(value):
+        current = values.get(char)
+        if current is None:
+            raise CatalogValidationError("story volume numeral is invalid")
+        total += -current if current < previous else current
+        previous = max(previous, current)
+    if total < 1 or total > 3999 or _int_to_roman(total) != value:
+        raise CatalogValidationError("story volume numeral is non-canonical")
+    return total
 
 
 def _int_to_roman(value: int) -> str:
-    remaining = value
-    parts: list[str] = []
-    for number, token in (
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 3999:
+        raise ValueError("Roman numeral value must be in range 1..3999")
+    pairs = (
         (1000, "M"),
         (900, "CM"),
         (500, "D"),
@@ -1068,90 +1205,10 @@ def _int_to_roman(value: int) -> str:
         (5, "V"),
         (4, "IV"),
         (1, "I"),
-    ):
-        count, remaining = divmod(remaining, number)
-        parts.append(token * count)
-    return "".join(parts)
-
-
-def _roman_to_int(value: str) -> int | None:
-    if not value:
-        return None
-    values = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}
-    total = 0
-    previous = 0
-    for character in reversed(value):
-        current = values.get(character)
-        if current is None:
-            return None
-        if current < previous:
-            total -= current
-        else:
-            total += current
-            previous = current
-    return total if 0 < total <= 3999 and _int_to_roman(total) == value else None
-
-
-def _secure_database_files(database_path: Path) -> None:
-    for path in (
-        database_path,
-        database_path.with_name(f"{database_path.name}-wal"),
-        database_path.with_name(f"{database_path.name}-shm"),
-        database_path.with_name(f"{database_path.name}-journal"),
-    ):
-        if not os.path.lexists(path):
-            continue
-        path_stat = path.lstat()
-        if not stat.S_ISREG(path_stat.st_mode):
-            raise CatalogError(f"catalog database file is unsafe: {path.name}")
-        os.chmod(path, 0o600)
-
-
-def _ensure_private_database_file(database_path: Path) -> None:
-    flags = (
-        os.O_RDWR
-        | os.O_CREAT
-        | os.O_EXCL
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_CLOEXEC", 0)
     )
-    try:
-        descriptor = os.open(database_path, flags, 0o600)
-    except FileExistsError:
-        path_stat = database_path.lstat()
-        if not stat.S_ISREG(path_stat.st_mode):
-            raise CatalogError("catalog database must be a regular non-symlink file") from None
-        os.chmod(database_path, 0o600)
-        return
-    except OSError as exc:
-        raise CatalogError("could not create private catalog database") from exc
-    try:
-        os.fchmod(descriptor, 0o600)
-    finally:
-        os.close(descriptor)
-
-
-def _quarantine_database(database_path: Path) -> None:
-    if not os.path.lexists(database_path):
-        return
-    path_stat = database_path.lstat()
-    if not stat.S_ISREG(path_stat.st_mode):
-        raise CatalogError("cannot quarantine unsafe catalog database")
-    for _attempt in range(16):
-        quarantine = database_path.with_name(
-            f"{database_path.name}.corrupt.{time.time_ns()}.{secrets.token_hex(4)}"
-        )
-        try:
-            os.link(database_path, quarantine, follow_symlinks=False)
-        except FileExistsError:
-            continue
-        except OSError as exc:
-            raise CatalogError("could not quarantine corrupt catalog database") from exc
-        database_path.unlink()
-        os.chmod(quarantine, 0o600)
-        for suffix in ("-wal", "-shm", "-journal"):
-            auxiliary = database_path.with_name(f"{database_path.name}{suffix}")
-            if os.path.lexists(auxiliary):
-                auxiliary.unlink()
-        return
-    raise CatalogError("could not allocate unique catalog quarantine path")
+    result: list[str] = []
+    remainder = value
+    for number, numeral in pairs:
+        count, remainder = divmod(remainder, number)
+        result.extend(numeral for _ in range(count))
+    return "".join(result)

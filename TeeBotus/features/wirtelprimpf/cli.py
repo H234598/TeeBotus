@@ -178,27 +178,37 @@ def _dispatch(args: argparse.Namespace, runtime: _CliRuntime) -> tuple[dict[str,
         contract_schema, generator_version, generator_status, healthy = (
             summarize_generator_capabilities(capabilities)
         )
+        source_inspector = getattr(runtime.catalog, "inspect_source", None)
+        catalog_source = source_inspector() if callable(source_inspector) else None
+        catalog_healthy = catalog_source is None or (
+            catalog_source.invalid == 0 and catalog_source.skipped == 0
+        )
         return {
             "command": "doctor",
-            "status": "healthy" if healthy else "degraded",
+            "status": "healthy" if healthy and catalog_healthy else "degraded",
             "contract_schema": contract_schema,
             "generator_version": generator_version,
             "generator_status": generator_status,
             "catalog_record_count": runtime.catalog.record_count(),
-        }, healthy
+            "manifest_record_count": (
+                runtime.catalog.record_count()
+                if catalog_source is None
+                else catalog_source.indexed
+            ),
+        }, healthy and catalog_healthy
     if args.command == "catalog-rebuild":
-        runtime.config.validate_runtime_paths()
-        assert runtime.config.repo_path is not None
+        archive_path = runtime.config.validate_runtime_paths()
+        assert archive_path is not None
         if args.dry_run:
             with TemporaryDirectory(prefix="teebotus-wirtelprimpf-catalog-") as directory:
                 result = WirtelprimpfCatalog(
-                    runtime.config.repo_path,
+                    archive_path,
                     Path(directory) / "catalog.sqlite3",
                 ).rebuild()
             mode = "dry_run"
         else:
             result = WirtelprimpfCatalog(
-                runtime.config.repo_path,
+                archive_path,
                 runtime.job_store.runtime_dir / "catalog.sqlite3",
             ).rebuild()
             mode = "applied"

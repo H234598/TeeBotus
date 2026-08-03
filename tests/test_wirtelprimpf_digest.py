@@ -139,7 +139,7 @@ def _record(
         full_story_path=None,
         image_sha256="0" * 64,
         image_bytes=image.stat().st_size,
-        repo_tracked=True,
+        manifest_confirmed=True,
         source="sidecar",
         valid=True,
     )

@@ -1243,7 +1243,8 @@ def build_wirtelprimpf_feature(
     config = WirtelprimpfConfig.from_env(context.instance_name, os.environ)
     if not config.enabled:
         return WirtelprimpfPrivacyGuard(context)
-    config.validate_runtime_paths()
+    archive_path = config.validate_runtime_paths()
+    assert archive_path is not None
     assert config.repo_path is not None
     account_state = WirtelprimpfAccountStateStore(context.account_store)
 
@@ -1269,7 +1270,7 @@ def build_wirtelprimpf_feature(
         ),
     )
     runtime_dir = context.instance_dir / "data" / "runtime" / "wirtelprimpf"
-    catalog = WirtelprimpfCatalog(config.repo_path, runtime_dir / "catalog.sqlite3")
+    catalog = WirtelprimpfCatalog(archive_path, runtime_dir / "catalog.sqlite3")
     generator_client = WirtelprimpfGeneratorClient(config)
     job_runner = WirtelprimpfJobRunner(
         job_store=job_store,

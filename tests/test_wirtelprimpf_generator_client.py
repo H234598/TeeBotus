@@ -215,6 +215,53 @@ def generator_runtime(tmp_path: Path) -> GeneratorRuntime:
     local_root.mkdir(mode=0o700)
     published_root = tmp_path / "published-output"
     published_root.mkdir(mode=0o700)
+    archive_root = private / "archives"
+    archive = archive_root / "Wirtelprimpf-0001"
+    _run_git("init", "--quiet", str(archive))
+    (archive / "archive-manifest.json").write_text(
+        json.dumps(
+            {
+                "archive_index": 1,
+                "domain": "wirtelprimpf-0001.telacore.org",
+                "repository": "Wirtelprimpf-0001",
+                "schema_version": "1.0.0",
+                "status": "active",
+                "volume_end": 50,
+                "volume_start": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    _run_git("-C", str(archive), "add", "archive-manifest.json")
+    _run_git(
+        "-C",
+        str(archive),
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        "fixture archive",
+    )
+    _run_git("-C", str(archive), "update-ref", "refs/remotes/origin/main", "HEAD")
+    platform_state = private / "platform-state.json"
+    platform_state.write_text(
+        json.dumps(
+            {
+                "active_archive_index": 1,
+                "completed_volumes": 1,
+                "current_volume": 2,
+                "rotation": None,
+                "schema_version": "1.0.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+    platform_state.chmod(0o600)
     runtime = GeneratorRuntime(
         config=WirtelprimpfConfig(
             enabled=True,
@@ -222,6 +269,8 @@ def generator_runtime(tmp_path: Path) -> GeneratorRuntime:
             generator_script=generator_script,
             generator_env_file=env_file,
             repo_path=generator_repo,
+            platform_state_path=platform_state,
+            archive_root=archive_root,
             generator_timeout_seconds=10,
         ),
         env_file=env_file,

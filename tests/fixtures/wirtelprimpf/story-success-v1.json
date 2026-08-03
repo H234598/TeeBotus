@@ -1,0 +1,42 @@
+{
+  "artifacts": [
+    {
+      "bytes": 79,
+      "kind": "image",
+      "local_path": "fixtures/story/image.png",
+      "repo_path": null,
+      "sha256": "a93c17028d894827813ce3f52be4c7f70b5e33571bd9e51ca8fd2975ef03a1a9"
+    },
+    {
+      "bytes": 15,
+      "kind": "prompt",
+      "local_path": "fixtures/story/prompt.txt",
+      "repo_path": null,
+      "sha256": "5a719b9095e28e9d12eb1e4f1ecd63393825a25666c5608c36f49af6cb5e0440"
+    },
+    {
+      "bytes": 56,
+      "kind": "story",
+      "local_path": "fixtures/story/story.md",
+      "repo_path": null,
+      "sha256": "c8451f93ddec9a2216d96234b37ff2c45611184193bd2c7929b67712eb1b8735"
+    }
+  ],
+  "cat_identity": null,
+  "created_at_utc": "2026-08-03T08:01:00+00:00",
+  "generation_id": "wp_20260803T080100Z_story_fixture",
+  "generator_version": "1.0.0",
+  "operation": "story",
+  "provider_request_started": true,
+  "publication": {
+    "commit_sha": "",
+    "push_status": "not_requested",
+    "repository_updated": false
+  },
+  "request_id": "11111111-1111-4111-8111-111111111111",
+  "schema_version": 1,
+  "status": "succeeded",
+  "story_title": "Fixture Story",
+  "story_volume": 1,
+  "warnings": []
+}

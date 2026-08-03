@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.11.0 - 2026-08-03
+
+- Integrate the Wirtelprimpf Telegram runtime, contract fixtures, and offline deployment preflight.
+- Index release-only archive manifests and verify immutable GitHub media assets before delivery.
+
 ## 1.9.214 - 2026-07-12
 
 - Handle contracted audibility failures, German confirmation evidence, and past uncertainty.

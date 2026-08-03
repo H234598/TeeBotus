@@ -6,6 +6,7 @@ import fcntl
 import json
 from pathlib import Path
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,6 +15,7 @@ from TeeBotus.features.wirtelprimpf.catalog import WirtelprimpfCatalog
 from TeeBotus.features.wirtelprimpf.config import WirtelprimpfConfig
 from TeeBotus.features.wirtelprimpf.models import (
     GeneratorCapabilities,
+    CatalogRebuildResult,
     JobError,
     JobStatusEvent,
     WirtelprimpfAccountState,
@@ -228,10 +230,10 @@ def test_status_snapshot_does_not_create_job_store_lock(tmp_path: Path) -> None:
 
 def test_status_snapshot_does_not_mutate_catalog_files(tmp_path: Path) -> None:
     config = _enabled_config(tmp_path)
-    assert config.repo_path is not None
-    (config.repo_path / "Wirtelprimpf").mkdir()
+    archive = tmp_path / "Wirtelprimpf-0001"
+    archive.mkdir()
     database_path = tmp_path / "runtime" / "catalog.sqlite3"
-    catalog = WirtelprimpfCatalog(config.repo_path, database_path)
+    catalog = WirtelprimpfCatalog(archive, database_path)
     assert catalog.record_count() == 0
     before = {
         path.relative_to(tmp_path): (
@@ -262,6 +264,56 @@ def test_status_snapshot_does_not_mutate_catalog_files(tmp_path: Path) -> None:
         for path in (database_path.parent, *database_path.parent.iterdir())
     }
     assert before == after
+
+
+def test_catalog_rebuild_reuses_archive_path_returned_by_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    account_store, job_store = _privacy_stores(tmp_path)
+    config = _enabled_config(tmp_path)
+    archive = tmp_path / "Wirtelprimpf-0001"
+    archive.mkdir()
+    observed_archives: list[Path] = []
+
+    class RebuildCatalog:
+        def __init__(self, archive_path: Path, _database_path: Path) -> None:
+            observed_archives.append(archive_path)
+
+        def rebuild(self) -> CatalogRebuildResult:
+            return CatalogRebuildResult(indexed=0, invalid=0, skipped=0)
+
+    monkeypatch.setattr(
+        WirtelprimpfConfig,
+        "validate_runtime_paths",
+        lambda _self: archive,
+    )
+    monkeypatch.setattr(
+        WirtelprimpfConfig,
+        "active_archive_path",
+        lambda _self: (_ for _ in ()).throw(
+            AssertionError("CLI must reuse the archive path returned by validation")
+        ),
+    )
+    monkeypatch.setattr(cli_module, "WirtelprimpfCatalog", RebuildCatalog)
+    runtime = cli_module._CliRuntime(
+        instance_dir=tmp_path / "WirtelprimpfBot",
+        config=config,
+        account_store=account_store,
+        job_store=job_store,
+        jobs=(),
+        catalog=FakeCatalog(0),  # type: ignore[arg-type]
+        generator_client=FakeGeneratorClient(_capabilities()),
+    )
+
+    payload, healthy = cli_module._dispatch(
+        SimpleNamespace(command="catalog-rebuild", dry_run=True),
+        runtime,
+    )
+
+    assert healthy is True
+    assert payload["status"] == "dry_run"
+    assert observed_archives == [archive]
 
 
 def test_catalog_snapshot_reads_committed_wal_without_mutating_source(

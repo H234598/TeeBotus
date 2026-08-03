@@ -601,10 +601,10 @@ class _RecordingTelegramAPI:
 
 class _RecordingCatalog:
     def __init__(self) -> None:
-        self.paths: list[Path] = []
+        self.results: list[GeneratorResult] = []
 
-    def upsert_metadata(self, metadata_path: Path) -> object:
-        self.paths.append(metadata_path)
+    def confirm_result(self, result: GeneratorResult) -> object:
+        self.results.append(result)
         return object()
 
 
@@ -692,7 +692,7 @@ def test_worker_delivers_and_checkpoints_each_telegram_action_after_quota_finali
     assert completed.checkpoint is not None
     assert completed.checkpoint.data["delivery"]["sent_indices"] == [0, 1]
     assert completed.checkpoint.data["delivery"]["message_ids"] == {"0": "101", "1": "102"}
-    assert len(catalog.paths) == 1
+    assert catalog.results == [result]
     assert [getattr(ref, "message_ref") for ref in tracker.refs] == ["101", "102"]
 
 
@@ -758,7 +758,7 @@ def test_failed_preflight_releases_quota_without_catalog_or_telegram(
     assert cycle.status == "failed"
     assert _quota_status(account_state, account_id, reservation_id) == "released"
     assert api.calls == []
-    assert catalog.paths == []
+    assert catalog.results == []
 
 
 class _UnknownProviderFailureClient:

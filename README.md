@@ -1153,6 +1153,19 @@ Der Speicher ist accountbezogen und nicht mehr an `data/users/<telegram_sender_i
 
 Mehr zur Datenhaltung, zum Schluesselmodell und zu den Grenzen der Verschluesselung steht in [docs/privacy-and-encryption.md](docs/privacy-and-encryption.md). Deutsche und englische Fassungen liegen zusaetzlich unter [docs/privacy-and-encryption.de.md](docs/privacy-and-encryption.de.md) und [docs/privacy-and-encryption.en.md](docs/privacy-and-encryption.en.md).
 
+## Wirtelprimpf Telegram-Bot
+
+Die optionale, standardmaessig deaktivierte Telegram-Instanz `WirtelprimpfBot`
+nutzt den getrennten `Wirtelprimpf-generator` ueber Contractschema 1. Installation:
+
+```bash
+python3 -m pip install -e '.[wirtelprimpf]'
+```
+
+Vollstaendige Einrichtung, BotFather-Kommandos, Environmentwerte, Doctor,
+systemd, Monitoring, Backup/Restore, Datenschutz und Rollback stehen im
+[WirtelprimpfBot-Operator-Runbook](docs/wirtelprimpf-bot.md).
+
 Kurzantwort fuer Datenschutzfragen:
 
 - Strukturierter Nutzer-Memory wird accountbezogen at rest verschluesselt.

@@ -632,7 +632,7 @@ def _catalog_record(path: Path, generation_id: str = "generation-1") -> CatalogR
         full_story_path=None,
         image_sha256=hashlib.sha256(data).hexdigest(),
         image_bytes=len(data),
-        repo_tracked=True,
+        manifest_confirmed=True,
         source="sidecar",
         valid=True,
     )
@@ -1285,6 +1285,7 @@ def test_factory_wires_current_catalog_generator_and_runner_contracts(
 ) -> None:
     harness = _harness(tmp_path)
     repo_path = tmp_path / "Wirtelprimpf-generator"
+    archive_path = tmp_path / "archives" / "Wirtelprimpf-0001"
     config = WirtelprimpfConfig(
         enabled=True,
         repo_path=repo_path,
@@ -1306,7 +1307,14 @@ def test_factory_wires_current_catalog_generator_and_runner_contracts(
     monkeypatch.setattr(
         feature_module.WirtelprimpfConfig,
         "validate_runtime_paths",
-        lambda self: calls.setdefault("validated_config", self),
+        lambda self: calls.setdefault("validated_config", self) and archive_path,
+    )
+    monkeypatch.setattr(
+        feature_module.WirtelprimpfConfig,
+        "active_archive_path",
+        lambda _self: (_ for _ in ()).throw(
+            AssertionError("feature must reuse the archive path returned by validation")
+        ),
     )
     monkeypatch.setattr(
         feature_module.WirtelprimpfJobStore,
@@ -1341,7 +1349,7 @@ def test_factory_wires_current_catalog_generator_and_runner_contracts(
     assert calls["validated_config"] is config
     assert calls["job_context"] is harness.context
     assert calls["catalog_args"] == (
-        repo_path,
+        archive_path,
         harness.context.instance_dir / "data" / "runtime" / "wirtelprimpf" / "catalog.sqlite3",
     )
     assert calls["generator_config"] is config

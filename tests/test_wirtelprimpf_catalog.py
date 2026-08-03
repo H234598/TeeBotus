@@ -1,884 +1,452 @@
 from __future__ import annotations
 
 import hashlib
-import importlib
+from http.client import HTTPMessage
+from io import BytesIO
 import json
 import os
 import sqlite3
-import stat
 import subprocess
-import tracemalloc
-from collections import Counter
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
-from uuid import UUID
+from urllib.request import Request
 
 import pytest
 
+from TeeBotus.features.wirtelprimpf import catalog as catalog_module
+from TeeBotus.features.wirtelprimpf.catalog import (
+    CatalogValidationError,
+    WirtelprimpfCatalog,
+    _SafeReleaseRedirect,
+)
 from TeeBotus.features.wirtelprimpf.models import (
     GeneratorArtifact,
     GeneratorPublication,
-    GeneratorRequest,
     GeneratorResult,
-    WirtelprimpfJob,
-)
-from TeeBotus.features.wirtelprimpf.state import WirtelprimpfJobStore
-from TeeBotus.features.wirtelprimpf.worker import WirtelprimpfJobRunner
-from TeeBotus.runtime.accounts import StaticSecretProvider
-
-
-UTC = timezone.utc
-NOW = datetime(2026, 8, 3, 12, 0, tzinfo=UTC)
-PNG_BYTES = (
-    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
-    b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDAT\x08\xd7c\xf8\xcf"
-    b"\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND\xaeB`\x82"
 )
 
 
-def _catalog_module() -> Any:
-    return importlib.import_module("TeeBotus.features.wirtelprimpf.catalog")
+WEBP = b"RIFF\x0c\x00\x00\x00WEBPVP8 fixture"
+ORIGINAL = b"png fixture"
+PART = b"## 2026-08-03 12:34:56\n\nStoryteil.\n"
+FULL = b"# Band Eins\n\n## 2026-08-03 12:34:56\n\nStoryteil.\n"
 
 
-def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
-        ["git", *args],
-        cwd=repo,
+        ["git", "-C", str(repo), *args],
         check=True,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-    )
+    ).stdout.strip()
 
 
-def _repo(tmp_path: Path) -> Path:
-    repo = tmp_path / "Katzenbilder"
-    repo.mkdir(mode=0o700)
-    _git(repo, "init", "--quiet")
-    (repo / "Wirtelprimpf").mkdir()
-    return repo
-
-
-def _request_id(sequence: int) -> str:
-    return str(UUID(int=sequence))
-
-
-@dataclass(frozen=True)
-class GenerationFixture:
-    sidecar: Path
-    image: Path
-    prompt: Path
-    story_part: Path | None
-
-
-def _write_generation(
-    root: Path,
-    stem: str,
-    *,
-    generation_id: str,
-    created_at: datetime = NOW,
-    operation: str = "story",
-    story_volume: int | None = 1,
-    cat_identity: str | None = None,
-    repo_prefix: str | None = "Wirtelprimpf",
-    push_status: str = "pushed",
-    image_bytes: bytes = PNG_BYTES,
-) -> GenerationFixture:
-    root.mkdir(parents=True, exist_ok=True)
-    image = root / f"{stem}.png"
-    prompt = root / f"{stem}.txt"
-    story_part = root / f"{stem}.md" if operation == "story" else None
-    image.write_bytes(image_bytes)
-    prompt.write_text("safe prompt\n", encoding="utf-8")
-    if story_part is not None:
-        story_part.write_text(f"## {stem}\n\nStoryteil.\n", encoding="utf-8")
-    paths = [("image", image), ("prompt", prompt)]
-    if story_part is not None:
-        paths.append(("story", story_part))
-    artifacts = []
-    for kind, path in paths:
-        content = path.read_bytes()
-        repo_path = None if repo_prefix is None else f"{repo_prefix}/{path.name}"
-        artifacts.append(
-            {
-                "kind": kind,
-                "local_path": path.name,
-                "repo_path": repo_path,
-                "sha256": hashlib.sha256(content).hexdigest(),
-                "bytes": len(content),
-            }
-        )
-    sidecar = root / f"{stem}.meta.json"
-    payload = {
-        "schema_version": 1,
-        "generation_id": generation_id,
-        "request_id": _request_id(int(generation_id.removeprefix("generation-"))),
-        "created_at_utc": created_at.isoformat(),
-        "operation": operation,
-        "cat_identity": cat_identity,
-        "story_volume": story_volume if operation == "story" else None,
-        "artifacts": artifacts,
-        "publication": {
-            "repository_updated": push_status in {"pushed", "failed"},
-            "commit_sha": "a" * 40 if push_status in {"pushed", "failed"} else "",
-            "push_status": push_status,
+def _record(repository: str = "Wirtelprimpf-0001") -> dict[str, object]:
+    tag = "archive-0001-media-0001"
+    stem = "wirtelprimpf_2026-08-03_12-35-01-000001_story-01"
+    return {
+        "asset_id": "archive-0001-" + hashlib.sha256(ORIGINAL).hexdigest()[:16] + "-12345678",
+        "byte_size": len(ORIGINAL),
+        "height": 1024,
+        "kind": "story",
+        "mime_type": "image/png",
+        "original": {
+            "asset_name": f"{stem}--original.png",
+            "url": f"https://github.com/H234598/{repository}/releases/download/{tag}/{stem}--original.png",
         },
+        "prompt_path": f"{stem}.txt",
+        "release_tag": tag,
+        "sha256": hashlib.sha256(ORIGINAL).hexdigest(),
+        "source_path": f"{stem}.png",
+        "story_part_path": f"{stem}.md",
+        "variants": [
+            {
+                "actual_height": 360,
+                "actual_width": 640,
+                "asset_name": f"{stem}--variant.w640.webp",
+                "byte_size": len(WEBP),
+                "mime_type": "image/webp",
+                "requested_width": 640,
+                "sha256": hashlib.sha256(WEBP).hexdigest(),
+                "url": f"https://github.com/H234598/{repository}/releases/download/{tag}/{stem}--variant.w640.webp",
+            }
+        ],
+        "width": 1536,
     }
-    sidecar.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
-    return GenerationFixture(sidecar=sidecar, image=image, prompt=prompt, story_part=story_part)
 
 
-def _track(repo: Path, *paths: Path) -> None:
-    relative = [path.relative_to(repo).as_posix() for path in paths]
-    _git(repo, "add", "--", *relative)
-
-
-class FirstChoiceRng:
-    def choice(self, values: Sequence[Any]) -> Any:
-        return values[0]
-
-
-def test_random_image_excludes_secret_working_temp_and_untracked(tmp_path: Path) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    media = repo / "Wirtelprimpf"
-    normal = _write_generation(media, "normal", generation_id="generation-1")
-    secret = _write_generation(
-        media / "secret-agents",
-        "secret",
-        generation_id="generation-2",
-        operation="secret_agent",
-        story_volume=None,
-        cat_identity="morticia",
-        repo_prefix="Wirtelprimpf/secret-agents",
+def _archive(tmp_path: Path) -> tuple[Path, dict[str, object]]:
+    archive = tmp_path / "Wirtelprimpf-0001"
+    archive.mkdir()
+    _git(archive, "init", "--quiet", "--initial-branch=main")
+    media = archive / "Wirtelprimpf"
+    media.mkdir()
+    record = _record()
+    part_name = str(record["story_part_path"])
+    (media / part_name).write_bytes(PART)
+    (media / "Wirtelprimpf_Story_I.md").write_bytes(FULL)
+    (media / str(record["prompt_path"])).write_text("Prompt\n", encoding="utf-8")
+    (archive / "archive-manifest.json").write_text(
+        json.dumps(
+            {
+                "archive_index": 1,
+                "book_end": 5,
+                "book_start": 1,
+                "domain": "wirtelprimpf-0001.telacore.org",
+                "repository": "Wirtelprimpf-0001",
+                "schema_version": "1.0.0",
+                "status": "active",
+                "stories_per_book": 10,
+                "story_end": 50,
+                "story_start": 1,
+                "volume_end": 50,
+                "volume_start": 1,
+            }
+        ),
+        encoding="utf-8",
     )
-    temporary = _write_generation(media, "temporary.tmp", generation_id="generation-3")
-    working = media / "working"
-    working.mkdir()
-    (working / "latest.png").symlink_to(normal.image)
-    _git(repo, "add", "--", "Wirtelprimpf")
-    _write_generation(media, "untracked", generation_id="generation-4")
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "runtime" / "catalog.sqlite3")
-
-    catalog.rebuild()
-    chosen = catalog.random_normal_image(rng=FirstChoiceRng())
-
-    assert chosen is not None
-    assert chosen.generation_id == "generation-1"
-    assert chosen.operation == "story"
-    assert "secret-agents" not in chosen.image_path.parts
-    assert "working" not in chosen.image_path.parts
-    assert chosen.repo_tracked is True
-    assert chosen.image_path not in {secret.image, temporary.image}
-
-
-def test_normal_sidecar_referencing_secret_namespace_is_invalid(tmp_path: Path) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    media = repo / "Wirtelprimpf"
-    fixture = _write_generation(media, "normal", generation_id="generation-1")
-    secret_dir = media / "secret-agents"
-    secret_dir.mkdir()
-    hidden = secret_dir / "hidden.png"
-    hidden.write_bytes(PNG_BYTES)
-    payload = json.loads(fixture.sidecar.read_text(encoding="utf-8"))
-    image = next(item for item in payload["artifacts"] if item["kind"] == "image")
-    image.update(
-        local_path="secret-agents/hidden.png",
-        repo_path="Wirtelprimpf/secret-agents/hidden.png",
-        sha256=hashlib.sha256(PNG_BYTES).hexdigest(),
-        bytes=len(PNG_BYTES),
+    manifest = {
+        "archive_index": 1,
+        "archive_repository": "Wirtelprimpf-0001",
+        "media": [record],
+        "media_count": 1,
+        "owner": "H234598",
+        "schema_version": "1.0.0",
+        "shards": [
+            {
+                "asset_count": 3,
+                "index": 1,
+                "open": True,
+                "record_count": 1,
+                "tag": "archive-0001-media-0001",
+            }
+        ],
+    }
+    manifest_path = archive / "media-manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    _git(archive, "add", ".")
+    _git(
+        archive,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        "fixture",
     )
-    fixture.sidecar.write_text(json.dumps(payload) + "\n", encoding="utf-8")
-    _git(repo, "add", "--", "Wirtelprimpf")
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
+    _git(archive, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return archive, record
+
+
+def test_release_manifest_rebuild_selects_w640_and_reads_verified_assets(tmp_path: Path) -> None:
+    archive, manifest_record = _archive(tmp_path)
+    observed_urls: list[str] = []
+
+    def load(url: str, max_bytes: int) -> tuple[bytes, str]:
+        observed_urls.append(url)
+        assert max_bytes == len(WEBP)
+        return WEBP, "image/webp"
+
+    catalog = WirtelprimpfCatalog(
+        archive,
+        tmp_path / "private" / "catalog.sqlite3",
+        asset_loader=load,
+    )
 
     rebuilt = catalog.rebuild()
+    record = catalog.random_normal_image(rng=__import__("random").Random(1))
 
-    assert rebuilt.invalid == 1
-    assert catalog.story_artifacts(1) == ()
-
-
-def test_random_record_is_reverified_and_can_be_invalidated_without_rebuild(tmp_path: Path) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    fixture = _write_generation(repo / "Wirtelprimpf", "normal", generation_id="generation-1")
-    assert fixture.story_part is not None
-    _track(repo, fixture.sidecar, fixture.image, fixture.prompt, fixture.story_part)
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
-    catalog.rebuild()
-    record = catalog.random_normal_image(rng=FirstChoiceRng())
+    assert rebuilt.indexed == 1
+    assert rebuilt.invalid == 0
     assert record is not None
-
-    assert catalog.read_verified_image(record, max_bytes=1_000_000) == PNG_BYTES
-    fixture.image.write_bytes(b"tampered")
-    with pytest.raises(module.CatalogValidationError, match="changed"):
-        catalog.read_verified_image(record, max_bytes=1_000_000)
-
-    catalog.invalidate(record.generation_id, "image disappeared before random delivery")
-
-    assert catalog.random_normal_image(rng=FirstChoiceRng()) is None
-
-
-def test_declared_repo_path_cannot_bless_untracked_actual_image(tmp_path: Path) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    media = repo / "Wirtelprimpf"
-    fixture = _write_generation(media, "forged", generation_id="generation-1")
-    decoy = media / "decoy.png"
-    decoy.write_bytes(PNG_BYTES)
-    payload = json.loads(fixture.sidecar.read_text(encoding="utf-8"))
-    payload["artifacts"][0]["repo_path"] = "Wirtelprimpf/decoy.png"
-    fixture.sidecar.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
-    assert fixture.story_part is not None
-    _track(repo, fixture.sidecar, fixture.prompt, fixture.story_part, decoy)
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
-
-    result = catalog.rebuild()
-
-    assert result.invalid == 1
-    assert catalog.random_normal_image(rng=FirstChoiceRng()) is None
-    assert "repo_path" in result.issues[0].reason
+    assert record.manifest_confirmed is True
+    assert record.source == "manifest"
+    assert record.story_volume == 1
+    assert record.image_path is not None and record.image_path.suffix == ".webp"
+    assert record.original_sha256 == manifest_record["sha256"]
+    assert catalog.read_verified_image(record, max_bytes=len(WEBP)) == WEBP
+    assert catalog.read_verified_story_part(record, max_bytes=len(PART)) == PART.decode()
+    assert observed_urls == [record.image_url]
+    assert record.image_path.stat().st_mode & 0o777 == 0o600
 
 
-def test_rebuild_reads_sidecars_without_scanning_on_each_query(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    fixture = _write_generation(repo / "Wirtelprimpf", "one", generation_id="generation-1")
-    assert fixture.story_part is not None
-    _track(repo, fixture.sidecar, fixture.image, fixture.prompt, fixture.story_part)
-    real_run = module.subprocess.run
-    calls: list[tuple[str, ...]] = []
+def test_rebuild_reads_remote_tracking_manifest_not_uncommitted_worktree(tmp_path: Path) -> None:
+    archive, _record_payload = _archive(tmp_path)
+    payload = json.loads((archive / "media-manifest.json").read_text(encoding="utf-8"))
+    payload["media"] = []
+    payload["media_count"] = 0
+    (archive / "media-manifest.json").write_text(json.dumps(payload), encoding="utf-8")
 
-    def record_run(argv: Sequence[str], **kwargs: Any) -> Any:
-        calls.append(tuple(argv))
-        return real_run(argv, **kwargs)
+    catalog = WirtelprimpfCatalog(archive, tmp_path / "private" / "catalog.sqlite3")
 
-    monkeypatch.setattr(module.subprocess, "run", record_run)
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
-    catalog.rebuild()
-    assert calls == [("git", "ls-files", "-z", "--", "Wirtelprimpf")]
-
-    def no_git(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError((args, kwargs))
-
-    monkeypatch.setattr(module.subprocess, "run", no_git)
-    assert catalog.random_normal_image(rng=FirstChoiceRng()) is not None
-    assert [record.generation_id for record in catalog.story_artifacts(1)] == ["generation-1"]
+    assert catalog.rebuild().indexed == 1
 
 
-def test_legacy_files_without_sidecar_are_conservatively_indexed(tmp_path: Path) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    media = repo / "Wirtelprimpf"
-    stem = "wirtelprimpf_2026-08-03_12-00-00-000001_classic-01"
-    image = media / f"{stem}.png"
-    prompt = media / f"{stem}.txt"
-    image.write_bytes(PNG_BYTES)
-    prompt.write_text("legacy prompt\n", encoding="utf-8")
-    ambiguous_image = media / "holiday.png"
-    ambiguous_image.write_bytes(PNG_BYTES)
-    (media / "holiday.txt").write_text("not a legacy stem\n", encoding="utf-8")
-    _git(repo, "add", "--", "Wirtelprimpf")
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
-
-    rebuilt = catalog.rebuild()
-    chosen = catalog.random_normal_image(rng=FirstChoiceRng())
-
-    assert rebuilt.indexed == 1
-    assert chosen is not None
-    assert chosen.source == "legacy"
-    assert chosen.image_path == image
-
-
-def test_legacy_rebuild_hashes_each_artifact_once(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    media = repo / "Wirtelprimpf"
-    stem = "wirtelprimpf_2026-08-03_12-00-00-000001_classic-01"
-    image = media / f"{stem}.png"
-    prompt = media / f"{stem}.txt"
-    image.write_bytes(PNG_BYTES)
-    prompt.write_text("legacy prompt\n", encoding="utf-8")
-    _track(repo, image, prompt)
-    real_digest = module._artifact_digest
-    calls: Counter[Path] = Counter()
-
-    def record_digest(path: Path, root: Path) -> tuple[str, int]:
-        calls[path] += 1
-        return real_digest(path, root)
-
-    monkeypatch.setattr(module, "_artifact_digest", record_digest)
-
-    module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3").rebuild()
-
-    assert calls == Counter({image: 1, prompt: 1})
-
-
-def test_legacy_story_accepts_canonical_symlink_inside_media_root(
-    tmp_path: Path,
-) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    media = repo / "Wirtelprimpf"
-    stem = "wirtelprimpf_2026-08-03_12-00-00-000001_story-01"
-    image = media / f"{stem}.png"
-    prompt = media / f"{stem}.txt"
-    story_part = media / f"{stem}.md"
-    image.write_bytes(PNG_BYTES)
-    prompt.write_text("legacy prompt\n", encoding="utf-8")
-    story_part.write_text("## Teil 1\n\nNebel.\n", encoding="utf-8")
-    target = media / "canonical-story.md"
-    target.write_text("# Legacy-Nebelkatzen\n\n## Teil 1\n", encoding="utf-8")
-    canonical = media / "Wirtelprimpf_Story_I.md"
-    canonical.symlink_to(target.name)
-    _git(repo, "add", "--", "Wirtelprimpf")
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
-
-    rebuilt = catalog.rebuild()
-    volume = catalog.story_volumes()[0]
-
-    assert rebuilt.indexed == 1
-    assert volume.full_story_path == canonical
-    assert volume.title == "Legacy-Nebelkatzen"
-
-
-def test_broken_sidecar_is_reported_and_skipped(tmp_path: Path) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    broken = repo / "Wirtelprimpf" / "broken.meta.json"
-    broken.write_text("{broken", encoding="utf-8")
-    _track(repo, broken)
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
+def test_invalid_release_url_never_enters_catalog(tmp_path: Path) -> None:
+    archive, _record_payload = _archive(tmp_path)
+    payload = json.loads(_git(archive, "show", "refs/remotes/origin/main:media-manifest.json"))
+    payload["media"][0]["variants"][0]["url"] = "https://evil.invalid/asset.webp"
+    (archive / "media-manifest.json").write_text(json.dumps(payload), encoding="utf-8")
+    _git(archive, "add", "media-manifest.json")
+    _git(
+        archive,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        "invalid",
+    )
+    _git(archive, "update-ref", "refs/remotes/origin/main", "HEAD")
+    catalog = WirtelprimpfCatalog(archive, tmp_path / "private" / "catalog.sqlite3")
 
     result = catalog.rebuild()
 
     assert result.indexed == 0
     assert result.skipped == 1
-    assert len(result.issues) == 1
-    assert result.issues[0].path == broken
-    assert "JSON" in result.issues[0].reason
+    assert catalog.record_count() == 0
 
 
-def test_symlink_escape_is_rejected(tmp_path: Path) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    media = repo / "Wirtelprimpf"
-    fixture = _write_generation(media, "escape", generation_id="generation-1")
-    outside = tmp_path / "outside.png"
-    outside.write_bytes(PNG_BYTES)
-    fixture.image.unlink()
-    fixture.image.symlink_to(outside)
-    _git(repo, "add", "--", "Wirtelprimpf")
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
-
-    result = catalog.rebuild()
-
-    assert result.invalid == 1
-    assert catalog.random_normal_image(rng=FirstChoiceRng()) is None
-
-
-def test_hash_mismatch_invalidates_record(tmp_path: Path) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    fixture = _write_generation(repo / "Wirtelprimpf", "changed", generation_id="generation-1")
-    fixture.image.write_bytes(PNG_BYTES + b"changed")
-    _git(repo, "add", "--", "Wirtelprimpf")
-    database = tmp_path / "catalog.sqlite3"
-    catalog = module.WirtelprimpfCatalog(repo, database)
-
-    result = catalog.rebuild()
-
-    assert result.invalid == 1
-    assert catalog.random_normal_image(rng=FirstChoiceRng()) is None
-    with sqlite3.connect(database) as connection:
-        valid, reason = connection.execute(
-            "SELECT valid, invalid_reason FROM generations WHERE generation_id = ?",
-            ("generation-1",),
-        ).fetchone()
-    assert valid == 0
-    assert "hash" in reason
-
-
-def test_artifact_hashing_streams_without_buffering_entire_file(tmp_path: Path) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    large_image = PNG_BYTES + (b"x" * (8 * 1_048_576))
-    _write_generation(
-        repo / "Wirtelprimpf",
-        "large",
-        generation_id="generation-1",
-        image_bytes=large_image,
+def test_asset_hash_mismatch_is_rejected_without_cache_promotion(tmp_path: Path) -> None:
+    archive, _record_payload = _archive(tmp_path)
+    catalog = WirtelprimpfCatalog(
+        archive,
+        tmp_path / "private" / "catalog.sqlite3",
+        asset_loader=lambda _url, _limit: (b"wrong", "image/webp"),
     )
-    del large_image
-    _git(repo, "add", "--", "Wirtelprimpf")
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
-
-    tracemalloc.start()
-    tracemalloc.reset_peak()
     catalog.rebuild()
-    _current, peak = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
+    record = catalog.random_normal_image(rng=__import__("random").Random(1))
+    assert record is not None
 
-    assert peak < 4 * 1_048_576
+    with pytest.raises(CatalogValidationError, match="hash or size"):
+        catalog.read_verified_image(record, max_bytes=len(WEBP))
 
-
-def test_incremental_upsert_updates_single_generation(tmp_path: Path) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    media = repo / "Wirtelprimpf"
-    first = _write_generation(media, "first", generation_id="generation-1")
-    second = _write_generation(
-        media,
-        "second",
-        generation_id="generation-2",
-        created_at=NOW + timedelta(minutes=2),
-    )
-    _git(repo, "add", "--", "Wirtelprimpf")
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
-    catalog.rebuild()
-    local = tmp_path / "local-output"
-    updated = _write_generation(
-        local,
-        "first-retry",
-        generation_id="generation-1",
-        created_at=NOW + timedelta(minutes=1),
-        repo_prefix=None,
-        push_status="failed",
-        image_bytes=PNG_BYTES + b"retry",
-    )
-
-    record = catalog.upsert_metadata(updated.sidecar)
-    records = catalog.story_artifacts(1)
-
-    assert record.image_path == updated.image
-    assert record.repo_tracked is False
-    assert [item.generation_id for item in records] == ["generation-1", "generation-2"]
-    assert records[0].image_path == updated.image
-    assert second.image in {item.image_path for item in records}
-    assert first.image not in {item.image_path for item in records}
+    assert record.image_path is not None
+    assert not record.image_path.exists()
 
 
-def test_story_volumes_extract_h1_title_and_fallback_title(tmp_path: Path) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    media = repo / "Wirtelprimpf"
-    _write_generation(media, "volume-one", generation_id="generation-1", story_volume=1)
-    _write_generation(media, "volume-two", generation_id="generation-2", story_volume=2)
-    first_story = media / "Wirtelprimpf_Story_I.md"
-    second_story = media / "Wirtelprimpf_Story_II.md"
-    first_story.write_text("# Nebelkatzen\n\n## Teil 1\n", encoding="utf-8")
-    second_story.write_text("## Noch ohne Titel\n", encoding="utf-8")
-    _git(repo, "add", "--", "Wirtelprimpf")
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
-
-    catalog.rebuild()
-    volumes = catalog.story_volumes()
-
-    assert [(item.volume, item.title) for item in volumes] == [
-        (1, "Nebelkatzen"),
-        (2, "Wirtelprimpf Story II"),
-    ]
-    assert volumes[0].full_story_path == first_story
-    assert volumes[1].full_story_path == second_story
-
-
-def test_out_of_range_story_volume_does_not_expand_roman_filename(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    _write_generation(
-        repo / "Wirtelprimpf",
-        "far-future",
-        generation_id="generation-1",
-        story_volume=4000,
-    )
-    _git(repo, "add", "--", "Wirtelprimpf")
-
-    def reject_unbounded_volume(value: int) -> str:
-        raise AssertionError(f"must not expand out-of-range Roman volume: {value}")
-
-    monkeypatch.setattr(module, "_int_to_roman", reject_unbounded_volume)
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
-
-    result = catalog.rebuild()
-
-    assert result.indexed == 1
-    assert catalog.story_artifacts(4000)[0].full_story_path is None
-
-
-def test_story_volume_accepts_canonical_symlink_resolving_inside_media_root(
-    tmp_path: Path,
-) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    media = repo / "Wirtelprimpf"
-    _write_generation(media, "first", generation_id="generation-1")
-    canonical = media / "Wirtelprimpf_Story_I.md"
-    target = media / "canonical-story.md"
-    target.write_text("# Verlinkte Nebelkatzen\n\n## Teil 1\n", encoding="utf-8")
-    canonical.symlink_to(target.name)
-    _git(repo, "add", "--", "Wirtelprimpf")
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
-
-    catalog.rebuild()
-    volume = catalog.story_volumes()[0]
-
-    assert volume.full_story_path == canonical
-    assert volume.title == "Verlinkte Nebelkatzen"
-
-
-def test_story_volume_rejects_canonical_symlink_into_excluded_media(
-    tmp_path: Path,
-) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    media = repo / "Wirtelprimpf"
-    _write_generation(media, "first", generation_id="generation-1")
-    secret_dir = media / "secret-agents"
-    secret_dir.mkdir()
-    secret = secret_dir / "private.md"
-    secret.write_text("# Geheimagent\n\nPRIVATE\n", encoding="utf-8")
-    canonical = media / "Wirtelprimpf_Story_I.md"
-    canonical.symlink_to(secret.relative_to(media))
-    _git(repo, "add", "--", "Wirtelprimpf")
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
-
-    catalog.rebuild()
-    volume = catalog.story_volumes()[0]
-
-    assert volume.full_story_path is None
-    assert volume.title == "Wirtelprimpf Story I"
-
-
-def test_story_artifacts_are_chronological(tmp_path: Path) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    media = repo / "Wirtelprimpf"
-    _write_generation(
-        media,
-        "later",
-        generation_id="generation-2",
-        created_at=NOW + timedelta(minutes=1),
-    )
-    _write_generation(media, "earlier", generation_id="generation-1", created_at=NOW)
-    _git(repo, "add", "--", "Wirtelprimpf")
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
-
-    catalog.rebuild()
-
-    assert [record.generation_id for record in catalog.story_artifacts(1)] == [
-        "generation-1",
-        "generation-2",
-    ]
-
-
-def test_utc_interval_includes_local_success_even_when_push_pending(tmp_path: Path) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
-    catalog.rebuild()
-    local = _write_generation(
-        tmp_path / "local-output",
-        "pending",
-        generation_id="generation-1",
-        repo_prefix=None,
-        push_status="failed",
-    )
-    catalog.upsert_metadata(local.sidecar)
-
-    records = catalog.story_artifacts_for_utc_interval(
-        NOW - timedelta(seconds=1),
-        NOW + timedelta(seconds=1),
-    )
-
-    assert [record.generation_id for record in records] == ["generation-1"]
-    assert records[0].repo_tracked is False
-
-
-def test_push_pending_digest_artifacts_are_reverified_from_local_root(
-    tmp_path: Path,
-) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
-    catalog.rebuild()
-    local = _write_generation(
-        tmp_path / "local-output",
-        "pending",
-        generation_id="generation-1",
-        repo_prefix=None,
-        push_status="failed",
-    )
-    record = catalog.upsert_metadata(local.sidecar)
-    assert local.story_part is not None
-
-    assert catalog.read_verified_image(record, max_bytes=1_000_000) == PNG_BYTES
-    assert "Storyteil" in catalog.read_verified_story_part(
-        record,
-        max_bytes=1_000_000,
-    )
-
-    local.story_part.write_text("manipuliert\n", encoding="utf-8")
-    with pytest.raises(module.CatalogValidationError, match="changed"):
-        catalog.read_verified_story_part(record, max_bytes=1_000_000)
-
-
-def test_random_query_requires_git_tracked_record(tmp_path: Path) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
-    catalog.rebuild()
-    local = _write_generation(
-        tmp_path / "local-output",
-        "local-only",
-        generation_id="generation-1",
-        repo_prefix=None,
-    )
-    catalog.upsert_metadata(local.sidecar)
-
-    assert catalog.random_normal_image(rng=FirstChoiceRng()) is None
-
-
-def test_catalog_contains_no_account_or_route_columns(tmp_path: Path) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    database = tmp_path / "catalog.sqlite3"
-    module.WirtelprimpfCatalog(repo, database).rebuild()
-
-    with sqlite3.connect(database) as connection:
-        columns = {
-            row[1]
-            for row in connection.execute("PRAGMA table_info(generations)").fetchall()
-        }
-
-    assert columns == {
-        "generation_id",
-        "request_id",
-        "created_at_utc",
-        "operation",
-        "cat_identity",
-        "story_volume",
-        "metadata_path",
-        "image_path",
-        "story_part_path",
-        "full_story_path",
-        "image_sha256",
-        "image_bytes",
-        "repo_tracked",
-        "source",
-        "valid",
-        "invalid_reason",
-        "story_sha256",
-        "story_bytes",
-    }
-
-
-def test_database_file_is_private_before_sqlite_opens_it(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    database = tmp_path / "runtime" / "catalog.sqlite3"
-    real_connect = module.sqlite3.connect
-    observed_modes: list[int | None] = []
-
-    def checked_connect(path: Path, *args: Any, **kwargs: Any) -> sqlite3.Connection:
-        candidate = Path(path)
-        observed_modes.append(
-            stat.S_IMODE(candidate.stat(follow_symlinks=False).st_mode)
-            if os.path.lexists(candidate)
-            else None
-        )
-        return real_connect(path, *args, **kwargs)
-
-    monkeypatch.setattr(module.sqlite3, "connect", checked_connect)
-
-    module.WirtelprimpfCatalog(repo, database).rebuild()
-
-    assert observed_modes
-    assert set(observed_modes) == {0o600}
-
-
-def test_corrupt_database_is_quarantined_and_rebuilt(tmp_path: Path) -> None:
-    module = _catalog_module()
-    repo = _repo(tmp_path)
-    database = tmp_path / "runtime" / "catalog.sqlite3"
+def test_old_database_schema_is_quarantined(tmp_path: Path) -> None:
+    archive, _record_payload = _archive(tmp_path)
+    database = tmp_path / "private" / "catalog.sqlite3"
     database.parent.mkdir()
-    database.write_bytes(b"not sqlite")
-    database.chmod(0o600)
-
-    module.WirtelprimpfCatalog(repo, database).rebuild()
-    database.write_bytes(b"still not sqlite")
-    module.WirtelprimpfCatalog(repo, database).rebuild()
-
-    quarantined = sorted(database.parent.glob("catalog.sqlite3.corrupt.*"))
-    assert len(quarantined) == 2
-    assert {path.read_bytes() for path in quarantined} == {b"not sqlite", b"still not sqlite"}
-    assert stat.S_IMODE(database.parent.stat().st_mode) == 0o700
-    assert stat.S_IMODE(database.stat().st_mode) == 0o600
     with sqlite3.connect(database) as connection:
-        assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-        assert connection.execute("PRAGMA quick_check").fetchone()[0] == "ok"
-    for auxiliary in (
-        database.with_name(f"{database.name}-wal"),
-        database.with_name(f"{database.name}-shm"),
-        database.with_name(f"{database.name}-journal"),
-    ):
-        if auxiliary.exists():
-            assert stat.S_IMODE(auxiliary.stat().st_mode) == 0o600
+        connection.execute("CREATE TABLE generations (old_column TEXT)")
+
+    catalog = WirtelprimpfCatalog(archive, database)
+
+    assert catalog.record_count() == 0
+    assert tuple(database.parent.glob("catalog.sqlite3.corrupt-*"))
 
 
-class _ResultClient:
-    def __init__(self, result: GeneratorResult) -> None:
-        self.result = result
+def test_database_creation_uses_no_follow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    archive, _record_payload = _archive(tmp_path)
+    database = tmp_path / "private" / "catalog.sqlite3"
+    real_open = catalog_module.os.open
+    observed_flags: list[int] = []
 
-    def recover(self, request: GeneratorRequest, job_dir: Path) -> GeneratorResult | None:
-        del request, job_dir
-        return None
+    def checked_open(path: str | os.PathLike[str], flags: int, mode: int = 0o777) -> int:
+        if Path(path) == database:
+            observed_flags.append(flags)
+        return real_open(path, flags, mode)
 
-    def run(self, request: GeneratorRequest, job_dir: Path) -> GeneratorResult:
-        del request, job_dir
-        return self.result
+    monkeypatch.setattr(catalog_module.os, "open", checked_open)
 
+    WirtelprimpfCatalog(archive, database)
 
-class _RecordingCatalog:
-    def __init__(self, *, fail_upsert: bool = False, rebuild_failures: int = 0) -> None:
-        self.fail_upsert = fail_upsert
-        self.rebuild_failures = rebuild_failures
-        self.upserts: list[Path] = []
-        self.rebuild_calls = 0
-
-    def upsert_metadata(self, metadata_path: Path) -> object:
-        self.upserts.append(metadata_path)
-        if self.fail_upsert:
-            raise RuntimeError("private catalog detail")
-        return object()
-
-    def rebuild(self) -> object:
-        self.rebuild_calls += 1
-        if self.rebuild_calls <= self.rebuild_failures:
-            raise RuntimeError("private rebuild detail")
-        return object()
+    assert observed_flags
+    assert all(flags & os.O_NOFOLLOW for flags in observed_flags)
 
 
-def _worker_fixture(tmp_path: Path) -> tuple[WirtelprimpfJobStore, GeneratorResult, Path]:
-    request = GeneratorRequest(
+def _result(
+    record: dict[str, object],
+    *,
+    pushed: bool,
+    commit_sha: str = "a" * 40,
+    byte_size: int | None = None,
+) -> GeneratorResult:
+    byte_size = record["byte_size"]
+    assert isinstance(byte_size, int)
+    return GeneratorResult(
         schema_version=1,
-        request_id=_request_id(1),
-        operation="story",
-        secret_agent_cat=None,
-        requested_at_utc=NOW.isoformat(),
-        publish=True,
-    )
-    job_dir = tmp_path / "requests" / "job-1"
-    local = _write_generation(
-        tmp_path / "local-output",
-        "worker",
-        generation_id="generation-1",
-        repo_prefix=None,
-    )
-    image_bytes = local.image.read_bytes()
-    result = GeneratorResult(
-        schema_version=1,
-        request_id=request.request_id,
-        generator_version="test-generator",
-        status="succeeded_publish_pending",
+        request_id="11111111-1111-4111-8111-111111111111",
+        generator_version="fixture",
+        status="succeeded" if pushed else "succeeded_publish_pending",
         provider_request_started=True,
-        generation_id="generation-1",
+        generation_id="generation-fixture",
         operation="story",
         cat_identity=None,
-        created_at_utc=NOW.isoformat(),
+        created_at_utc=datetime(2026, 8, 3, 10, tzinfo=timezone.utc).isoformat(),
         story_volume=1,
-        story_title="Worker Story",
+        story_title="Band Eins",
         artifacts=(
             GeneratorArtifact(
                 kind="image",
-                local_path=str(local.image),
+                local_path="/private/image.png",
                 repo_path=None,
-                sha256=hashlib.sha256(image_bytes).hexdigest(),
-                bytes=len(image_bytes),
+                sha256=str(record["sha256"]),
+                bytes=byte_size if byte_size is not None else byte_size,
             ),
         ),
         publication=GeneratorPublication(
-            repository_updated=True,
-            commit_sha="a" * 40,
-            push_status="failed",
+            repository_updated=pushed,
+            commit_sha=commit_sha if pushed else "",
+            push_status="pushed" if pushed else "failed",
         ),
         warnings=(),
     )
-    job = WirtelprimpfJob(
-        job_id="job-1",
-        idempotency_key="event-1",
-        kind="generation",
-        request=request,
-        job_dir=str(job_dir),
-        created_at_utc=NOW.isoformat(),
-    )
-    store = WirtelprimpfJobStore(
-        tmp_path / "runtime",
-        instance_name="WirtelprimpfBot",
-        secret_provider=StaticSecretProvider(b"c" * 32),
-    )
-    assert store.try_admit(job_id=job.job_id, idempotency_key=job.idempotency_key, capacity=1).status == "admitted"
-    store.finalize_admission(job)
-    return store, result, local.sidecar
 
 
-def test_worker_upserts_sidecar_after_valid_result(tmp_path: Path) -> None:
-    store, result, sidecar = _worker_fixture(tmp_path)
-    catalog = _RecordingCatalog()
-    delivered: list[str] = []
-    runner = WirtelprimpfJobRunner(
-        job_store=store,
-        generator_client=_ResultClient(result),
-        catalog=catalog,
-        slot=1,
-        worker_id="worker-1",
-        delivery_handler=lambda job, _result: delivered.append(job.job_id),
+def test_only_pushed_result_is_confirmed_by_original_manifest_hash(tmp_path: Path) -> None:
+    archive, manifest_record = _archive(tmp_path)
+    revision = _git(archive, "rev-parse", "refs/remotes/origin/main")
+    pending_catalog = WirtelprimpfCatalog(
+        archive,
+        tmp_path / "pending" / "catalog.sqlite3",
     )
 
-    cycle = runner.run_once(now=NOW)
+    assert pending_catalog.confirm_result(_result(manifest_record, pushed=False)) is None
+    assert pending_catalog.record_count() == 0
 
-    assert cycle.status == "completed"
-    assert catalog.upserts == [sidecar]
-    assert delivered == ["job-1"]
-
-
-def test_worker_catalog_failure_warns_delivers_and_rebuilds_later(tmp_path: Path) -> None:
-    store, result, _sidecar = _worker_fixture(tmp_path)
-    catalog = _RecordingCatalog(fail_upsert=True, rebuild_failures=1)
-    delivered: list[str] = []
-    runner = WirtelprimpfJobRunner(
-        job_store=store,
-        generator_client=_ResultClient(result),
-        catalog=catalog,
-        slot=1,
-        worker_id="worker-1",
-        delivery_handler=lambda job, _result: delivered.append(job.job_id),
+    pushed_catalog = WirtelprimpfCatalog(
+        archive,
+        tmp_path / "pushed" / "catalog.sqlite3",
+    )
+    confirmed = pushed_catalog.confirm_result(
+        _result(manifest_record, pushed=True, commit_sha=revision)
     )
 
-    first = runner.run_once(now=NOW)
-    second = runner.run_once(now=NOW + timedelta(seconds=1))
-    third = runner.run_once(now=NOW + timedelta(seconds=2))
-    fourth = runner.run_once(now=NOW + timedelta(seconds=3))
+    assert confirmed is not None
+    assert confirmed.original_sha256 == manifest_record["sha256"]
+    assert confirmed.original_bytes == len(ORIGINAL)
 
-    assert first.status == "completed"
-    assert [second.status, third.status, fourth.status] == ["idle", "idle", "idle"]
-    assert delivered == ["job-1"]
-    checkpoint = store.get("job-1").checkpoint
-    assert checkpoint is not None
-    assert checkpoint.data["health_warnings"] == ["catalog_update_failed"]
-    assert checkpoint.data["catalog_rebuild_required"] is True
-    assert "private" not in json.dumps(checkpoint.to_mapping())
-    assert catalog.rebuild_calls == 2
+
+def test_pushed_result_requires_exact_remote_revision(tmp_path: Path) -> None:
+    archive, manifest_record = _archive(tmp_path)
+    catalog = WirtelprimpfCatalog(archive, tmp_path / "catalog" / "catalog.sqlite3")
+
+    with pytest.raises(CatalogValidationError, match="revision"):
+        catalog.confirm_result(_result(manifest_record, pushed=True, commit_sha="a" * 40))
+
+
+def test_pushed_result_requires_exact_original_byte_count(tmp_path: Path) -> None:
+    archive, manifest_record = _archive(tmp_path)
+    revision = _git(archive, "rev-parse", "refs/remotes/origin/main")
+    catalog = WirtelprimpfCatalog(archive, tmp_path / "catalog" / "catalog.sqlite3")
+
+    with pytest.raises(CatalogValidationError, match="uniquely"):
+        catalog.confirm_result(
+            _result(
+                manifest_record,
+                pushed=True,
+                commit_sha=revision,
+                byte_size=len(ORIGINAL) + 1,
+            )
+        )
+
+
+@pytest.mark.parametrize("mapping", ["missing", "multiple"])
+def test_story_record_requires_one_canonical_story_document(
+    tmp_path: Path,
+    mapping: str,
+) -> None:
+    archive, _manifest_record = _archive(tmp_path)
+    story_root = archive / "Wirtelprimpf"
+    if mapping == "missing":
+        (story_root / "Wirtelprimpf_Story_I.md").write_text(
+            "# Band Eins\n\n## 2026-08-03 12:34:57\n\nAndere Geschichte.\n",
+            encoding="utf-8",
+        )
+    else:
+        (story_root / str(_record()["story_part_path"])).write_text(
+            PART.decode() + "\n## 2026-08-03 12:34:57\n\nZweiter Teil.\n",
+            encoding="utf-8",
+        )
+        (story_root / "Wirtelprimpf_Story_II.md").write_text(
+            "# Band Zwei\n\n## 2026-08-03 12:34:57\n\nZweiter Teil.\n",
+            encoding="utf-8",
+        )
+    _git(archive, "add", "Wirtelprimpf")
+    _git(
+        archive,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        f"{mapping} story mapping",
+    )
+    _git(archive, "update-ref", "refs/remotes/origin/main", "HEAD")
+    catalog = WirtelprimpfCatalog(archive, tmp_path / "catalog" / "catalog.sqlite3")
+
+    rebuilt = catalog.rebuild()
+
+    assert rebuilt.indexed == 0
+    assert rebuilt.skipped == 1
+    assert catalog.record_count() == 0
+
+
+def test_release_only_archive_rejects_tracked_image_blob(tmp_path: Path) -> None:
+    archive, _manifest_record = _archive(tmp_path)
+    image = archive / "Wirtelprimpf" / "forbidden.png"
+    image.write_bytes(ORIGINAL)
+    _git(archive, "add", str(image.relative_to(archive)))
+    _git(
+        archive,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        "forbidden image",
+    )
+    _git(archive, "update-ref", "refs/remotes/origin/main", "HEAD")
+    catalog = WirtelprimpfCatalog(archive, tmp_path / "private" / "catalog.sqlite3")
+
+    with pytest.raises(CatalogValidationError, match="tracks image blobs"):
+        catalog.rebuild()
+
+
+def test_asset_mime_mismatch_is_rejected(tmp_path: Path) -> None:
+    archive, _manifest_record = _archive(tmp_path)
+    catalog = WirtelprimpfCatalog(
+        archive,
+        tmp_path / "private" / "catalog.sqlite3",
+        asset_loader=lambda _url, _limit: (WEBP, "text/html"),
+    )
+    catalog.rebuild()
+    record = catalog.random_normal_image(rng=__import__("random").Random(1))
+    assert record is not None
+
+    with pytest.raises(CatalogValidationError, match="MIME type mismatch"):
+        catalog.read_verified_image(record, max_bytes=len(WEBP))
+
+
+def test_release_redirect_rejects_non_github_asset_host() -> None:
+    handler = _SafeReleaseRedirect()
+
+    with pytest.raises(CatalogValidationError, match="redirect is not allowed"):
+        handler.redirect_request(
+            Request("https://github.com/source"),
+            BytesIO(),
+            302,
+            "Found",
+            HTTPMessage(),
+            "https://evil.invalid/stolen",
+        )

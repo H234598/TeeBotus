@@ -101,7 +101,7 @@ class GeneratorClientLike(Protocol):
 class CatalogLike(Protocol):
     media_root: Path
 
-    def upsert_metadata(self, metadata_path: Path) -> object: ...
+    def confirm_result(self, result: GeneratorResult) -> CatalogRecord | None: ...
 
     def rebuild(self) -> object: ...
 
@@ -305,7 +305,7 @@ class WirtelprimpfJobRunner:
                 and not checkpoint_data.get("catalog_upserted", False)
             ):
                 try:
-                    self.catalog.upsert_metadata(_metadata_path_for_result(result))
+                    confirmed = self.catalog.confirm_result(result)
                 except Exception as exc:  # noqa: BLE001 - catalog is rebuildable; delivery must continue.
                     LOGGER.error(
                         "Wirtelprimpf catalog update failed error_type=%s",
@@ -315,7 +315,13 @@ class WirtelprimpfJobRunner:
                     checkpoint_data["health_warnings"] = ["catalog_update_failed"]
                     checkpoint_data["catalog_rebuild_required"] = True
                 else:
-                    checkpoint_data["catalog_upserted"] = True
+                    if confirmed is None:
+                        self._catalog_rebuild_pending = True
+                        checkpoint_data["catalog_rebuild_required"] = True
+                        checkpoint_data["catalog_manifest_confirmed"] = False
+                    else:
+                        checkpoint_data["catalog_upserted"] = True
+                        checkpoint_data["catalog_manifest_confirmed"] = True
                 self._checkpoint(job.job_id, "catalog_processed", checkpoint_data, cycle_now)
             if request.operation == "secret_agent":
                 return self._deliver_secret_agent(
@@ -1791,21 +1797,6 @@ def _digest_checkpoint(job: WirtelprimpfJob) -> DigestCheckpoint:
             "story_file_message_id": checkpoint.data.get("story_file_message_id"),
         }
     )
-
-
-def _metadata_path_for_result(result: GeneratorResult) -> Path:
-    images = [Path(artifact.local_path) for artifact in result.artifacts if artifact.kind == "image"]
-    if len(images) != 1:
-        raise ValueError("generator result must contain exactly one catalog image")
-    image = images[0]
-    if not image.is_absolute() or ".." in image.parts:
-        raise ValueError("catalog image path must be absolute and normalized")
-    try:
-        if image.is_symlink() or image.resolve(strict=True) != image:
-            raise ValueError("catalog image path must be a real file")
-    except OSError as exc:
-        raise ValueError("catalog image path must exist") from exc
-    return image.with_name(f"{image.stem}.meta.json")
 
 
 def _aware_utc(value: datetime) -> datetime:
