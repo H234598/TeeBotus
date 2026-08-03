@@ -105,7 +105,7 @@ requirements:
 | Callback-Ack | Polling quittiert Callback Query bereits früh. | Verhalten charakterisieren und gegen spätere Regression schützen; nicht doppelt implementieren. |
 | Botkommandos | Kein `setMyCommands()`-Clientpfad. | Task 8 offen. |
 | Runtimefeatures | Historisch fehlten Featurevertrag und Lifecycle; aktuell liefern `RuntimeFeature` und `TelegramRuntimeBridge` den generischen Hook samt Start/Stop-Grenze. | Task 9 ist `complete-local-root-reviewed`. |
-| Wirtelprimpf-Paket | Kein `TeeBotus/features/wirtelprimpf/`. | Tasks 10–22 offen. |
+| Wirtelprimpf-Paket | Config, Models, State und zentrale Copy liegen unter `TeeBotus/features/wirtelprimpf/`; Git-Worktrees werden funktional statt per Markerform geprüft. | Task 10 ist `complete-local-root-review-pending`; Tasks 11–22 offen. |
 | Verschlüsselung | `EncryptedJsonVault`, accountbezogene `flock`-Locks und zweckgebundene Vaultkeys existieren. | Wiederverwenden; keinen parallelen Kryptostack bauen. |
 | Katalog | Kein Wirtelprimpf-Katalog. | Task 13 muss Release-only-Manifeste statt Git-PNGs verwenden. |
 | Archivfixture | `Wirtelprimpf-0001/media-manifest.json`: Schema `1.0.0`, Release-URLs, Original + Varianten, Storypfade. | Kleine kanonische Fixture aus realem Schema ableiten, nicht 1,5-MB-Manifest kopieren. |
@@ -119,7 +119,7 @@ requirements:
 | 7 | Atomare Account-State-Mutation | `complete-local-root-reviewed` | Replaycommits `248d5412` und `96ffbbd7`; 433 geforderte Tests plus expliziter Primary-Bytevertragstest; Code-Spec und Qualität im Rootreview ohne offene Findings. |
 | 8 | Fotoaction, Kommandos, Callback-Idempotenz | `complete-local-root-reviewed` | Replayquelle `ab276fcc`; aktuelle Integrationsmatrix: 392 passed, 17 subtests; Code-Spec und Qualität im Rootreview ohne Produktcode-Findings. |
 | 9 | Generischer RuntimeFeature-Hook | `complete-local-root-reviewed` | Replayquelle `f54db8b8`; aktuelle Integrationsmatrix: 749 passed, 17 subtests; T9-FEATURE-01 bis T9-FEATURE-04 sowie Code, Security und Lifecycle im Rootreview ohne Produktcode-Findings. |
-| 10 | Config, State, Models, Copy, Beispielinstanz | `replayed-local-validation-pending` | Replayquelle `e580bc45` integriert; funktionale `.git`-Härtung und aktuelle Pflichtmatrix ausstehend. |
+| 10 | Config, State, Models, Copy, Beispielinstanz | `complete-local-root-review-pending` | Replayquelle `e580bc45`, Härtungscommit `efc9d6d1`; aktuelle Integrationsmatrix: 646 passed; alle 7 geänderten Pythonfiles Ruff-grün; Secret-/Pfadscan sauber. |
 | 11 | Sicherer Generatorclient | `pending` | Cross-Repo-Vertrag/Fixtures mit Generatortrack synchronisieren. |
 | 12 | Verschlüsselter JobStore/Worker | `pending` | Auf bestehendem Vault/Lock aufbauen. |
 | 13 | Rebuildbarer Release-only-Katalog | `pending` | Alte Git-PNG-Annahme vollständig verworfen. |
@@ -279,6 +279,7 @@ Fixture-Invarianten:
 - [x] GREEN: Models, Config, State, Copy und secretfreie Beispielinstanz.
 - [x] `.env.example` dokumentiert Generatorrepo, Hub und alle aktuellen Operatorwerte ohne Secret; Archivlinks bleiben kataloggeführt.
 - [x] Fokussierte/Nachbartests und zieldateibezogenes Ruff grün; mypy gemäß Gateentscheidung nicht installiert; kleiner Task-10-Commit.
+- [x] Funktionale `.git`-Härtung: Fake-Verzeichnis und Fake-`gitdir:` fail-closed; echte Haupt-/linked-Worktrees akzeptiert; fremde Unterordnergrenze abgelehnt.
 
 ### Block F – Tasks 11–13: Client, Worker, Release-only-Katalog
 
@@ -359,6 +360,12 @@ Fixture-Invarianten:
 | 2026-08-03 | Task 9 Regression | RuntimeFeature, Engine, Bot, TelegramRunner, Signal, Matrix und RouteTo | Exit 0; 749 passed, 17 subtests; 62.18 s | netzisoliert; `complete-local-root-reviewed` |
 | 2026-08-03 | Task 9 Ruff | alle 6 geänderten Pythonfiles | Exit 0 | keine neue Ruff-Schuld |
 | 2026-08-03 | Task 9 Rootreview | T9-FEATURE-01 bis T9-FEATURE-04; Code-/Security-/Lifecycle-Review | vollständig erfüllt; 0 Produktcode-Findings | `complete-local-root-reviewed`; keine Fixes am Produktcode |
+| 2026-08-03 | Task 10 Preflight | Wirtelprimpf-State, AccountStore/-Migration, Runtime-State/-Config, LLM-/HF-Config und Instructions | Exit 0; 563 passed; 31.59 s | netzisolierte Basis `fed6135f` |
+| 2026-08-03 | Task 10 Replay | Cherry-pick `e580bc45` | Plan-Konflikt semantisch aufgelöst; Tasks 7–9 reviewed und aktuelle Evidenz erhalten | Replaycommit `9b18258a` |
+| 2026-08-03 | Task 10 Git-Härtung RED | echte Haupt-/linked-Worktrees plus Fake-Verzeichnis, Fake-`gitdir:` und fremder Unterordner | 2 erwartete Fehlschläge, 3 passed; Fake-Marker wurden akzeptiert | RED bestätigt |
+| 2026-08-03 | Task 10 Git-Härtung GREEN | funktionales `git rev-parse --show-toplevel` mit exakter Resolve-Grenze, Timeout und Outputlimit | 5 passed; 0.54 s; Config/State anschließend 91 passed | Härtungscommit `efc9d6d1` |
+| 2026-08-03 | Task 10 Regression | Task-10-, Account-, Migration-, Config-, State- und Instructions-Pflichtmatrix | Exit 0; 646 passed; 23.46 s | netzisoliert; `complete-local-root-review-pending` |
+| 2026-08-03 | Task 10 Qualität | Ruff über 7 geänderte Pythonfiles; Diff-, Secret-, Pfad- und Shellscan | Exit 0 | keine neue Ruff-Schuld; keine Secrets/Altpfade/unsicheren Shellaufrufe |
 
 ## 8. Stop- und Eskalationsbedingungen
 
