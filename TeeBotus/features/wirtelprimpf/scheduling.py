@@ -89,6 +89,12 @@ def previous_completed_local_day_interval(
     checked_now = _aware_utc(now_utc)
     zone = _zone(timezone_name)
     local_date = checked_now.astimezone(zone).date() - timedelta(days=1)
+    return local_day_interval(local_date, timezone_name)
+
+
+def local_day_interval(local_date: date, timezone_name: str) -> LocalDayInterval:
+    if not isinstance(local_date, date) or isinstance(local_date, datetime):
+        raise SchedulingError("local day is invalid")
     start = resolve_local_wall_time(local_date, time(0), timezone_name)
     end = resolve_local_wall_time(
         local_date + timedelta(days=1), time(0), timezone_name

@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, TypeVar, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -138,6 +138,43 @@ class WirtelprimpfAccountStateStore:
 
         return self.mutate(account_id, update)
 
+    def subscription_is_active(self, account_id: str, version: int) -> bool:
+        state = self.read(account_id)
+        return (
+            state.subscription["enabled"] is True
+            and state.subscription["paused_reason"] is None
+            and state.subscription["version"] == version
+        )
+
+    def pause_subscription(self, account_id: str, version: int, reason: str) -> bool:
+        if not isinstance(reason, str) or not reason:
+            raise WirtelprimpfStateError("subscription pause reason must be non-empty")
+
+        def pause(state: WirtelprimpfAccountState) -> tuple[WirtelprimpfAccountState, bool]:
+            if state.subscription["version"] != version:
+                return state, False
+            subscription = deepcopy(state.subscription)
+            subscription["paused_reason"] = reason
+            subscription["version"] = cast(int, subscription["version"]) + 1
+            return replace(state, subscription=subscription), True
+
+        return self.mutate(account_id, pause)
+
+    def complete_digest_day(self, account_id: str, local_date: date) -> None:
+        if not isinstance(local_date, date) or isinstance(local_date, datetime):
+            raise WirtelprimpfStateError("digest completion local_date must be a date")
+
+        def complete(state: WirtelprimpfAccountState) -> tuple[WirtelprimpfAccountState, None]:
+            subscription = deepcopy(state.subscription)
+            current_raw = subscription.get("last_completed_local_date")
+            current = date.fromisoformat(str(current_raw)) if current_raw is not None else None
+            if current is None or local_date > current:
+                subscription["last_completed_local_date"] = local_date.isoformat()
+                return replace(state, subscription=subscription), None
+            return state, None
+
+        self.mutate(account_id, complete)
+
 
 class WirtelprimpfJobStore:
     """Encrypted, process-atomic schema-1 job queue for one bot instance."""
@@ -212,13 +249,25 @@ class WirtelprimpfJobStore:
             payload = self._read_payload()
             jobs = self._jobs_from_payload(payload)
             reclaimed = False
-            for current in jobs.values():
+            reusable_sequence: int | None = None
+            for current in tuple(jobs.values()):
                 created_at = _parsed_datetime(current.created_at_utc)
                 if (
                     current.status != "admitting"
                     or created_at is None
                     or created_at + timedelta(seconds=admission_lease_seconds) > checked_now
                 ):
+                    continue
+                if (
+                    current.job_id == validated_id
+                    and current.idempotency_key == validated_key
+                    and current.kind == validated_kind
+                ):
+                    reusable_sequence = current.sequence
+                    del payload["jobs"][current.job_id]
+                    del jobs[current.job_id]
+                    payload["idempotency_index"].pop(validated_key, None)
+                    reclaimed = True
                     continue
                 cancelled = _transition(
                     current,
@@ -245,7 +294,11 @@ class WirtelprimpfJobStore:
                     self._write_payload(payload)
                 return JobAdmission(status="full")
             timestamp = checked_now.isoformat()
-            sequence = cast(int, payload["next_sequence"])
+            sequence = (
+                reusable_sequence
+                if reusable_sequence is not None
+                else cast(int, payload["next_sequence"])
+            )
             placeholder = WirtelprimpfJob(
                 job_id=validated_id,
                 idempotency_key=validated_key,
@@ -258,7 +311,8 @@ class WirtelprimpfJobStore:
             )
             payload["jobs"][validated_id] = placeholder.to_mapping()
             payload["idempotency_index"][validated_key] = validated_id
-            payload["next_sequence"] = sequence + 1
+            if reusable_sequence is None:
+                payload["next_sequence"] = sequence + 1
             self._write_payload(payload)
             return JobAdmission(status="admitted", job_id=validated_id)
 
@@ -350,15 +404,31 @@ class WirtelprimpfJobStore:
         worker_id: str,
         now: datetime,
         lease_seconds: int,
+        digest_adapter_slot: int | None = None,
     ) -> WirtelprimpfJob | None:
         checked_worker = _validate_admission_token(worker_id, "worker_id")
         checked_now = _aware_datetime(now, "claim now")
         if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int) or lease_seconds < 1:
             raise WirtelprimpfJobModelError("lease_seconds must be a positive integer")
+        if digest_adapter_slot is not None and (
+            isinstance(digest_adapter_slot, bool)
+            or not isinstance(digest_adapter_slot, int)
+            or digest_adapter_slot < 0
+        ):
+            raise WirtelprimpfJobModelError("digest adapter slot must be non-negative")
         with self._operation_lock():
             payload = self._read_payload()
             jobs = self._jobs_from_payload(payload)
-            candidates = [job for job in jobs.values() if _job_is_due(job, checked_now)]
+            candidates = [
+                job
+                for job in jobs.values()
+                if _job_is_due(job, checked_now)
+                and (
+                    digest_adapter_slot is None
+                    or job.kind != "digest"
+                    or job.payload.get("adapter_slot") == digest_adapter_slot
+                )
+            ]
             if not candidates:
                 return None
             maintenance = sorted(
@@ -392,14 +462,86 @@ class WirtelprimpfJobStore:
             self._write_payload(payload)
             return claimed
 
-    def checkpoint(self, job_id: str, checkpoint: JobCheckpoint) -> None:
+    def prepare_digest_attempt(self, job_id: str) -> WirtelprimpfJob:
         validated_id = _validate_admission_token(job_id, "job_id")
-        checked_checkpoint = JobCheckpoint.from_mapping(checkpoint.to_mapping())
         with self._operation_lock():
             payload = self._read_payload()
             jobs = self._jobs_from_payload(payload)
             current = _required_job(jobs, validated_id)
+            if current.kind != "digest" or current.status != "running":
+                raise WirtelprimpfJobStateError("digest attempt preparation requires running digest")
+            if current.last_error is not None:
+                return current
+            updated = replace(current, attempts=0)
+            payload["jobs"][validated_id] = updated.to_mapping()
+            self._write_payload(payload)
+            return updated
+
+    def cancel_claimed_digest(self, job_id: str, reason: str) -> None:
+        validated_id = _validate_admission_token(job_id, "job_id")
+        safe_reason = _safe_reason(reason)
+        with self._operation_lock():
+            payload = self._read_payload()
+            jobs = self._jobs_from_payload(payload)
+            current = _required_job(jobs, validated_id)
+            if current.kind != "digest":
+                raise WirtelprimpfJobStateError("claimed cancellation requires digest job")
+            cancelled = _transition(
+                current,
+                "cancelled",
+                reason=safe_reason,
+                allowed_from=frozenset({"running", "delivering"}),
+                available_at_utc=None,
+                lease_owner=None,
+                lease_expires_at_utc=None,
+            )
+            payload["jobs"][validated_id] = cancelled.to_mapping()
+            self._write_payload(payload)
+
+    def checkpoint(
+        self,
+        job_id: str,
+        checkpoint: JobCheckpoint,
+        *,
+        worker_id: str | None = None,
+        lease_seconds: int | None = None,
+    ) -> None:
+        validated_id = _validate_admission_token(job_id, "job_id")
+        checked_checkpoint = JobCheckpoint.from_mapping(checkpoint.to_mapping())
+        if (worker_id is None) != (lease_seconds is None):
+            raise WirtelprimpfJobModelError(
+                "checkpoint lease renewal requires worker_id and lease_seconds"
+            )
+        checked_worker = (
+            None
+            if worker_id is None
+            else _validate_admission_token(worker_id, "worker_id")
+        )
+        if lease_seconds is not None and (
+            isinstance(lease_seconds, bool)
+            or not isinstance(lease_seconds, int)
+            or lease_seconds < 1
+        ):
+            raise WirtelprimpfJobModelError(
+                "checkpoint lease seconds must be positive"
+            )
+        with self._operation_lock():
+            payload = self._read_payload()
+            jobs = self._jobs_from_payload(payload)
+            current = _required_job(jobs, validated_id)
+            renewed_expiry = current.lease_expires_at_utc
+            if checked_worker is not None:
+                if current.lease_owner != checked_worker:
+                    raise WirtelprimpfJobStateError(
+                        "checkpoint worker does not own job lease"
+                    )
+                updated_at = _parsed_datetime(checked_checkpoint.updated_at_utc)
+                assert updated_at is not None and lease_seconds is not None
+                renewed_expiry = (
+                    updated_at + timedelta(seconds=lease_seconds)
+                ).isoformat()
             if current.status == "running":
+                digest_reset = {"attempts": 0, "last_error": None} if current.kind == "digest" else {}
                 updated = _transition(
                     current,
                     "delivering",
@@ -407,9 +549,17 @@ class WirtelprimpfJobStore:
                     reason=checked_checkpoint.stage,
                     allowed_from=frozenset({"running"}),
                     checkpoint=checked_checkpoint,
+                    **digest_reset,
+                    lease_expires_at_utc=renewed_expiry,
                 )
             elif current.status == "delivering":
-                updated = replace(current, checkpoint=checked_checkpoint)
+                updated = replace(
+                    current,
+                    checkpoint=checked_checkpoint,
+                    attempts=0 if current.kind == "digest" else current.attempts,
+                    last_error=None if current.kind == "digest" else current.last_error,
+                    lease_expires_at_utc=renewed_expiry,
+                )
             else:
                 raise WirtelprimpfJobStateError(
                     f"job checkpoint requires running or delivering status, got {current.status}"

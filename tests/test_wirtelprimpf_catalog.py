@@ -506,6 +506,34 @@ def test_utc_interval_includes_local_success_even_when_push_pending(tmp_path: Pa
     assert records[0].repo_tracked is False
 
 
+def test_push_pending_digest_artifacts_are_reverified_from_local_root(
+    tmp_path: Path,
+) -> None:
+    module = _catalog_module()
+    repo = _repo(tmp_path)
+    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
+    catalog.rebuild()
+    local = _write_generation(
+        tmp_path / "local-output",
+        "pending",
+        generation_id="generation-1",
+        repo_prefix=None,
+        push_status="failed",
+    )
+    record = catalog.upsert_metadata(local.sidecar)
+    assert local.story_part is not None
+
+    assert catalog.read_verified_image(record, max_bytes=1_000_000) == PNG_BYTES
+    assert "Storyteil" in catalog.read_verified_story_part(
+        record,
+        max_bytes=1_000_000,
+    )
+
+    local.story_part.write_text("manipuliert\n", encoding="utf-8")
+    with pytest.raises(module.CatalogValidationError, match="changed"):
+        catalog.read_verified_story_part(record, max_bytes=1_000_000)
+
+
 def test_random_query_requires_git_tracked_record(tmp_path: Path) -> None:
     module = _catalog_module()
     repo = _repo(tmp_path)
@@ -551,6 +579,8 @@ def test_catalog_contains_no_account_or_route_columns(tmp_path: Path) -> None:
         "source",
         "valid",
         "invalid_reason",
+        "story_sha256",
+        "story_bytes",
     }
 
 

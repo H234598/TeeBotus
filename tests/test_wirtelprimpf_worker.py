@@ -315,6 +315,34 @@ def test_unexpired_lease_is_not_stolen(
     assert job_store.get("j1").lease_owner == "worker-1"
 
 
+def test_checkpoint_renews_owned_worker_lease(
+    tmp_path: Path,
+    job_store: WirtelprimpfJobStore,
+) -> None:
+    _queue(job_store, _job(tmp_path))
+    assert job_store.claim_next(
+        worker_id="worker-1",
+        now=UTC_NOW,
+        lease_seconds=30,
+    ) is not None
+
+    job_store.checkpoint(
+        "j1",
+        JobCheckpoint(
+            stage="result_validated",
+            data={"result": {}},
+            updated_at_utc=(UTC_NOW + timedelta(seconds=20)).isoformat(),
+        ),
+        worker_id="worker-1",
+        lease_seconds=30,
+    )
+
+    assert job_store.get("j1").lease_expires_at_utc == (
+        UTC_NOW + timedelta(seconds=50)
+    ).isoformat()
+    assert job_store.recover_expired_leases(UTC_NOW + timedelta(seconds=31)) == ()
+
+
 def _result(request: GeneratorRequest, image_path: Path) -> GeneratorResult:
     image_bytes = image_path.read_bytes()
     return GeneratorResult(

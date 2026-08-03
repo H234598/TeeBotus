@@ -59,6 +59,8 @@ _EXPECTED_COLUMNS = (
     "source",
     "valid",
     "invalid_reason",
+    "story_sha256",
+    "story_bytes",
 )
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS generations (
@@ -77,7 +79,9 @@ CREATE TABLE IF NOT EXISTS generations (
   repo_tracked INTEGER NOT NULL,
   source TEXT NOT NULL,
   valid INTEGER NOT NULL,
-  invalid_reason TEXT NOT NULL DEFAULT ''
+  invalid_reason TEXT NOT NULL DEFAULT '',
+  story_sha256 TEXT,
+  story_bytes INTEGER
 );
 CREATE INDEX IF NOT EXISTS generations_story_time
   ON generations(operation, story_volume, created_at_utc);
@@ -86,8 +90,9 @@ _UPSERT = """
 INSERT INTO generations (
   generation_id, request_id, created_at_utc, operation, cat_identity,
   story_volume, metadata_path, image_path, story_part_path, full_story_path,
-  image_sha256, image_bytes, repo_tracked, source, valid, invalid_reason
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  image_sha256, image_bytes, repo_tracked, source, valid, invalid_reason,
+  story_sha256, story_bytes
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(generation_id) DO UPDATE SET
   request_id=excluded.request_id,
   created_at_utc=excluded.created_at_utc,
@@ -103,7 +108,9 @@ ON CONFLICT(generation_id) DO UPDATE SET
   repo_tracked=excluded.repo_tracked,
   source=excluded.source,
   valid=excluded.valid,
-  invalid_reason=excluded.invalid_reason
+  invalid_reason=excluded.invalid_reason,
+  story_sha256=excluded.story_sha256,
+  story_bytes=excluded.story_bytes
 """
 
 
@@ -240,10 +247,38 @@ class WirtelprimpfCatalog:
             raise CatalogValidationError("random image max_bytes must be positive")
         if record.image_bytes > max_bytes:
             raise CatalogValidationError("random image exceeds Telegram photo limit")
-        data = _read_regular_file(record.image_path, self.media_root, max_bytes, "random image")
+        data = _read_regular_file(
+            record.image_path,
+            _record_artifact_root(record, self.media_root),
+            max_bytes,
+            "random image",
+        )
         if len(data) != record.image_bytes or hashlib.sha256(data).hexdigest() != record.image_sha256:
             raise CatalogValidationError("random image changed after catalog selection")
         return data
+
+    def read_verified_story_part(self, record: CatalogRecord, *, max_bytes: int) -> str:
+        if not isinstance(record, CatalogRecord) or not record.valid or record.story_part_path is None:
+            raise CatalogValidationError("story record has no valid story part")
+        if record.story_sha256 is None or record.story_bytes is None:
+            raise CatalogValidationError("story record has no integrity metadata")
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
+            raise CatalogValidationError("story part max_bytes must be positive")
+        data = _read_regular_file(
+            record.story_part_path,
+            _record_artifact_root(record, self.media_root),
+            max_bytes,
+            "story part",
+        )
+        if (
+            len(data) != record.story_bytes
+            or hashlib.sha256(data).hexdigest() != record.story_sha256
+        ):
+            raise CatalogValidationError("story part changed after catalog selection")
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise CatalogValidationError("story part is not UTF-8") from exc
 
     def invalidate(self, generation_id: str, reason: str) -> None:
         checked_id = _plain_string(generation_id, "generation_id")
@@ -384,6 +419,8 @@ class WirtelprimpfCatalog:
             source="sidecar",
             valid=not invalid_reason,
             invalid_reason=invalid_reason,
+            story_sha256=None if story is None else story.sha256,
+            story_bytes=None if story is None else story.bytes,
         )
 
     def _full_story_path(self, volume: int | None, tracked: frozenset[str]) -> Path | None:
@@ -442,6 +479,7 @@ class WirtelprimpfCatalog:
                 issues.append(CatalogIssue(path=image, reason=str(exc)))
                 continue
             image_hash, image_bytes = digests[image]
+            story_hash, story_bytes = digests[story] if story is not None else (None, None)
             seed = "\n".join(
                 f"{path.relative_to(self.repository_root).as_posix()}:{digests[path][0]}"
                 for path in source_paths
@@ -468,6 +506,8 @@ class WirtelprimpfCatalog:
                     repo_tracked=True,
                     source="legacy",
                     valid=True,
+                    story_sha256=story_hash,
+                    story_bytes=story_bytes,
                 )
             )
         return records, issues
@@ -694,6 +734,8 @@ def _record_values(record: CatalogRecord) -> tuple[object, ...]:
         record.source,
         int(record.valid),
         record.invalid_reason,
+        record.story_sha256,
+        record.story_bytes,
     )
 
 
@@ -716,7 +758,13 @@ def _record_from_row(row: sqlite3.Row) -> CatalogRecord:
         source=cast(CatalogSource, row["source"]),
         valid=bool(row["valid"]),
         invalid_reason=row["invalid_reason"],
+        story_sha256=row["story_sha256"],
+        story_bytes=row["story_bytes"],
     )
+
+
+def _record_artifact_root(record: CatalogRecord, media_root: Path) -> Path:
+    return record.metadata_path.parent if record.source == "sidecar" else media_root
 
 
 def _checked_directory(path: Path, label: str) -> Path:

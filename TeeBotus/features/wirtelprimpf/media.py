@@ -7,12 +7,13 @@ import stat
 import tempfile
 import warnings
 from dataclasses import dataclass
+from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from TeeBotus.adapters.telegram import split_telegram_message
 from TeeBotus.features.wirtelprimpf.config import WirtelprimpfConfig
-from TeeBotus.features.wirtelprimpf.models import GeneratorArtifact, GeneratorResult
+from TeeBotus.features.wirtelprimpf.models import CatalogRecord, GeneratorArtifact, GeneratorResult
 from TeeBotus.runtime.actions import OutgoingAction, SendAttachment, SendPhoto, SendText
 
 
@@ -34,6 +35,7 @@ _SUFFIX_BY_FORMAT = {
 }
 _MAX_IMAGE_PIXELS = 40_000_000
 _MAX_SOURCE_BYTES = 50_000_000
+_MAX_STORY_PART_BYTES = 16 * 1_048_576
 _MAX_TELEGRAM_DIMENSION_SUM = 10_000
 _MAX_TELEGRAM_ASPECT_RATIO = 20.0
 _PUBLISH_WARNING = (
@@ -62,6 +64,65 @@ class PreparedPhoto:
                 parent.rmdir()
             except OSError:
                 pass
+
+
+def build_digest_markdown(
+    records: Sequence[CatalogRecord],
+    local_date: date,
+    *,
+    timezone_name: str = "Europe/Berlin",
+    story_parts: Sequence[str] | None = None,
+) -> bytes:
+    if not isinstance(local_date, date) or isinstance(local_date, datetime):
+        raise ValueError("digest local_date must be a date")
+    if not isinstance(timezone_name, str) or not timezone_name:
+        raise ValueError("digest timezone must be non-empty")
+    selected: dict[str, CatalogRecord] = {}
+    for record in sorted(records, key=lambda item: (item.created_at_utc, item.generation_id)):
+        if not isinstance(record, CatalogRecord) or record.operation != "story" or not record.valid:
+            continue
+        selected.setdefault(record.generation_id, record)
+    if story_parts is None:
+        parts = [_read_digest_story_part(record) for record in selected.values()]
+    else:
+        if len(story_parts) != len(selected) or any(not isinstance(part, str) for part in story_parts):
+            raise ValueError("digest story parts do not match records")
+        parts = list(story_parts)
+    header = (
+        f"# Wirtelprimpf-Story {local_date.isoformat()}\n\n"
+        f"Datum: {local_date.isoformat()}\n\n"
+        f"Zeitzone: {timezone_name}\n"
+    )
+    body = "\n\n".join(part.strip() for part in parts if part.strip())
+    suffix = f"\n\n{body}" if body else ""
+    return f"{header}{suffix}\n".encode("utf-8")
+
+
+def _read_digest_story_part(record: CatalogRecord) -> str:
+    if record.story_part_path is None:
+        raise ValueError("digest story record has no story part")
+    path = record.story_part_path.absolute()
+    try:
+        file_stat = path.lstat()
+        if (
+            stat.S_ISLNK(file_stat.st_mode)
+            or not stat.S_ISREG(file_stat.st_mode)
+            or file_stat.st_nlink != 1
+            or file_stat.st_size > _MAX_STORY_PART_BYTES
+            or path.resolve(strict=True) != path
+        ):
+            raise ValueError("digest story part is unsafe")
+        descriptor = _open_unchanged_regular_file(path, file_stat)
+        with os.fdopen(descriptor, "rb", closefd=True) as handle:
+            data = handle.read(_MAX_STORY_PART_BYTES + 1)
+    except OSError as exc:
+        raise ValueError("digest story part is unavailable") from exc
+    if len(data) > _MAX_STORY_PART_BYTES:
+        raise ValueError("digest story part is too large")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("digest story part is not UTF-8") from exc
 
 
 def prepare_photo_delivery(path: Path, *, max_bytes: int) -> PreparedPhoto:

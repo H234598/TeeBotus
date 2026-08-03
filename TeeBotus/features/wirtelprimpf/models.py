@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import math
 import re
+from hashlib import sha256
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Mapping, TypeAlias, cast
 from uuid import UUID
@@ -639,6 +640,8 @@ class CatalogRecord:
     source: CatalogSource
     valid: bool
     invalid_reason: str = ""
+    story_sha256: str | None = None
+    story_bytes: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -647,6 +650,33 @@ class StoryVolume:
     title: str
     full_story_path: Path | None
     artifact_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class DigestJobKey:
+    account_id: str
+    local_date: date
+    subscription_version: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.account_id, str) or not self.account_id:
+            raise WirtelprimpfJobModelError("digest account_id must be non-empty")
+        if not isinstance(self.local_date, date) or isinstance(self.local_date, datetime):
+            raise WirtelprimpfJobModelError("digest local_date must be a date")
+        if (
+            isinstance(self.subscription_version, bool)
+            or not isinstance(self.subscription_version, int)
+            or self.subscription_version < 1
+        ):
+            raise WirtelprimpfJobModelError("digest subscription_version must be positive")
+
+    @property
+    def job_id(self) -> str:
+        material = (
+            f"{self.account_id}\0{self.local_date.isoformat()}\0"
+            f"{self.subscription_version}"
+        ).encode("utf-8")
+        return f"digest-{sha256(material).hexdigest()}"
 
 
 class WirtelprimpfJobModelError(ValueError):
@@ -826,6 +856,62 @@ class JobCheckpoint:
             "stage": checked.stage,
             "data": deepcopy(checked.data),
             "updated_at_utc": checked.updated_at_utc,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class DigestCheckpoint:
+    next_image_index: int = 0
+    sent_image_message_ids: tuple[str, ...] = ()
+    story_file_message_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.next_image_index, bool)
+            or not isinstance(self.next_image_index, int)
+            or self.next_image_index < 0
+        ):
+            raise WirtelprimpfJobModelError("digest next_image_index must be non-negative")
+        if len(self.sent_image_message_ids) != self.next_image_index or any(
+            not isinstance(message_id, str) or not message_id
+            for message_id in self.sent_image_message_ids
+        ):
+            raise WirtelprimpfJobModelError("digest image checkpoints are inconsistent")
+        if self.story_file_message_id is not None and (
+            not isinstance(self.story_file_message_id, str)
+            or not self.story_file_message_id
+        ):
+            raise WirtelprimpfJobModelError("digest story_file_message_id is invalid")
+
+    @classmethod
+    def from_mapping(cls, value: Mapping[str, object]) -> DigestCheckpoint:
+        if not isinstance(value, Mapping):
+            raise WirtelprimpfJobModelError("digest checkpoint must be an object")
+        _job_exact_fields(
+            value,
+            frozenset(
+                {
+                    "next_image_index",
+                    "sent_image_message_ids",
+                    "story_file_message_id",
+                }
+            ),
+            "digest checkpoint",
+        )
+        raw_ids = value["sent_image_message_ids"]
+        if not isinstance(raw_ids, list):
+            raise WirtelprimpfJobModelError("digest sent_image_message_ids must be an array")
+        return cls(
+            next_image_index=cast(int, value["next_image_index"]),
+            sent_image_message_ids=tuple(cast(list[str], raw_ids)),
+            story_file_message_id=cast(str | None, value["story_file_message_id"]),
+        )
+
+    def to_mapping(self) -> dict[str, object]:
+        return {
+            "next_image_index": self.next_image_index,
+            "sent_image_message_ids": list(self.sent_image_message_ids),
+            "story_file_message_id": self.story_file_message_id,
         }
 
 
