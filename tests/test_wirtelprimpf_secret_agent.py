@@ -824,6 +824,51 @@ def test_delete_message_not_found_is_success(tmp_path: Path) -> None:
     assert harness.job_store.get(job.job_id).status == "completed"
 
 
+def test_delete_payload_must_match_job_envelope(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    now = harness.clock.current
+    inner = DeleteMessageJob(
+        job_id="inner-delete-101",
+        account_id=harness.account_id,
+        route={
+            "channel": "telegram",
+            "chat_id": "123",
+            "chat_type": "private",
+            "adapter_slot": 1,
+        },
+        message_id="101",
+        due_at_utc=now.isoformat(),
+        attempts=0,
+        last_error_class=None,
+    )
+    outer = WirtelprimpfJob(
+        job_id="outer-delete-101",
+        idempotency_key="mismatched-delete-envelope",
+        kind="delete",
+        created_at_utc=now.isoformat(),
+        due_at_utc=inner.due_at_utc,
+        max_attempts=100,
+        payload=inner.to_mapping(),
+    )
+    admission = harness.job_store.try_admit(
+        job_id=outer.job_id,
+        idempotency_key=outer.idempotency_key,
+        capacity=1,
+        kind="delete",
+        payload=outer.payload,
+        now=now,
+    )
+    assert admission.status == "admitted"
+    harness.job_store.finalize_admission(outer)
+    api = SecretTelegramAPI()
+
+    cycle = _delete_runner(harness, api).run_once(now=now)
+
+    assert cycle.status == "failed"
+    assert harness.job_store.get(outer.job_id).status == "failed"
+    assert api.deleted == []
+
+
 def test_delete_429_uses_exact_retry_after_from_call_return(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
