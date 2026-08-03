@@ -45,6 +45,12 @@ class GeneratorClientLike(Protocol):
     def run(self, request: GeneratorRequest, job_dir: Path) -> GeneratorResult: ...
 
 
+class CatalogLike(Protocol):
+    def upsert_metadata(self, metadata_path: Path) -> object: ...
+
+    def rebuild(self) -> object: ...
+
+
 DeliveryHandler = Callable[[WirtelprimpfJob, GeneratorResult], None]
 
 
@@ -61,6 +67,7 @@ class WirtelprimpfJobRunner:
         lease_seconds: int = 120,
         tick_seconds: float = _MAX_TICK_SECONDS,
         delivery_handler: DeliveryHandler | None = None,
+        catalog: CatalogLike | None = None,
         telegram_api: Any | None = None,
         message_tracker: Any | None = None,
     ) -> None:
@@ -77,6 +84,7 @@ class WirtelprimpfJobRunner:
         self.lease_seconds = lease_seconds
         self.tick_seconds = min(float(tick_seconds), _MAX_TICK_SECONDS)
         self.delivery_handler = delivery_handler
+        self.catalog = catalog
         self.telegram_api = telegram_api
         self.message_tracker = message_tracker
         self.worker_dir = self.job_store.runtime_dir / "workers" / f"slot-{slot}"
@@ -86,6 +94,7 @@ class WirtelprimpfJobRunner:
         self._lifecycle_lock = threading.RLock()
         self._worker_thread: threading.Thread | None = None
         self._worker_lock_handle: Any | None = None
+        self._catalog_rebuild_pending = False
 
     @property
     def worker_thread(self) -> threading.Thread | None:
@@ -136,6 +145,7 @@ class WirtelprimpfJobRunner:
 
     def run_once(self, now: datetime | None = None) -> WorkerCycleResult:
         cycle_now = _aware_utc(now or datetime.now(timezone.utc))
+        self._rebuild_catalog_if_pending()
         recovered = self.job_store.recover_expired_leases(cycle_now)
         job = self.job_store.claim_next(
             worker_id=self.worker_id,
@@ -149,9 +159,21 @@ class WirtelprimpfJobRunner:
             result = self.generator_client.recover(request, Path(job.job_dir))
             if result is None:
                 result = self.generator_client.run(request, Path(job.job_dir))
+            checkpoint_data: dict[str, Any] = {"result": result.to_mapping()}
+            if self.catalog is not None:
+                try:
+                    self.catalog.upsert_metadata(_metadata_path_for_result(result))
+                except Exception as exc:  # noqa: BLE001 - catalog is rebuildable; delivery must continue.
+                    LOGGER.error(
+                        "Wirtelprimpf catalog update failed error_type=%s",
+                        type(exc).__name__,
+                    )
+                    self._catalog_rebuild_pending = True
+                    checkpoint_data["health_warnings"] = ["catalog_update_failed"]
+                    checkpoint_data["catalog_rebuild_required"] = True
             checkpoint = JobCheckpoint(
                 stage="result_validated",
-                data={"result": result.to_mapping()},
+                data=checkpoint_data,
                 updated_at_utc=cycle_now.isoformat(),
             )
             self.job_store.checkpoint(job.job_id, checkpoint)
@@ -214,7 +236,7 @@ class WirtelprimpfJobRunner:
                     result = WorkerCycleResult(status="idle")
                 if self._stop_event.is_set():
                     break
-                if result.status != "idle":
+                if result.status != "idle" and not self._catalog_rebuild_pending:
                     continue
                 with self._condition:
                     self._condition.wait_for(self._stop_event.is_set, timeout=self.tick_seconds)
@@ -275,11 +297,39 @@ class WirtelprimpfJobRunner:
             except Exception as exc:  # noqa: BLE001 - bounded stop must still return.
                 LOGGER.error("Wirtelprimpf generator cancellation failed error_type=%s", type(exc).__name__)
 
+    def _rebuild_catalog_if_pending(self) -> None:
+        if not self._catalog_rebuild_pending or self.catalog is None:
+            return
+        try:
+            self.catalog.rebuild()
+        except Exception as exc:  # noqa: BLE001 - retry on a later bounded worker tick.
+            LOGGER.error(
+                "Wirtelprimpf catalog rebuild failed error_type=%s",
+                type(exc).__name__,
+            )
+            return
+        self._catalog_rebuild_pending = False
+
 
 def _required_request(job: WirtelprimpfJob) -> GeneratorRequest:
     if job.kind != "generation" or job.request is None or not job.job_dir:
         raise GeneratorContractError("job has no supported generator request")
     return GeneratorRequest.from_mapping(job.request.to_mapping())
+
+
+def _metadata_path_for_result(result: GeneratorResult) -> Path:
+    images = [Path(artifact.local_path) for artifact in result.artifacts if artifact.kind == "image"]
+    if len(images) != 1:
+        raise ValueError("generator result must contain exactly one catalog image")
+    image = images[0]
+    if not image.is_absolute() or ".." in image.parts:
+        raise ValueError("catalog image path must be absolute and normalized")
+    try:
+        if image.is_symlink() or image.resolve(strict=True) != image:
+            raise ValueError("catalog image path must be a real file")
+    except OSError as exc:
+        raise ValueError("catalog image path must exist") from exc
+    return image.with_name(f"{image.stem}.meta.json")
 
 
 def _aware_utc(value: datetime) -> datetime:

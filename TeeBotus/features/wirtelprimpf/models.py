@@ -5,6 +5,7 @@ import re
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Literal, Mapping, TypeAlias, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -600,6 +601,52 @@ class GeneratorCapabilities:
             "metadata_schema_versions": list(self.metadata_schema_versions),
             "modes": list(self.modes),
         }
+
+
+CatalogOperation: TypeAlias = Literal["classic", "story", "secret_agent"]
+CatalogSource: TypeAlias = Literal["sidecar", "legacy"]
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogIssue:
+    path: Path
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogRebuildResult:
+    indexed: int
+    invalid: int
+    skipped: int
+    issues: tuple[CatalogIssue, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogRecord:
+    generation_id: str
+    request_id: str
+    created_at_utc: datetime
+    operation: CatalogOperation
+    cat_identity: str | None
+    story_volume: int | None
+    metadata_path: Path
+    image_path: Path | None
+    story_part_path: Path | None
+    full_story_path: Path | None
+    image_sha256: str | None
+    image_bytes: int | None
+    repo_tracked: bool
+    source: CatalogSource
+    valid: bool
+    invalid_reason: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class StoryVolume:
+    volume: int
+    title: str
+    full_story_path: Path | None
+    artifact_count: int
 
 
 class WirtelprimpfJobModelError(ValueError):
