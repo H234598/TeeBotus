@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import math
 import re
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Literal, Mapping, TypeAlias, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -599,3 +600,438 @@ class GeneratorCapabilities:
             "metadata_schema_versions": list(self.metadata_schema_versions),
             "modes": list(self.modes),
         }
+
+
+class WirtelprimpfJobModelError(ValueError):
+    """Raised when persisted Wirtelprimpf job data violates schema 1."""
+
+
+class WirtelprimpfJobStateError(RuntimeError):
+    """Raised when a job status transition is not allowed."""
+
+
+JobStatus: TypeAlias = Literal[
+    "admitting",
+    "queued",
+    "running",
+    "retry_wait",
+    "delivering",
+    "completed",
+    "failed",
+    "cancelled",
+]
+JobAdmissionStatus: TypeAlias = Literal["admitted", "duplicate", "full"]
+WorkerCycleStatus: TypeAlias = Literal["idle", "delivering", "completed", "retry_wait", "failed"]
+
+JOB_STATUSES = frozenset(
+    {
+        "admitting",
+        "queued",
+        "running",
+        "retry_wait",
+        "delivering",
+        "completed",
+        "failed",
+        "cancelled",
+    }
+)
+JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
+JOB_ACTIVE_STATUSES = JOB_STATUSES - JOB_TERMINAL_STATUSES
+JOB_ALLOWED_TRANSITIONS: dict[JobStatus, frozenset[JobStatus]] = {
+    "admitting": frozenset({"queued", "cancelled"}),
+    "queued": frozenset({"running", "cancelled"}),
+    "running": frozenset({"queued", "retry_wait", "delivering", "completed", "failed", "cancelled"}),
+    "retry_wait": frozenset({"running", "cancelled"}),
+    "delivering": frozenset({"queued", "retry_wait", "completed", "failed", "cancelled"}),
+    "completed": frozenset(),
+    "failed": frozenset(),
+    "cancelled": frozenset(),
+}
+_JOB_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@+-]{0,255}")
+
+
+def job_utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _job_exact_fields(value: Mapping[str, object], fields: frozenset[str], label: str) -> None:
+    unknown = sorted(set(value) - fields)
+    if unknown:
+        raise WirtelprimpfJobModelError(f"unknown {label} fields: {', '.join(unknown)}")
+    missing = sorted(fields - set(value))
+    if missing:
+        raise WirtelprimpfJobModelError(f"missing {label} fields: {', '.join(missing)}")
+
+
+def _job_string(value: object, field_name: str, *, allow_empty: bool = False) -> str:
+    if not isinstance(value, str) or (not allow_empty and not value):
+        requirement = "a string" if allow_empty else "a non-empty string"
+        raise WirtelprimpfJobModelError(f"{field_name} must be {requirement}")
+    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in value):
+        raise WirtelprimpfJobModelError(f"{field_name} contains control characters")
+    return value
+
+
+def _job_token(value: object, field_name: str) -> str:
+    candidate = _job_string(value, field_name)
+    if _JOB_TOKEN_RE.fullmatch(candidate) is None:
+        raise WirtelprimpfJobModelError(f"{field_name} must be a plain safe token")
+    return candidate
+
+
+def _job_datetime(value: object, field_name: str, *, optional: bool = False) -> str | None:
+    if value is None and optional:
+        return None
+    candidate = _job_string(value, field_name)
+    try:
+        parsed = datetime.fromisoformat(candidate.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise WirtelprimpfJobModelError(f"{field_name} must be an ISO-8601 timestamp") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise WirtelprimpfJobModelError(f"{field_name} must include a UTC offset")
+    return candidate
+
+
+def _job_json_value(value: object, field_name: str, *, depth: int = 0) -> Any:
+    if depth > 32:
+        raise WirtelprimpfJobModelError(f"{field_name} exceeds maximum nesting depth")
+    if value is None or isinstance(value, (str, bool, int)):
+        return deepcopy(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise WirtelprimpfJobModelError(f"{field_name} contains a non-finite number")
+        return value
+    if isinstance(value, list):
+        return [_job_json_value(item, field_name, depth=depth + 1) for item in value]
+    if isinstance(value, tuple):
+        return [_job_json_value(item, field_name, depth=depth + 1) for item in value]
+    if isinstance(value, Mapping):
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise WirtelprimpfJobModelError(f"{field_name} keys must be strings")
+            result[key] = _job_json_value(item, field_name, depth=depth + 1)
+        return result
+    raise WirtelprimpfJobModelError(f"{field_name} must contain JSON values, never binary data")
+
+
+@dataclass(frozen=True, slots=True)
+class JobStatusEvent:
+    status: JobStatus
+    at_utc: str
+    reason: str = ""
+
+    @classmethod
+    def from_mapping(cls, value: Mapping[str, object]) -> JobStatusEvent:
+        if not isinstance(value, Mapping):
+            raise WirtelprimpfJobModelError("job history event must be an object")
+        _job_exact_fields(value, frozenset({"status", "at_utc", "reason"}), "job history event")
+        raw_status = value["status"]
+        if not isinstance(raw_status, str) or raw_status not in JOB_STATUSES:
+            raise WirtelprimpfJobModelError(f"unsupported job status: {raw_status!r}")
+        at_utc = _job_datetime(value["at_utc"], "job history event at_utc")
+        assert at_utc is not None
+        return cls(
+            status=cast(JobStatus, raw_status),
+            at_utc=at_utc,
+            reason=_job_string(value["reason"], "job history event reason", allow_empty=True),
+        )
+
+    def to_mapping(self) -> dict[str, object]:
+        return {
+            "status": self.status,
+            "at_utc": self.at_utc,
+            "reason": self.reason,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class JobCheckpoint:
+    stage: str
+    data: dict[str, Any]
+    updated_at_utc: str
+
+    @classmethod
+    def from_mapping(cls, value: Mapping[str, object]) -> JobCheckpoint:
+        if not isinstance(value, Mapping):
+            raise WirtelprimpfJobModelError("job checkpoint must be an object")
+        _job_exact_fields(value, frozenset({"stage", "data", "updated_at_utc"}), "job checkpoint")
+        raw_data = value["data"]
+        if not isinstance(raw_data, Mapping):
+            raise WirtelprimpfJobModelError("job checkpoint data must be an object")
+        updated_at_utc = _job_datetime(value["updated_at_utc"], "job checkpoint updated_at_utc")
+        assert updated_at_utc is not None
+        return cls(
+            stage=_job_token(value["stage"], "job checkpoint stage"),
+            data=cast(dict[str, Any], _job_json_value(raw_data, "job checkpoint data")),
+            updated_at_utc=updated_at_utc,
+        )
+
+    def to_mapping(self) -> dict[str, object]:
+        checked = JobCheckpoint.from_mapping(
+            {
+                "stage": self.stage,
+                "data": self.data,
+                "updated_at_utc": self.updated_at_utc,
+            }
+        )
+        return {
+            "stage": checked.stage,
+            "data": deepcopy(checked.data),
+            "updated_at_utc": checked.updated_at_utc,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class JobError:
+    kind: str
+    message: str
+    retryable: bool
+    retry_after_seconds: int | None = None
+
+    @classmethod
+    def from_mapping(cls, value: Mapping[str, object]) -> JobError:
+        if not isinstance(value, Mapping):
+            raise WirtelprimpfJobModelError("job error must be an object")
+        _job_exact_fields(
+            value,
+            frozenset({"kind", "message", "retryable", "retry_after_seconds"}),
+            "job error",
+        )
+        retryable = value["retryable"]
+        if not isinstance(retryable, bool):
+            raise WirtelprimpfJobModelError("job error retryable must be a boolean")
+        retry_after = value["retry_after_seconds"]
+        if retry_after is not None and (
+            isinstance(retry_after, bool) or not isinstance(retry_after, int) or retry_after < 0
+        ):
+            raise WirtelprimpfJobModelError("job error retry_after_seconds must be non-negative or null")
+        return cls(
+            kind=_job_token(value["kind"], "job error kind"),
+            message=_job_string(value["message"], "job error message", allow_empty=True),
+            retryable=retryable,
+            retry_after_seconds=retry_after,
+        )
+
+    def to_mapping(self) -> dict[str, object]:
+        checked = JobError.from_mapping(
+            {
+                "kind": self.kind,
+                "message": self.message,
+                "retryable": self.retryable,
+                "retry_after_seconds": self.retry_after_seconds,
+            }
+        )
+        return {
+            "kind": checked.kind,
+            "message": checked.message,
+            "retryable": checked.retryable,
+            "retry_after_seconds": checked.retry_after_seconds,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class WirtelprimpfJob:
+    job_id: str
+    idempotency_key: str
+    kind: str = "generation"
+    request: GeneratorRequest | None = None
+    job_dir: str = ""
+    created_at_utc: str = field(default_factory=job_utc_now)
+    due_at_utc: str | None = None
+    max_attempts: int = 3
+    payload: dict[str, Any] = field(default_factory=dict)
+    status: JobStatus = "queued"
+    attempts: int = 0
+    available_at_utc: str | None = None
+    lease_owner: str | None = None
+    lease_expires_at_utc: str | None = None
+    checkpoint: JobCheckpoint | None = None
+    last_error: JobError | None = None
+    history: tuple[JobStatusEvent, ...] = ()
+    sequence: int = 0
+
+    @classmethod
+    def from_mapping(cls, value: Mapping[str, object]) -> WirtelprimpfJob:
+        if not isinstance(value, Mapping):
+            raise WirtelprimpfJobModelError("job must be an object")
+        fields = frozenset(
+            {
+                "job_id",
+                "idempotency_key",
+                "kind",
+                "request",
+                "job_dir",
+                "created_at_utc",
+                "due_at_utc",
+                "max_attempts",
+                "payload",
+                "status",
+                "attempts",
+                "available_at_utc",
+                "lease_owner",
+                "lease_expires_at_utc",
+                "checkpoint",
+                "last_error",
+                "history",
+                "sequence",
+            }
+        )
+        _job_exact_fields(value, fields, "job")
+        raw_status = value["status"]
+        if not isinstance(raw_status, str) or raw_status not in JOB_STATUSES:
+            raise WirtelprimpfJobModelError(f"unsupported job status: {raw_status!r}")
+        request_value = value["request"]
+        if request_value is not None and not isinstance(request_value, Mapping):
+            raise WirtelprimpfJobModelError("job request must be an object or null")
+        checkpoint_value = value["checkpoint"]
+        if checkpoint_value is not None and not isinstance(checkpoint_value, Mapping):
+            raise WirtelprimpfJobModelError("job checkpoint must be an object or null")
+        error_value = value["last_error"]
+        if error_value is not None and not isinstance(error_value, Mapping):
+            raise WirtelprimpfJobModelError("job last_error must be an object or null")
+        raw_history = value["history"]
+        if not isinstance(raw_history, list):
+            raise WirtelprimpfJobModelError("job history must be an array")
+        history = tuple(JobStatusEvent.from_mapping(item) for item in raw_history)
+        _validate_job_history(history, cast(JobStatus, raw_status))
+        max_attempts = value["max_attempts"]
+        attempts = value["attempts"]
+        sequence = value["sequence"]
+        if isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or max_attempts < 1:
+            raise WirtelprimpfJobModelError("job max_attempts must be a positive integer")
+        if isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 0:
+            raise WirtelprimpfJobModelError("job attempts must be a non-negative integer")
+        if attempts > max_attempts:
+            raise WirtelprimpfJobModelError("job attempts exceeds max_attempts")
+        if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 0:
+            raise WirtelprimpfJobModelError("job sequence must be a non-negative integer")
+        raw_payload = value["payload"]
+        if not isinstance(raw_payload, Mapping):
+            raise WirtelprimpfJobModelError("job payload must be an object")
+        created_at_utc = _job_datetime(value["created_at_utc"], "job created_at_utc")
+        assert created_at_utc is not None
+        lease_owner = value["lease_owner"]
+        if lease_owner is not None:
+            lease_owner = _job_token(lease_owner, "job lease_owner")
+        lease_expires_at_utc = _job_datetime(
+            value["lease_expires_at_utc"],
+            "job lease_expires_at_utc",
+            optional=True,
+        )
+        if (lease_owner is None) != (lease_expires_at_utc is None):
+            raise WirtelprimpfJobModelError("job lease owner and expiry must be set together")
+        if raw_status in {"running", "delivering"} and lease_owner is None:
+            raise WirtelprimpfJobModelError("running or delivering job must hold a lease")
+        if raw_status not in {"running", "delivering"} and lease_owner is not None:
+            raise WirtelprimpfJobModelError("non-running job must not hold a lease")
+        available_at_utc = _job_datetime(
+            value["available_at_utc"],
+            "job available_at_utc",
+            optional=True,
+        )
+        if raw_status == "retry_wait" and available_at_utc is None:
+            raise WirtelprimpfJobModelError("retry_wait job must have available_at_utc")
+        if raw_status != "retry_wait" and available_at_utc is not None:
+            raise WirtelprimpfJobModelError("only retry_wait job may have available_at_utc")
+        try:
+            request = None if request_value is None else GeneratorRequest.from_mapping(request_value)
+        except GeneratorModelError as exc:
+            raise WirtelprimpfJobModelError(f"job request violates generator schema: {exc}") from exc
+        return cls(
+            job_id=_job_token(value["job_id"], "job_id"),
+            idempotency_key=_job_string(value["idempotency_key"], "job idempotency_key"),
+            kind=_job_token(value["kind"], "job kind"),
+            request=request,
+            job_dir=_job_string(value["job_dir"], "job job_dir", allow_empty=True),
+            created_at_utc=created_at_utc,
+            due_at_utc=_job_datetime(value["due_at_utc"], "job due_at_utc", optional=True),
+            max_attempts=max_attempts,
+            payload=cast(dict[str, Any], _job_json_value(raw_payload, "job payload")),
+            status=cast(JobStatus, raw_status),
+            attempts=attempts,
+            available_at_utc=available_at_utc,
+            lease_owner=lease_owner,
+            lease_expires_at_utc=lease_expires_at_utc,
+            checkpoint=None if checkpoint_value is None else JobCheckpoint.from_mapping(checkpoint_value),
+            last_error=None if error_value is None else JobError.from_mapping(error_value),
+            history=history,
+            sequence=sequence,
+        )
+
+    def to_mapping(self) -> dict[str, object]:
+        raw: dict[str, object] = {
+            "job_id": self.job_id,
+            "idempotency_key": self.idempotency_key,
+            "kind": self.kind,
+            "request": None if self.request is None else self.request.to_mapping(),
+            "job_dir": self.job_dir,
+            "created_at_utc": self.created_at_utc,
+            "due_at_utc": self.due_at_utc,
+            "max_attempts": self.max_attempts,
+            "payload": self.payload,
+            "status": self.status,
+            "attempts": self.attempts,
+            "available_at_utc": self.available_at_utc,
+            "lease_owner": self.lease_owner,
+            "lease_expires_at_utc": self.lease_expires_at_utc,
+            "checkpoint": None if self.checkpoint is None else self.checkpoint.to_mapping(),
+            "last_error": None if self.last_error is None else self.last_error.to_mapping(),
+            "history": [event.to_mapping() for event in self.history],
+            "sequence": self.sequence,
+        }
+        checked = WirtelprimpfJob.from_mapping(raw)
+        return {
+            "job_id": checked.job_id,
+            "idempotency_key": checked.idempotency_key,
+            "kind": checked.kind,
+            "request": None if checked.request is None else checked.request.to_mapping(),
+            "job_dir": checked.job_dir,
+            "created_at_utc": checked.created_at_utc,
+            "due_at_utc": checked.due_at_utc,
+            "max_attempts": checked.max_attempts,
+            "payload": deepcopy(checked.payload),
+            "status": checked.status,
+            "attempts": checked.attempts,
+            "available_at_utc": checked.available_at_utc,
+            "lease_owner": checked.lease_owner,
+            "lease_expires_at_utc": checked.lease_expires_at_utc,
+            "checkpoint": None if checked.checkpoint is None else checked.checkpoint.to_mapping(),
+            "last_error": None if checked.last_error is None else checked.last_error.to_mapping(),
+            "history": [event.to_mapping() for event in checked.history],
+            "sequence": checked.sequence,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class JobAdmission:
+    status: JobAdmissionStatus
+    job_id: str | None = None
+    existing_job_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class WorkerCycleResult:
+    status: WorkerCycleStatus
+    job_id: str | None = None
+    recovered_job_ids: tuple[str, ...] = ()
+
+
+def _validate_job_history(history: tuple[JobStatusEvent, ...], status: JobStatus) -> None:
+    if not history:
+        if status != "queued":
+            raise WirtelprimpfJobModelError("only a fresh queued job may omit status history")
+        return
+    if history[0].status != "admitting" or history[-1].status != status:
+        raise WirtelprimpfJobModelError("job history endpoints do not match status lifecycle")
+    previous_at: datetime | None = None
+    for previous, current in zip(history, history[1:]):
+        if current.status not in JOB_ALLOWED_TRANSITIONS[previous.status]:
+            raise WirtelprimpfJobModelError(
+                f"job history contains invalid transition {previous.status} -> {current.status}"
+            )
+    for event in history:
+        event_at = datetime.fromisoformat(event.at_utc.replace("Z", "+00:00"))
+        if previous_at is not None and event_at < previous_at:
+            raise WirtelprimpfJobModelError("job history timestamps must be monotone")
+        previous_at = event_at

@@ -1,13 +1,49 @@
 from __future__ import annotations
 
+import os
+import re
+import stat
+import threading
 from collections.abc import Mapping
+from contextlib import contextmanager
 from copy import deepcopy
-from typing import Callable, TypeVar, cast
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterator, TypeVar, cast
 
-from TeeBotus.features.wirtelprimpf.models import WirtelprimpfAccountState, WirtelprimpfStateError
-from TeeBotus.runtime.accounts import AccountStore
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - TeeBotus production targets Linux.
+    fcntl = None  # type: ignore[assignment]
+
+from TeeBotus.features.wirtelprimpf.models import (
+    JOB_ACTIVE_STATUSES,
+    JobAdmission,
+    JobCheckpoint,
+    JobError,
+    JobStatus,
+    JobStatusEvent,
+    WirtelprimpfAccountState,
+    WirtelprimpfJob,
+    WirtelprimpfJobModelError,
+    WirtelprimpfJobStateError,
+    WirtelprimpfStateError,
+    job_utc_now,
+)
+from TeeBotus.runtime.accounts import AccountStore, AccountStoreError, EncryptedJsonVault, InstanceSecretProvider
 
 WIRTELPRIMPF_STATE_KEY = "wirtelprimpf"
+WIRTELPRIMPF_JOB_STORE_PURPOSE = "wirtelprimpf-job-store-v1"
+WIRTELPRIMPF_JOB_SCHEMA_VERSION = 1
+_JOBS_FILENAME = "jobs.json"
+_JOBS_LOCK_FILENAME = "jobs.lock"
+_MAINTENANCE_KINDS = frozenset({"delete", "digest"})
+_MAX_MAINTENANCE_STREAK = 2
+_JOB_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@+-]{0,255}")
+
+_JOB_STORE_LOCKS_GUARD = threading.Lock()
+_JOB_STORE_LOCKS: dict[str, threading.RLock] = {}
 
 MutationResult = TypeVar("MutationResult")
 
@@ -21,7 +57,9 @@ class WirtelprimpfAccountStateStore:
     def read(self, account_id: str) -> WirtelprimpfAccountState:
         agent_state = self.account_store.read_agent_state(account_id)
         raw_state = agent_state.get(WIRTELPRIMPF_STATE_KEY)
-        parsed_state = WirtelprimpfAccountState.from_mapping(raw_state)
+        parsed_state = WirtelprimpfAccountState.from_mapping(
+            cast(Mapping[str, Any] | None, raw_state)
+        )
         if isinstance(raw_state, Mapping) and dict(raw_state) == parsed_state.to_mapping():
             return parsed_state
         return self.mutate(account_id, lambda state: (state, state))
@@ -37,7 +75,9 @@ class WirtelprimpfAccountStateStore:
         mutator: Callable[[WirtelprimpfAccountState], tuple[WirtelprimpfAccountState, MutationResult]],
     ) -> MutationResult:
         def mutate_agent_state(agent_state: dict[str, object]) -> tuple[dict[str, object], MutationResult]:
-            current = WirtelprimpfAccountState.from_mapping(agent_state.get(WIRTELPRIMPF_STATE_KEY))
+            current = WirtelprimpfAccountState.from_mapping(
+                cast(Mapping[str, Any] | None, agent_state.get(WIRTELPRIMPF_STATE_KEY))
+            )
             result = mutator(current)
             if not isinstance(result, tuple) or len(result) != 2 or not isinstance(result[0], WirtelprimpfAccountState):
                 raise WirtelprimpfStateError(
@@ -50,3 +90,499 @@ class WirtelprimpfAccountStateStore:
             return updated_agent_state, domain_value
 
         return cast(MutationResult, self.account_store.mutate_agent_state(account_id, mutate_agent_state))
+
+
+class WirtelprimpfJobStore:
+    """Encrypted, process-atomic schema-1 job queue for one bot instance."""
+
+    def __init__(
+        self,
+        runtime_dir: Path,
+        *,
+        instance_name: str,
+        secret_provider: InstanceSecretProvider,
+        retry_base_seconds: int = 30,
+    ) -> None:
+        if not instance_name or any(ord(char) < 0x20 or ord(char) == 0x7F for char in instance_name):
+            raise WirtelprimpfJobModelError("instance_name must be a non-empty safe string")
+        if (
+            isinstance(retry_base_seconds, bool)
+            or not isinstance(retry_base_seconds, int)
+            or retry_base_seconds < 1
+        ):
+            raise WirtelprimpfJobModelError("retry_base_seconds must be a positive integer")
+        self.runtime_dir = Path(runtime_dir).expanduser().absolute()
+        self.instance_name = instance_name
+        self.retry_base_seconds = retry_base_seconds
+        _ensure_private_directory(self.runtime_dir)
+        self.jobs_path = self.runtime_dir / _JOBS_FILENAME
+        self.lock_path = self.runtime_dir / _JOBS_LOCK_FILENAME
+        self._vault = EncryptedJsonVault(
+            instance_name=instance_name,
+            provider=secret_provider,
+            purpose=WIRTELPRIMPF_JOB_STORE_PURPOSE,
+            root=self.runtime_dir,
+        )
+
+    @classmethod
+    def from_context(cls, context: Any) -> WirtelprimpfJobStore:
+        secret_provider = getattr(context.account_store, "secret_provider", None)
+        if secret_provider is None:
+            raise AccountStoreError("Wirtelprimpf job store requires an instance secret provider")
+        return cls(
+            Path(context.instance_dir) / "data" / "runtime" / "wirtelprimpf",
+            instance_name=str(context.instance_name),
+            secret_provider=secret_provider,
+        )
+
+    def try_admit(self, *, job_id: str, idempotency_key: str, capacity: int) -> JobAdmission:
+        validated_id = _validate_admission_token(job_id, "job_id")
+        validated_key = _validate_idempotency_key(idempotency_key)
+        if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity < 0:
+            raise WirtelprimpfJobModelError("job capacity must be a non-negative integer")
+        with self._operation_lock():
+            payload = self._read_payload()
+            existing_id = payload["idempotency_index"].get(validated_key)
+            if existing_id is not None:
+                return JobAdmission(status="duplicate", existing_job_id=cast(str, existing_id))
+            if validated_id in payload["jobs"]:
+                raise WirtelprimpfJobStateError(f"job already exists: {validated_id}")
+            active_count = sum(
+                job.status in JOB_ACTIVE_STATUSES for job in self._jobs_from_payload(payload).values()
+            )
+            if active_count >= capacity:
+                return JobAdmission(status="full")
+            timestamp = job_utc_now()
+            sequence = cast(int, payload["next_sequence"])
+            placeholder = WirtelprimpfJob(
+                job_id=validated_id,
+                idempotency_key=validated_key,
+                kind="generation",
+                created_at_utc=timestamp,
+                status="admitting",
+                history=(JobStatusEvent(status="admitting", at_utc=timestamp),),
+                sequence=sequence,
+            )
+            payload["jobs"][validated_id] = placeholder.to_mapping()
+            payload["idempotency_index"][validated_key] = validated_id
+            payload["next_sequence"] = sequence + 1
+            self._write_payload(payload)
+            return JobAdmission(status="admitted", job_id=validated_id)
+
+    def finalize_admission(self, job: WirtelprimpfJob) -> None:
+        checked = _validated_job(job)
+        if checked.status != "queued" or checked.attempts != 0 or checked.history:
+            raise WirtelprimpfJobStateError("finalized job must be a fresh queued job")
+        with self._operation_lock():
+            payload = self._read_payload()
+            jobs = self._jobs_from_payload(payload)
+            current = jobs.get(checked.job_id)
+            if current is None or current.status != "admitting":
+                raise WirtelprimpfJobStateError("job admission is missing or no longer admitting")
+            if current.idempotency_key != checked.idempotency_key:
+                raise WirtelprimpfJobStateError("job admission idempotency key does not match")
+            queued = replace(
+                checked,
+                status="queued",
+                sequence=current.sequence,
+                lease_owner=None,
+                lease_expires_at_utc=None,
+                available_at_utc=None,
+                checkpoint=None,
+                last_error=None,
+                history=current.history
+                + (JobStatusEvent(status="queued", at_utc=job_utc_now(), reason="admission finalized"),),
+            )
+            payload["jobs"][queued.job_id] = queued.to_mapping()
+            self._write_payload(payload)
+
+    def cancel_admission(self, job_id: str, reason: str) -> None:
+        validated_id = _validate_admission_token(job_id, "job_id")
+        safe_reason = _safe_reason(reason)
+        with self._operation_lock():
+            payload = self._read_payload()
+            jobs = self._jobs_from_payload(payload)
+            current = _required_job(jobs, validated_id)
+            cancelled = _transition(
+                current,
+                "cancelled",
+                reason=safe_reason,
+                allowed_from=frozenset({"admitting"}),
+            )
+            payload["jobs"][validated_id] = cancelled.to_mapping()
+            self._write_payload(payload)
+
+    def claim_next(
+        self,
+        *,
+        worker_id: str,
+        now: datetime,
+        lease_seconds: int,
+    ) -> WirtelprimpfJob | None:
+        checked_worker = _validate_admission_token(worker_id, "worker_id")
+        checked_now = _aware_datetime(now, "claim now")
+        if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int) or lease_seconds < 1:
+            raise WirtelprimpfJobModelError("lease_seconds must be a positive integer")
+        with self._operation_lock():
+            payload = self._read_payload()
+            jobs = self._jobs_from_payload(payload)
+            candidates = [job for job in jobs.values() if _job_is_due(job, checked_now)]
+            if not candidates:
+                return None
+            maintenance = sorted(
+                (job for job in candidates if _is_due_maintenance(job, checked_now)),
+                key=lambda job: (_parsed_datetime(job.due_at_utc), job.sequence),
+            )
+            ordinary = sorted(
+                (job for job in candidates if job not in maintenance),
+                key=lambda job: job.sequence,
+            )
+            streak = cast(int, payload["maintenance_claim_streak"])
+            if maintenance and (not ordinary or streak < _MAX_MAINTENANCE_STREAK):
+                selected = maintenance[0]
+                payload["maintenance_claim_streak"] = streak + 1
+            else:
+                selected = ordinary[0]
+                payload["maintenance_claim_streak"] = 0
+            timestamp = checked_now.isoformat()
+            claimed = _transition(
+                selected,
+                "running",
+                at_utc=timestamp,
+                reason=f"claimed by {checked_worker}",
+                allowed_from=frozenset({"queued", "retry_wait"}),
+                attempts=selected.attempts + 1,
+                available_at_utc=None,
+                lease_owner=checked_worker,
+                lease_expires_at_utc=(checked_now + timedelta(seconds=lease_seconds)).isoformat(),
+            )
+            payload["jobs"][selected.job_id] = claimed.to_mapping()
+            self._write_payload(payload)
+            return claimed
+
+    def checkpoint(self, job_id: str, checkpoint: JobCheckpoint) -> None:
+        validated_id = _validate_admission_token(job_id, "job_id")
+        checked_checkpoint = JobCheckpoint.from_mapping(checkpoint.to_mapping())
+        with self._operation_lock():
+            payload = self._read_payload()
+            jobs = self._jobs_from_payload(payload)
+            current = _required_job(jobs, validated_id)
+            if current.status == "running":
+                updated = _transition(
+                    current,
+                    "delivering",
+                    at_utc=checked_checkpoint.updated_at_utc,
+                    reason=checked_checkpoint.stage,
+                    allowed_from=frozenset({"running"}),
+                    checkpoint=checked_checkpoint,
+                )
+            elif current.status == "delivering":
+                updated = replace(current, checkpoint=checked_checkpoint)
+            else:
+                raise WirtelprimpfJobStateError(
+                    f"job checkpoint requires running or delivering status, got {current.status}"
+                )
+            payload["jobs"][validated_id] = updated.to_mapping()
+            self._write_payload(payload)
+
+    def complete(self, job_id: str) -> None:
+        validated_id = _validate_admission_token(job_id, "job_id")
+        with self._operation_lock():
+            payload = self._read_payload()
+            jobs = self._jobs_from_payload(payload)
+            completed = _transition(
+                _required_job(jobs, validated_id),
+                "completed",
+                reason="job completed",
+                allowed_from=frozenset({"running", "delivering"}),
+                lease_owner=None,
+                lease_expires_at_utc=None,
+            )
+            payload["jobs"][validated_id] = completed.to_mapping()
+            self._write_payload(payload)
+
+    def fail_or_retry(self, job_id: str, error: JobError, now: datetime) -> None:
+        validated_id = _validate_admission_token(job_id, "job_id")
+        checked_error = JobError.from_mapping(error.to_mapping())
+        checked_now = _aware_datetime(now, "failure now")
+        with self._operation_lock():
+            payload = self._read_payload()
+            jobs = self._jobs_from_payload(payload)
+            current = _required_job(jobs, validated_id)
+            if current.status not in {"running", "delivering"}:
+                raise WirtelprimpfJobStateError(
+                    f"job failure requires running or delivering status, got {current.status}"
+                )
+            retryable = checked_error.retryable and current.attempts < current.max_attempts
+            if retryable:
+                delay = checked_error.retry_after_seconds
+                if delay is None:
+                    delay = self.retry_base_seconds * (2 ** max(current.attempts - 1, 0))
+                updated = _transition(
+                    current,
+                    "retry_wait",
+                    at_utc=checked_now.isoformat(),
+                    reason=checked_error.kind,
+                    allowed_from=frozenset({"running", "delivering"}),
+                    available_at_utc=(checked_now + timedelta(seconds=delay)).isoformat(),
+                    lease_owner=None,
+                    lease_expires_at_utc=None,
+                    last_error=checked_error,
+                )
+            else:
+                updated = _transition(
+                    current,
+                    "failed",
+                    at_utc=checked_now.isoformat(),
+                    reason=checked_error.kind,
+                    allowed_from=frozenset({"running", "delivering"}),
+                    lease_owner=None,
+                    lease_expires_at_utc=None,
+                    last_error=checked_error,
+                )
+            payload["jobs"][validated_id] = updated.to_mapping()
+            self._write_payload(payload)
+
+    def recover_expired_leases(self, now: datetime) -> tuple[str, ...]:
+        checked_now = _aware_datetime(now, "recovery now")
+        with self._operation_lock():
+            payload = self._read_payload()
+            jobs = self._jobs_from_payload(payload)
+            recovered: list[str] = []
+            for current in sorted(jobs.values(), key=lambda job: job.sequence):
+                if current.status not in {"running", "delivering"}:
+                    continue
+                expires_at = _parsed_datetime(current.lease_expires_at_utc)
+                if expires_at is None or expires_at > checked_now:
+                    continue
+                updated = _transition(
+                    current,
+                    "queued",
+                    at_utc=checked_now.isoformat(),
+                    reason="expired lease recovered",
+                    allowed_from=frozenset({"running", "delivering"}),
+                    available_at_utc=None,
+                    lease_owner=None,
+                    lease_expires_at_utc=None,
+                    attempts=max(current.attempts - 1, 0),
+                )
+                payload["jobs"][current.job_id] = updated.to_mapping()
+                recovered.append(current.job_id)
+            if recovered:
+                self._write_payload(payload)
+            return tuple(recovered)
+
+    def get(self, job_id: str) -> WirtelprimpfJob:
+        validated_id = _validate_admission_token(job_id, "job_id")
+        with self._operation_lock():
+            return _required_job(self._jobs_from_payload(self._read_payload()), validated_id)
+
+    def list_jobs(self) -> tuple[WirtelprimpfJob, ...]:
+        with self._operation_lock():
+            jobs = self._jobs_from_payload(self._read_payload())
+            return tuple(sorted(jobs.values(), key=lambda job: job.sequence))
+
+    @contextmanager
+    def _operation_lock(self) -> Iterator[None]:
+        lock_key = os.path.realpath(os.fspath(self.lock_path))
+        with _JOB_STORE_LOCKS_GUARD:
+            process_lock = _JOB_STORE_LOCKS.setdefault(lock_key, threading.RLock())
+        with process_lock:
+            flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+            try:
+                descriptor = os.open(self.lock_path, flags, 0o600)
+            except OSError as exc:
+                raise AccountStoreError(f"could not open Wirtelprimpf job lock: {self.lock_path}") from exc
+            with os.fdopen(descriptor, "a+b") as handle:
+                file_stat = os.fstat(handle.fileno())
+                if not stat.S_ISREG(file_stat.st_mode) or file_stat.st_nlink != 1:
+                    raise AccountStoreError(f"refusing unsafe Wirtelprimpf job lock: {self.lock_path}")
+                os.fchmod(handle.fileno(), 0o600)
+                if fcntl is None:
+                    raise AccountStoreError("Wirtelprimpf job store requires flock support")
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+    def _read_payload(self) -> dict[str, Any]:
+        payload = self._vault.read_json(self.jobs_path, _empty_job_payload())
+        return _validated_job_payload(payload)
+
+    def _write_payload(self, payload: dict[str, Any]) -> None:
+        checked = _validated_job_payload(payload)
+        self._vault.write_json(self.jobs_path, checked)
+        os.chmod(self.jobs_path, 0o600)
+        os.chmod(self.runtime_dir, 0o700)
+
+    @staticmethod
+    def _jobs_from_payload(payload: Mapping[str, Any]) -> dict[str, WirtelprimpfJob]:
+        raw_jobs = cast(Mapping[str, Mapping[str, object]], payload["jobs"])
+        return {job_id: WirtelprimpfJob.from_mapping(raw_job) for job_id, raw_job in raw_jobs.items()}
+
+
+def _empty_job_payload() -> dict[str, Any]:
+    return {
+        "schema_version": WIRTELPRIMPF_JOB_SCHEMA_VERSION,
+        "jobs": {},
+        "idempotency_index": {},
+        "next_sequence": 1,
+        "maintenance_claim_streak": 0,
+    }
+
+
+def _validated_job_payload(value: Mapping[str, object]) -> dict[str, Any]:
+    expected = {
+        "schema_version",
+        "jobs",
+        "idempotency_index",
+        "next_sequence",
+        "maintenance_claim_streak",
+    }
+    if set(value) != expected:
+        raise WirtelprimpfJobModelError("job store payload fields do not match schema 1")
+    if (
+        isinstance(value["schema_version"], bool)
+        or value["schema_version"] != WIRTELPRIMPF_JOB_SCHEMA_VERSION
+    ):
+        raise WirtelprimpfJobModelError("unsupported Wirtelprimpf job store schema")
+    raw_jobs = value["jobs"]
+    raw_index = value["idempotency_index"]
+    if not isinstance(raw_jobs, Mapping) or not isinstance(raw_index, Mapping):
+        raise WirtelprimpfJobModelError("job store jobs and idempotency_index must be objects")
+    jobs: dict[str, dict[str, object]] = {}
+    expected_index: dict[str, str] = {}
+    for raw_job_id, raw_job in raw_jobs.items():
+        if not isinstance(raw_job_id, str) or not isinstance(raw_job, Mapping):
+            raise WirtelprimpfJobModelError("job store entries must be named objects")
+        job = WirtelprimpfJob.from_mapping(raw_job)
+        if job.job_id != raw_job_id:
+            raise WirtelprimpfJobModelError("job store key does not match job_id")
+        if job.idempotency_key in expected_index:
+            raise WirtelprimpfJobModelError("job store contains duplicate idempotency keys")
+        expected_index[job.idempotency_key] = job.job_id
+        jobs[job.job_id] = job.to_mapping()
+    index: dict[str, str] = {}
+    for raw_key, raw_job_id in raw_index.items():
+        key = _validate_idempotency_key(raw_key)
+        job_id = _validate_admission_token(raw_job_id, "idempotency index job_id")
+        index[key] = job_id
+    if index != expected_index:
+        raise WirtelprimpfJobModelError("job store idempotency index is inconsistent")
+    next_sequence = value["next_sequence"]
+    maintenance_streak = value["maintenance_claim_streak"]
+    if isinstance(next_sequence, bool) or not isinstance(next_sequence, int) or next_sequence < 1:
+        raise WirtelprimpfJobModelError("job store next_sequence must be a positive integer")
+    if jobs and next_sequence <= max(WirtelprimpfJob.from_mapping(job).sequence for job in jobs.values()):
+        raise WirtelprimpfJobModelError("job store next_sequence is not monotone")
+    if isinstance(maintenance_streak, bool) or not isinstance(maintenance_streak, int) or maintenance_streak < 0:
+        raise WirtelprimpfJobModelError("job store maintenance streak must be non-negative")
+    return {
+        "schema_version": WIRTELPRIMPF_JOB_SCHEMA_VERSION,
+        "jobs": jobs,
+        "idempotency_index": index,
+        "next_sequence": next_sequence,
+        "maintenance_claim_streak": maintenance_streak,
+    }
+
+
+def _validated_job(job: WirtelprimpfJob) -> WirtelprimpfJob:
+    if not isinstance(job, WirtelprimpfJob):
+        raise WirtelprimpfJobModelError("job must be a WirtelprimpfJob")
+    return WirtelprimpfJob.from_mapping(job.to_mapping())
+
+
+def _required_job(jobs: Mapping[str, WirtelprimpfJob], job_id: str) -> WirtelprimpfJob:
+    try:
+        return jobs[job_id]
+    except KeyError as exc:
+        raise WirtelprimpfJobStateError(f"unknown job: {job_id}") from exc
+
+
+def _transition(
+    job: WirtelprimpfJob,
+    status: JobStatus,
+    *,
+    reason: str,
+    allowed_from: frozenset[JobStatus],
+    at_utc: str | None = None,
+    **changes: Any,
+) -> WirtelprimpfJob:
+    if job.status not in allowed_from:
+        raise WirtelprimpfJobStateError(f"invalid job transition {job.status} -> {status}")
+    timestamp = at_utc or job_utc_now()
+    if job.history:
+        previous = _parsed_datetime(job.history[-1].at_utc)
+        current = _parsed_datetime(timestamp)
+        if previous is not None and current is not None and current < previous:
+            timestamp = previous.isoformat()
+    event = JobStatusEvent(status=status, at_utc=timestamp, reason=_safe_reason(reason))
+    return replace(job, status=status, history=job.history + (event,), **changes)
+
+
+def _job_is_due(job: WirtelprimpfJob, now: datetime) -> bool:
+    if job.status not in {"queued", "retry_wait"} or job.attempts >= job.max_attempts:
+        return False
+    available = _parsed_datetime(job.available_at_utc)
+    if available is not None and available > now:
+        return False
+    if job.kind in _MAINTENANCE_KINDS:
+        due = _parsed_datetime(job.due_at_utc)
+        return due is not None and due <= now
+    return True
+
+
+def _is_due_maintenance(job: WirtelprimpfJob, now: datetime) -> bool:
+    due = _parsed_datetime(job.due_at_utc)
+    return job.kind in _MAINTENANCE_KINDS and due is not None and due <= now
+
+
+def _parsed_datetime(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise WirtelprimpfJobModelError("persisted job timestamp must include a UTC offset")
+    return parsed
+
+
+def _aware_datetime(value: datetime, field_name: str) -> datetime:
+    if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+        raise WirtelprimpfJobModelError(f"{field_name} must be timezone-aware")
+    return value.astimezone(timezone.utc)
+
+
+def _validate_admission_token(value: object, field_name: str) -> str:
+    if not isinstance(value, str) or _JOB_TOKEN_RE.fullmatch(value) is None:
+        raise WirtelprimpfJobModelError(f"{field_name} must be a plain safe token")
+    return value
+
+
+def _validate_idempotency_key(value: object) -> str:
+    if not isinstance(value, str) or not value or len(value) > 1024:
+        raise WirtelprimpfJobModelError("idempotency key must be a non-empty string of at most 1024 characters")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+        raise WirtelprimpfJobModelError("idempotency key contains control characters")
+    return value
+
+
+def _safe_reason(value: object) -> str:
+    if not isinstance(value, str):
+        raise WirtelprimpfJobModelError("job transition reason must be a string")
+    sanitized = " ".join(value.split())
+    return sanitized[:256]
+
+
+def _ensure_private_directory(path: Path) -> None:
+    for candidate in (path, *path.parents):
+        if candidate.is_symlink():
+            raise AccountStoreError(f"refusing unsafe Wirtelprimpf runtime path: {path}")
+    try:
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path_stat = path.stat(follow_symlinks=False)
+    except OSError as exc:
+        raise AccountStoreError(f"could not create Wirtelprimpf runtime directory: {path}") from exc
+    if not stat.S_ISDIR(path_stat.st_mode):
+        raise AccountStoreError(f"Wirtelprimpf runtime path is not a directory: {path}")
+    os.chmod(path, 0o700)

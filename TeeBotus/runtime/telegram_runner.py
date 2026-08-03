@@ -46,6 +46,7 @@ class TelegramRuntimeBridge:
         bot_identity: Any | None = None,
         instruction_store: Any | None = None,
         runtime_features: Sequence[RuntimeFeature] = (),
+        wirtelprimpf_job_runner: Any | None = None,
     ) -> None:
         if run_config.channel != "telegram":
             raise TelegramRuntimeError(f"unsupported Telegram account channel: {run_config.channel}")
@@ -53,6 +54,7 @@ class TelegramRuntimeBridge:
         self.api = api
         self.instances_dir = Path(instances_dir)
         self.runtime_features = tuple(runtime_features)
+        self.wirtelprimpf_job_runner = wirtelprimpf_job_runner
         instance_dir = self.instances_dir / run_config.instance_name
         data_dir = instance_dir / "data"
         resolved_secret_provider = secret_provider or runtime_secret_provider()
@@ -142,7 +144,21 @@ class TelegramRuntimeBridge:
     def run_polling(self, *, stop_event: threading.Event | None = None, poll_timeout: int | None = None, youtube_job_runner: Any | None = None) -> None:
         self.refresh_bot_identity_if_missing()
         started_features: list[RuntimeFeature] = []
+        worker_started = False
         try:
+            if self.wirtelprimpf_job_runner is not None:
+                try:
+                    self.wirtelprimpf_job_runner.start()
+                except Exception as exc:  # noqa: BLE001 - expose only safe lifecycle metadata.
+                    LOGGER.error(
+                        "Wirtelprimpf worker lifecycle failed phase=start error_type=%s",
+                        type(exc).__name__,
+                    )
+                    raise TelegramRuntimeError(
+                        "Wirtelprimpf worker startup failed "
+                        f"error_type={type(exc).__name__}"
+                    ) from None
+                worker_started = True
             for feature in self.runtime_features:
                 try:
                     feature.start()
@@ -181,6 +197,15 @@ class TelegramRuntimeBridge:
                         type(feature).__name__,
                         type(exc).__name__,
                     )
+            if worker_started:
+                try:
+                    assert self.wirtelprimpf_job_runner is not None
+                    self.wirtelprimpf_job_runner.stop(timeout_seconds=10.0)
+                except Exception as exc:  # noqa: BLE001 - cleanup failures must not mask polling/startup failures.
+                    LOGGER.error(
+                        "Wirtelprimpf worker lifecycle failed phase=stop error_type=%s",
+                        type(exc).__name__,
+                    )
 
 
 @dataclass
@@ -209,6 +234,7 @@ def build_telegram_runtime_bridge(
     youtube_job_runner: Any | None = None,
     secret_provider: InstanceSecretProvider | None = None,
     runtime_features: Sequence[RuntimeFeature] = (),
+    wirtelprimpf_job_runner: Any | None = None,
 ) -> TelegramRuntimeBridge:
     run_config = AccountRunConfig(
         instance_name=instance_name,
@@ -241,6 +267,7 @@ def build_telegram_runtime_bridge(
         bot_identity=bot_identity,
         instruction_store=instruction_store,
         runtime_features=runtime_features,
+        wirtelprimpf_job_runner=wirtelprimpf_job_runner,
     )
 
 
