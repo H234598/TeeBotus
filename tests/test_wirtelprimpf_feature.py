@@ -25,7 +25,7 @@ from TeeBotus.features.wirtelprimpf.feature import (
     repository_intent,
 )
 from TeeBotus.features.wirtelprimpf.models import CatalogRecord, StoryVolume
-from TeeBotus.features.wirtelprimpf.quota import StoryQuotaService
+from TeeBotus.features.wirtelprimpf.quota import SecretAgentQuotaService, StoryQuotaService
 from TeeBotus.features.wirtelprimpf.state import WirtelprimpfAccountStateStore, WirtelprimpfJobStore
 from TeeBotus.runtime.accounts import AccountStore, StaticSecretProvider, telegram_identity_key
 from TeeBotus.runtime.actions import AnswerCallbackQuery, SendPhoto, SendText
@@ -99,6 +99,7 @@ class FeatureHarness:
     callback_tokens: CallbackTokenStore
     job_store: WirtelprimpfJobStore
     quota: StoryQuotaService
+    secret_agent_quota: SecretAgentQuotaService
     account_id: str
     clock: MutableClock
     lifecycle: list[str]
@@ -108,6 +109,7 @@ def _harness(
     root: Path,
     *,
     rng: Callable[[], float] = lambda: 0.99,
+    secret_agent_rng: object | None = None,
     website_url: str | None = HUB_URL,
 ) -> FeatureHarness:
     instance_dir = root / "WirtelprimpfBot"
@@ -150,6 +152,11 @@ def _harness(
         window=timedelta(hours=1),
         active_idempotency_key=job_store.is_active_idempotency_key,
     )
+    secret_agent_quota = SecretAgentQuotaService(
+        account_state,
+        max_per_day=1,
+        active_idempotency_key=job_store.is_active_idempotency_key,
+    )
     feature = WirtelprimpfFeature(
         context=context,
         config=WirtelprimpfConfig(
@@ -163,10 +170,12 @@ def _harness(
         callback_tokens=callback_tokens,
         job_store=job_store,
         quota=quota,
+        secret_agent_quota=secret_agent_quota,
         catalog=RecordingCatalog(lifecycle),
         job_runner=RecordingRunner(lifecycle),
         clock=clock,
         rng=rng,
+        secret_agent_rng=secret_agent_rng,
     )
     return FeatureHarness(
         feature=feature,
@@ -175,6 +184,7 @@ def _harness(
         callback_tokens=callback_tokens,
         job_store=job_store,
         quota=quota,
+        secret_agent_quota=secret_agent_quota,
         account_id=account_id,
         clock=clock,
         lifecycle=lifecycle,

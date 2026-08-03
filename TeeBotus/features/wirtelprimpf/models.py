@@ -69,7 +69,11 @@ def _default_story_quota() -> dict[str, Any]:
 def _default_secret_agent() -> dict[str, Any]:
     return {
         "active_reservation": None,
+        "provider_starts": [],
         "last_provider_started_local_date": None,
+        "last_provider_started_timezone": None,
+        "last_provider_started_at_utc": None,
+        "last_provider_started_reservation_id": None,
     }
 
 
@@ -120,10 +124,24 @@ class WirtelprimpfAccountState:
             raise WirtelprimpfStateError("wirtelprimpf story_quota.reservations must be a list of objects")
         secret_agent = _merged_mapping(source, "secret_agent", _default_secret_agent())
         _validate_optional_mapping(secret_agent.get("active_reservation"), "secret_agent.active_reservation")
+        starts = secret_agent.get("provider_starts")
+        if not isinstance(starts, list) or any(not isinstance(item, Mapping) for item in starts):
+            raise WirtelprimpfStateError(
+                "wirtelprimpf secret_agent.provider_starts must be a list of objects"
+            )
         _validate_optional_string(
             secret_agent.get("last_provider_started_local_date"),
             "secret_agent.last_provider_started_local_date",
         )
+        for field_name in (
+            "last_provider_started_timezone",
+            "last_provider_started_at_utc",
+            "last_provider_started_reservation_id",
+        ):
+            _validate_optional_string(
+                secret_agent.get(field_name),
+                f"secret_agent.{field_name}",
+            )
         petting = _merged_mapping(source, "petting", _default_petting())
         _validate_optional_string(petting.get("last_asked_at_utc"), "petting.last_asked_at_utc")
 

@@ -8,7 +8,7 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, cast
 from uuid import NAMESPACE_URL, uuid5
 from random import SystemRandom
 from zoneinfo import ZoneInfo
@@ -37,6 +37,7 @@ from TeeBotus.features.wirtelprimpf.copy import (
     RANDOM_EMPTY_TEXT,
     RANDOM_UNAVAILABLE_TEXT,
     REPO_TEXT,
+    SECRET_BUSY_TEXT,
     SECRET_AGENT_MENU_TEXT,
     START_TEXT,
     STORY_EMPTY_TEXT,
@@ -53,8 +54,13 @@ from TeeBotus.features.wirtelprimpf.exports import (
     story_volume_roman,
 )
 from TeeBotus.features.wirtelprimpf.generator_client import WirtelprimpfGeneratorClient
-from TeeBotus.features.wirtelprimpf.models import GeneratorRequest, WirtelprimpfAccountState, WirtelprimpfJob
-from TeeBotus.features.wirtelprimpf.quota import StoryQuotaService
+from TeeBotus.features.wirtelprimpf.models import (
+    GeneratorCat,
+    GeneratorRequest,
+    WirtelprimpfAccountState,
+    WirtelprimpfJob,
+)
+from TeeBotus.features.wirtelprimpf.quota import SecretAgentQuotaService, StoryQuotaService
 from TeeBotus.features.wirtelprimpf.scheduling import (
     DigestSubscription,
     SchedulingError,
@@ -73,6 +79,7 @@ from TeeBotus.runtime.events import IncomingEvent
 _MENU_TOKEN_TTL = timedelta(minutes=15)
 _ADMISSION_LEASE_SECONDS = 300
 _STORY_ACCEPTED_TEXT = "Schnurr … ich setze Morticia und Gomez in Bewegung."
+_SECRET_AGENT_ACCEPTED_TEXT = "Schnurr. Geheimagent ist unterwegs."
 _QUEUE_FULL_TEXT = "Miau. Die Zeichenstube ist gerade voll. Versuche es später erneut."
 _REPOSITORY_INTENTS = frozenset(
     {
@@ -101,6 +108,7 @@ _NOTIFICATION_ACTIONS = frozenset(
     }
 )
 _STORY_ACTIONS = frozenset({"story.page", "story.select", "story.export"})
+_SECRET_AGENT_ACTIONS = frozenset({"secret_agent.generate"})
 _PRIVATE_COMMANDS = frozenset(
     {
         "start",
@@ -141,11 +149,13 @@ class WirtelprimpfFeature:
         callback_tokens: CallbackTokenStore,
         job_store: WirtelprimpfJobStore | object,
         quota: StoryQuotaService,
+        secret_agent_quota: SecretAgentQuotaService,
         catalog: WirtelprimpfCatalog | object,
         job_runner: WirtelprimpfJobRunner | object,
         clock: Callable[[], datetime] | None = None,
         rng: Callable[[], float] | None = None,
         catalog_rng: Any | None = None,
+        secret_agent_rng: Any | None = None,
     ) -> None:
         self.context = context
         self.config = config
@@ -153,11 +163,13 @@ class WirtelprimpfFeature:
         self.callback_tokens = callback_tokens
         self.job_store = job_store
         self.quota = quota
+        self.secret_agent_quota = secret_agent_quota
         self.catalog = catalog
         self.job_runner = job_runner
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._rng = rng or random.random
         self._catalog_rng = catalog_rng or SystemRandom()
+        self._secret_agent_rng = secret_agent_rng or SystemRandom()
 
     def start(self) -> None:
         self.catalog.rebuild()  # type: ignore[union-attr]
@@ -227,7 +239,12 @@ class WirtelprimpfFeature:
         )
         action = resolution.action or "" if resolution.status == "resolved" else ""
         command = _MENU_ACTION_COMMANDS.get(action)
-        if command is None and action not in _NOTIFICATION_ACTIONS and action not in _STORY_ACTIONS:
+        if (
+            command is None
+            and action not in _NOTIFICATION_ACTIONS
+            and action not in _STORY_ACTIONS
+            and action not in _SECRET_AGENT_ACTIONS
+        ):
             return FeatureResult(
                 (
                     AnswerCallbackQuery(callback_query_id),
@@ -261,6 +278,14 @@ class WirtelprimpfFeature:
             ):
                 ack_text = "Schnurr"
             return FeatureResult((AnswerCallbackQuery(callback_query_id, ack_text), *actions))
+        if action in _SECRET_AGENT_ACTIONS:
+            actions = self._secret_agent_callback_actions(
+                resolution.payload,
+                event,
+                account_id,
+                now,
+            )
+            return FeatureResult((AnswerCallbackQuery(callback_query_id), *actions))
         assert command is not None
         actions, petting_eligible = self._command_actions(
             command,
@@ -305,7 +330,7 @@ class WirtelprimpfFeature:
         if command == "zufall":
             return self._random_image_actions(event.chat_id), True
         if command == "geheimagent":
-            return [SendText(event.chat_id, SECRET_AGENT_MENU_TEXT)], True
+            return [self._secret_agent_menu_action(event.chat_id, account_id, now)], True
         if command == "repo":
             return self._repo_actions(event.chat_id), False
         if command == "webseite":
@@ -762,6 +787,138 @@ class WirtelprimpfFeature:
         self.job_runner.wake()  # type: ignore[union-attr]
         return [SendText(event.chat_id, _STORY_ACCEPTED_TEXT)]
 
+    def _secret_agent_menu_action(
+        self,
+        chat_id: str,
+        account_id: str,
+        now: datetime,
+    ) -> SendText:
+        def token(label: str, mode: str) -> MessageButton:
+            return MessageButton(
+                label,
+                self.callback_tokens.issue(
+                    account_id=account_id,
+                    chat_id=chat_id,
+                    action="secret_agent.generate",
+                    payload={"protection_mode": mode},
+                    expires_at=now + _MENU_TOKEN_TTL,
+                    consume_once=True,
+                ),
+            )
+
+        return SendText(
+            chat_id,
+            SECRET_AGENT_MENU_TEXT,
+            buttons=(
+                token("⏱ Nach 60 Sekunden löschen", "delete_after_60"),
+                token("👁 Bestmöglicher Sichtschutz", "best_effort"),
+            ),
+        )
+
+    def _secret_agent_callback_actions(
+        self,
+        payload: dict[str, Any] | None,
+        event: IncomingEvent,
+        account_id: str,
+        now: datetime,
+    ) -> list[Any]:
+        if not isinstance(payload, dict) or set(payload) != {"protection_mode"}:
+            return [SendText(event.chat_id, EXPIRED_SELECTION_TEXT)]
+        mode = payload.get("protection_mode")
+        if mode not in {"delete_after_60", "best_effort"}:
+            return [SendText(event.chat_id, EXPIRED_SELECTION_TEXT)]
+        return self._admit_secret_agent(event, account_id, now, protection_mode=mode)
+
+    def _admit_secret_agent(
+        self,
+        event: IncomingEvent,
+        account_id: str,
+        now: datetime,
+        *,
+        protection_mode: str,
+    ) -> list[Any]:
+        if not isinstance(self.job_store, WirtelprimpfJobStore):
+            raise RuntimeError("Wirtelprimpf secret-agent admission requires a job store")
+        job_id = f"secret-agent-{uuid5(NAMESPACE_URL, f'wirtelprimpf-secret-agent:{event.event_id}').hex}"
+        admission = self.job_store.try_admit(
+            job_id=job_id,
+            idempotency_key=event.event_id,
+            capacity=self.config.queue_capacity,
+            now=now,
+            admission_lease_seconds=_ADMISSION_LEASE_SECONDS,
+        )
+        if admission.status == "full":
+            return [SendText(event.chat_id, _QUEUE_FULL_TEXT)]
+
+        owns_admission = admission.status == "admitted"
+        canonical_job_id = admission.job_id if owns_admission else admission.existing_job_id
+        if canonical_job_id is None:
+            raise RuntimeError("Wirtelprimpf admission returned no job ID")
+        placeholder = self.job_store.get(canonical_job_id)
+        if not owns_admission and placeholder.status != "admitting":
+            return []
+
+        timezone_name = self.account_state.read(account_id).timezone
+        decision = self.secret_agent_quota.reserve(
+            account_id,
+            idempotency_key=event.event_id,
+            timezone_name=timezone_name,
+            now=now,
+        )
+        if not decision.allowed:
+            if owns_admission:
+                self.job_store.cancel_admission(canonical_job_id, "secret-agent quota denied")
+            return [SendText(event.chat_id, SECRET_BUSY_TEXT)]
+
+        cats = ("morticia", "gomez")
+        cat = self._secret_agent_rng.choice(cats)
+        if cat not in cats:
+            raise RuntimeError("secret-agent RNG returned an unsupported cat")
+        checked_cat = cast(GeneratorCat, cat)
+        request = GeneratorRequest(
+            schema_version=1,
+            request_id=str(
+                uuid5(NAMESPACE_URL, f"wirtelprimpf-secret-request:{canonical_job_id}")
+            ),
+            operation="secret_agent",
+            secret_agent_cat=checked_cat,
+            requested_at_utc=placeholder.created_at_utc,
+            publish=False,
+        )
+        job = WirtelprimpfJob(
+            job_id=canonical_job_id,
+            idempotency_key=event.event_id,
+            request=request,
+            job_dir=str(self.job_store.runtime_dir / "requests" / canonical_job_id),
+            created_at_utc=placeholder.created_at_utc,
+            payload={
+                "account_id": account_id,
+                "chat_id": event.chat_id,
+                "identity_key": event.identity_key,
+                "adapter_slot": event.adapter_slot,
+                "quota_reservation_id": decision.reservation_id,
+                "timezone_name": timezone_name,
+                "protection_mode": protection_mode,
+            },
+        )
+        try:
+            self.job_store.finalize_admission(job)
+        except Exception:
+            if self.job_store.cancel_admission(
+                canonical_job_id,
+                "secret-agent admission finalization failed",
+            ):
+                self.secret_agent_quota.finalize(
+                    account_id,
+                    decision.reservation_id,
+                    provider_request_started=False,
+                    timezone_name=timezone_name,
+                    now=now,
+                )
+            raise
+        self.job_runner.wake()  # type: ignore[union-attr]
+        return [SendText(event.chat_id, _SECRET_AGENT_ACCEPTED_TEXT)]
+
     def _random_image_actions(self, chat_id: str) -> list[Any]:
         rebuilt = False
         for _attempt in range(2):
@@ -902,6 +1059,13 @@ def build_wirtelprimpf_feature(context: FeatureContext) -> WirtelprimpfFeature |
             active_idempotency_key if callable(active_idempotency_key) else None
         ),
     )
+    secret_agent_quota = SecretAgentQuotaService(
+        account_state,
+        max_per_day=config.secret_agent_max_per_day,
+        active_idempotency_key=(
+            active_idempotency_key if callable(active_idempotency_key) else None
+        ),
+    )
     runtime_dir = context.instance_dir / "data" / "runtime" / "wirtelprimpf"
     catalog = WirtelprimpfCatalog(config.repo_path, runtime_dir / "catalog.sqlite3")
     generator_client = WirtelprimpfGeneratorClient(config)
@@ -923,6 +1087,7 @@ def build_wirtelprimpf_feature(context: FeatureContext) -> WirtelprimpfFeature |
         callback_tokens=callback_tokens,
         job_store=job_store,
         quota=quota,
+        secret_agent_quota=secret_agent_quota,
         catalog=catalog,
         job_runner=job_runner,
         clock=clock,
