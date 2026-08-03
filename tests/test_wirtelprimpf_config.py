@@ -475,6 +475,54 @@ def test_repo_path_rejects_fake_git_file(
         ).validate_runtime_paths()
 
 
+def test_repo_path_rejects_git_environment_overrides(
+    valid_runtime: tuple[dict[str, str], dict[str, Path]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env, _paths = valid_runtime
+    config = WirtelprimpfConfig.from_env(WIRTELPRIMPF_INSTANCE_NAME, env)
+    foreign_repo = tmp_path / "foreign-metadata"
+    _run_git("init", "--quiet", str(foreign_repo))
+    repo = tmp_path / "git-env-override" / "Wirtelprimpf-generator"
+    paths = _write_repo_runtime_files(repo)
+    monkeypatch.setenv("GIT_DIR", str(foreign_repo / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(repo))
+
+    with pytest.raises(ValueError, match="Git worktree"):
+        replace(
+            config,
+            repo_path=repo,
+            generator_python=paths["generator_python"],
+            generator_script=paths["generator_script"],
+        ).validate_runtime_paths()
+
+
+def test_repo_path_does_not_execute_git_from_untrusted_path(
+    valid_runtime: tuple[dict[str, str], dict[str, Path]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env, _paths = valid_runtime
+    config = WirtelprimpfConfig.from_env(WIRTELPRIMPF_INSTANCE_NAME, env)
+    repo = tmp_path / "path-override" / "Wirtelprimpf-generator"
+    paths = _write_repo_runtime_files(repo)
+    fake_bin = tmp_path / "untrusted-bin"
+    fake_bin.mkdir()
+    fake_git = fake_bin / "git"
+    fake_git.write_text(f"#!/usr/bin/python3\nprint({str(repo)!r})\n", encoding="utf-8")
+    fake_git.chmod(0o700)
+    monkeypatch.setenv("PATH", str(fake_bin))
+
+    with pytest.raises(ValueError, match="Git worktree"):
+        replace(
+            config,
+            repo_path=repo,
+            generator_python=paths["generator_python"],
+            generator_script=paths["generator_script"],
+        ).validate_runtime_paths()
+
+
 def test_repo_path_rejects_legacy_katzenbilder_checkout(
     valid_runtime: tuple[dict[str, str], dict[str, Path]],
     tmp_path: Path,

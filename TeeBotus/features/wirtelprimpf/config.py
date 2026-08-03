@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import os
+import shutil
 import stat
 import subprocess
 from dataclasses import dataclass
@@ -220,13 +221,17 @@ def _validate_git_worktree(repo_path: Path) -> None:
     error = f"{_env_key('REPO_PATH')} must be a Git worktree"
     _reject_symlink_components(repo_path / ".git", "REPO_PATH")
     try:
+        git_binary = shutil.which("git", path=os.defpath)
+        if git_binary is None:
+            raise OSError("git executable not found")
         resolved_repo = repo_path.resolve(strict=True)
         result = subprocess.run(
-            ["git", "-C", str(resolved_repo), "rev-parse", "--show-toplevel"],
+            [git_binary, "-C", str(resolved_repo), "rev-parse", "--show-toplevel"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             check=False,
+            env={},
             shell=False,
             timeout=_GIT_TIMEOUT_SECONDS,
         )
