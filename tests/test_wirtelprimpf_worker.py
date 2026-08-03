@@ -468,6 +468,24 @@ def test_photo_delivery_rejects_extension_format_mismatch(tmp_path: Path) -> Non
         prepare_photo_delivery(source, max_bytes=9_500_000)
 
 
+def test_photo_delivery_rejects_bytes_that_no_longer_match_artifact(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "changed.png"
+    original = _write_png(source)
+    changed = bytearray(original)
+    changed[-1] ^= 1
+    source.write_bytes(changed)
+
+    with pytest.raises(ValueError, match="hash changed"):
+        prepare_photo_delivery(
+            source,
+            max_bytes=9_500_000,
+            expected_bytes=len(original),
+            expected_sha256=hashlib.sha256(original).hexdigest(),
+        )
+
+
 def test_photo_delivery_rejects_symlinks_animation_and_unsafe_aspect_ratio(tmp_path: Path) -> None:
     image_module = pytest.importorskip("PIL.Image")
     source = tmp_path / "source.png"

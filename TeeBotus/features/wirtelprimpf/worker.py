@@ -434,10 +434,17 @@ class WirtelprimpfJobRunner:
                 raise GeneratorContractError(
                     "secret-agent image is outside the dedicated artifact root"
                 )
-            prepared = prepare_photo_delivery(
-                image_path,
-                max_bytes=self.config.max_photo_bytes,
-            )
+            try:
+                prepared = prepare_photo_delivery(
+                    image_path,
+                    max_bytes=self.config.max_photo_bytes,
+                    expected_bytes=image_artifact.bytes,
+                    expected_sha256=image_artifact.sha256,
+                )
+            except ValueError as exc:
+                raise GeneratorContractError(
+                    "secret-agent image changed or is invalid"
+                ) from exc
             try:
                 if prepared.as_document:
                     raise GeneratorContractError(
@@ -607,6 +614,24 @@ class WirtelprimpfJobRunner:
             self.job_store.fail_or_retry(
                 job.job_id,
                 JobError("DeleteJobInvalid", "delete job is invalid", False),
+                now,
+            )
+            return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
+        expected_error_class = None if job.last_error is None else job.last_error.kind
+        if (
+            persisted.job_id != job.job_id
+            or persisted.due_at_utc != job.due_at_utc
+            or persisted.attempts != job.attempts
+            or persisted.last_error_class != expected_error_class
+            or persisted.route["adapter_slot"] != self.slot
+        ):
+            self.job_store.fail_or_retry(
+                job.job_id,
+                JobError(
+                    "DeleteJobEnvelopeMismatch",
+                    "delete job payload does not match its envelope",
+                    False,
+                ),
                 now,
             )
             return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
@@ -1454,11 +1479,22 @@ class WirtelprimpfJobRunner:
         *,
         lease_seconds: int | None = None,
     ) -> None:
+        effective_lease = lease_seconds or self.lease_seconds
+        secret_delivery = data.get("secret_agent_delivery")
+        if (
+            _valid_secret_delivery_checkpoint(secret_delivery)
+            and isinstance(secret_delivery, dict)
+            and not secret_delivery["delete_scheduled"]
+        ):
+            effective_lease = min(
+                effective_lease,
+                self.config.delete_after_seconds,
+            )
         self.job_store.checkpoint(
             job_id,
             JobCheckpoint(stage=stage, data=data, updated_at_utc=now.isoformat()),
             worker_id=self.worker_id,
-            lease_seconds=lease_seconds or self.lease_seconds,
+            lease_seconds=effective_lease,
         )
 
     def _record_message(self, job: WirtelprimpfJob, message_ref: str, *, track: bool) -> None:

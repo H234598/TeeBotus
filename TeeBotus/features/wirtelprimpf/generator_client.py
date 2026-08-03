@@ -238,6 +238,7 @@ class WirtelprimpfGeneratorClient:
             and (
                 any(artifact.repo_path is not None for artifact in validated.artifacts)
                 or validated.publication.repository_updated
+                or bool(validated.publication.commit_sha)
                 or validated.publication.push_status != "not_requested"
             )
         ):

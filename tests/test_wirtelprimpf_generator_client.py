@@ -857,6 +857,53 @@ def test_private_secret_agent_request_rejects_repository_artifacts(tmp_path: Pat
         )
 
 
+def test_private_secret_agent_request_rejects_publication_commit(tmp_path: Path) -> None:
+    local_root = tmp_path / "local"
+    secret_root = local_root / "secret-agents"
+    secret_root.mkdir(parents=True)
+    artifact = secret_root / "agent.png"
+    artifact.write_bytes(b"private-agent-image")
+    result = _artifact_result(artifact, operation="secret_agent")
+    result = replace(
+        result,
+        publication=replace(result.publication, commit_sha="a" * 40),
+    )
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    request = replace(
+        _secret_agent_request(),
+        secret_agent_cat="morticia",
+        publish=False,
+    )
+    capabilities = GeneratorCapabilities(
+        contract_schema_versions=(1,),
+        generator_version="1.0.0",
+        operations=("story", "secret_agent"),
+        cats=("morticia", "gomez"),
+        metadata_schema_versions=(1,),
+        modes=("classic", "story", "both"),
+    )
+    paths = _RuntimePaths(
+        python=tmp_path / "python",
+        script=tmp_path / "generator.py",
+        env_file=tmp_path / ".env",
+        source_repo=repo,
+    )
+
+    with pytest.raises(GeneratorContractError, match="private secret-agent"):
+        WirtelprimpfGeneratorClient._validate_result(
+            result,
+            request=request,
+            capabilities=capabilities,
+            paths=paths,
+            clean_env={
+                "HOME": str(tmp_path),
+                "WIRTELPRIMPF_LOCAL_OUTDIR": str(local_root),
+                "WIRTELPRIMPF_REPO_PATH": str(paths.source_repo),
+            },
+        )
+
+
 @pytest.mark.parametrize(
     "repo_path",
     [

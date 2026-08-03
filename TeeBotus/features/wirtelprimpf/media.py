@@ -8,6 +8,7 @@ import tempfile
 import warnings
 from dataclasses import dataclass
 from datetime import date, datetime
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -125,9 +126,23 @@ def _read_digest_story_part(record: CatalogRecord) -> str:
         raise ValueError("digest story part is not UTF-8") from exc
 
 
-def prepare_photo_delivery(path: Path, *, max_bytes: int) -> PreparedPhoto:
+def prepare_photo_delivery(
+    path: Path,
+    *,
+    max_bytes: int,
+    expected_bytes: int | None = None,
+    expected_sha256: str | None = None,
+) -> PreparedPhoto:
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
         raise ValueError("photo delivery max_bytes must be a positive integer")
+    if expected_bytes is not None and (
+        isinstance(expected_bytes, bool)
+        or not isinstance(expected_bytes, int)
+        or expected_bytes < 0
+    ):
+        raise ValueError("photo delivery expected_bytes must be non-negative or null")
+    if expected_sha256 is not None and re.fullmatch(r"[0-9a-f]{64}", expected_sha256) is None:
+        raise ValueError("photo delivery expected_sha256 must be lowercase SHA-256 or null")
     source = Path(path).expanduser().absolute()
     try:
         source_stat = source.lstat()
@@ -153,6 +168,17 @@ def prepare_photo_delivery(path: Path, *, max_bytes: int) -> PreparedPhoto:
     try:
         descriptor = _open_unchanged_regular_file(source, source_stat)
         with os.fdopen(descriptor, "rb", closefd=True) as source_handle:
+            source_data = source_handle.read(_MAX_SOURCE_BYTES + 1)
+        if len(source_data) != source_stat.st_size:
+            raise ValueError("photo delivery source changed while it was read")
+        if expected_bytes is not None and len(source_data) != expected_bytes:
+            raise ValueError("photo delivery source size changed")
+        if (
+            expected_sha256 is not None
+            and hashlib.sha256(source_data).hexdigest() != expected_sha256
+        ):
+            raise ValueError("photo delivery source hash changed")
+        with BytesIO(source_data) as source_handle:
             with warnings.catch_warnings():
                 warnings.simplefilter("error", image_module.DecompressionBombWarning)
                 with image_module.open(source_handle) as opened:
@@ -234,7 +260,12 @@ def story_delivery_actions(
         return ()
     image_artifact = next(artifact for artifact in result.artifacts if artifact.kind == "image")
     _verify_artifact(image_artifact, max_bytes=config.max_export_bytes)
-    prepared = prepare_photo_delivery(Path(image_artifact.local_path), max_bytes=config.max_photo_bytes)
+    prepared = prepare_photo_delivery(
+        Path(image_artifact.local_path),
+        max_bytes=config.max_photo_bytes,
+        expected_bytes=image_artifact.bytes,
+        expected_sha256=image_artifact.sha256,
+    )
     try:
         caption = result.story_title.strip()
         if prepared.as_document:
