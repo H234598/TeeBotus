@@ -1,7 +1,7 @@
 # History-Dispatcher Provider-v2-Cutover
 
-**Stand:** 2. August 2026
-**Schnitte:** `TB-HD-01-provider-v2-adapter-foundation`, `TB-HD-02-provider-v2-cutover`
+**Stand:** 4. August 2026
+**Schnitte:** `TB-HD-01-provider-v2-adapter-foundation`, `TB-HD-02-provider-v2-cutover`, `WP-070`
 **Serververtrag:** `History-Dispatcher/docs/contracts/telegram-worker-v2.md`
 **Provider-Schema:** `2`
 
@@ -253,7 +253,7 @@ target-spezifischen Claimstore.
 tests/fixtures/provider-v2/contract.json
 ```
 
-Der Fixture ist semantisch identisch zum History-Dispatcher-Vertrag und enthält
+Der Fixture ist byte-identisch zum History-Dispatcher-Vertrag und enthält
 unter anderem `provider.v2.reclaim`. Er verwendet ausschließlich künstliche
 opaque Referenzen.
 
@@ -279,7 +279,47 @@ Abgedeckte Fehlerfälle:
 - Worker übergibt die Attemptnummer an alle spoolbaren Callbacks;
 - kein Claimtoken im Klartext auf Platte.
 
-## 11. Appletgrenze
+## 11. Signierter WP-070-Telegram-Canary
+
+Der owner-autorisierte Canary ist ein separater Adminpfad und verwendet weder
+den normalen Codex-History-Outboxpfad noch einen Legacy-/Breitclaim-Fallback:
+
+```bash
+python -m TeeBotus.admin wp070-canary preview \
+  --instances-dir "$INSTANCES_DIR" --instance TeeBotus_Logger \
+  --canary-id "$CANARY_ID" --recipient-id-hash "$RECIPIENT_ID_HASH" \
+  --format json
+
+python -m TeeBotus.admin wp070-canary apply \
+  --instances-dir "$INSTANCES_DIR" --instance TeeBotus_Logger \
+  --authorization-json - --format json
+```
+
+`preview` lädt die Projekt-Dotenv nur als Defaults, verlangt genau eine
+status-auth-autorisierte, nicht abgewählte private Telegramroute mit
+konfiguriertem Senderslot und führt keinen Claim, Send oder fachlichen Write
+aus. Die Ausgabe enthält nur kanonische Hashes, feste Enums und UTC-Zeitstempel.
+Der HMAC-Schlüssel wird domain-separiert aus dem bestehenden verschlüsselten
+Provider-Callback-Spool-Secret abgeleitet. Die Autorisierung läuft nach
+höchstens fünf Minuten ab.
+
+`apply` liest die signierte Autorisierung ausschließlich von stdin oder aus
+einer owner-only regulären Datei. Vor dem ersten Providercall prüft es Schema,
+HMAC, Ablauf, Zukunftsabweichung, Instanz, Status-Autorisierung, Senderslot und
+den neu berechneten Route-Fingerprint. Danach erlaubt es ausschließlich den
+paused-only `provider.v2.claim` mit `limit=1` und exakten Canary-Metadaten.
+
+Der Worker registriert genau den gebundenen Recipient, erneuert genau einmal,
+sendet höchstens einmal, meldet genau ein Recipientresultat und eine
+Completion und verlangt anschließend einen frischen leeren zweiten Claim. Nur
+ein erfolgreicher Telegramresultatwert mit nichtleerer Message-Referenz wird
+als `delivered` akzeptiert. Die rohe Referenz wird sofort gehasht und nie in
+Ausgabe oder Rollout-Evidenz übernommen. Leere, außergewöhnliche oder unklare
+Resultate werden `possible_duplicate` und autorisieren keinen automatischen
+zweiten Send. Erfolgreiche externe Zustellung bleibt irreversible
+Audit-Evidenz; WP-070 definiert keinen Delete-Pfad.
+
+## 12. Appletgrenze
 
 Das TeeBotus-Applet zeigt Dispatcherstatus nur lesend. Collect, Config-Apply,
 Retry, Delete und Dispatcher-Servicekontrolle sind dort entfernt. Zustands-

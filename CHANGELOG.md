@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.0 - 2026-08-04
+
+- Add signed, owner-authorized one-recipient Telegram canary preview/apply flow for paused History-Dispatcher rollout verification.
+- Bind canary claims to exact recipient, authorization receipt, deterministic event, one send, terminal completion, and empty second claim.
+- Redact account, identity, chat, secret, token, and raw-route values from status-auth text and JSON reports.
+
 ## 1.11.1 - 2026-08-03
 
 - Pin Wirtelprimpf catalog rebuilds to the published Git revision and verify original byte counts.

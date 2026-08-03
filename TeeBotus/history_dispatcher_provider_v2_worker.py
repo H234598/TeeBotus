@@ -8,7 +8,12 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Protocol
 
-from TeeBotus.history_dispatcher_bridge import HistoryDispatcherBridge
+from TeeBotus.history_dispatcher_bridge import (
+    TEEBOTUS_CAPABILITY_V2,
+    WP070_CANARY_PROJECT_ID,
+    HistoryDispatcherBridge,
+    validate_wp070_canary,
+)
 
 
 MAX_PROVIDER_BATCH = 100
@@ -69,6 +74,10 @@ RequestIdFactory = Callable[[str, str, int], str]
 SendCallback = Callable[
     [Mapping[str, Any], str],
     Mapping[str, Any] | Awaitable[Mapping[str, Any]],
+]
+CanarySendCallback = Callable[
+    [Mapping[str, Any], str],
+    object | Awaitable[object],
 ]
 
 
@@ -207,6 +216,189 @@ async def _heartbeat(
         details=dict(details),
         request_id=_request_id(request_id_factory, phase, "batch", 0),
     )
+
+
+def _canary_recipient_state(
+    response: Mapping[str, Any],
+    *,
+    recipient_id_hash: str,
+    expected_state: str,
+) -> None:
+    if response.get("spooled"):
+        raise ProviderV2WorkerError("canary provider callback was spooled")
+    recipients = response.get("recipients")
+    if not isinstance(recipients, list) or recipients != [
+        {"recipient_ref": recipient_id_hash, "state": expected_state}
+    ]:
+        raise ProviderV2WorkerError("canary recipient state mismatch")
+
+
+async def dispatch_provider_v2_canary(
+    bridge: ProviderBridge | HistoryDispatcherBridge,
+    *,
+    worker_id: str,
+    canary: Mapping[str, Any],
+    send: CanarySendCallback,
+    lease_seconds: int = 120,
+    request_id_factory: RequestIdFactory | None = None,
+) -> dict[str, Any]:
+    """Run one exact paused WP-070 Telegram canary send window."""
+
+    normalized_worker = _safe_ref(worker_id, field="worker_id")
+    normalized_canary = validate_wp070_canary(canary)
+    recipient_id_hash = str(normalized_canary["recipient_id_hash"])
+    factory = request_id_factory or _default_request_id
+    safe_lease = max(10, min(int(lease_seconds), 1800))
+
+    await _heartbeat(
+        bridge,
+        worker_id=normalized_worker,
+        state="polling",
+        details={"mode": "wp070_canary"},
+        request_id_factory=factory,
+        phase="heartbeat-canary",
+    )
+    claims = await bridge.claim_provider_v2(
+        normalized_worker,
+        limit=1,
+        lease_seconds=safe_lease,
+        canary=normalized_canary,
+        request_id=_request_id(factory, "claim", "canary", 0),
+    )
+    if len(claims) != 1:
+        raise ProviderV2WorkerError("canary claim must return exactly one claim")
+
+    claim = claims[0]
+    if "reconciliation_only" in claim:
+        raise ProviderV2WorkerError("canary claim cannot be reconciliation-only")
+    payload = claim.get("payload")
+    if (
+        claim.get("canary") != normalized_canary
+        or claim.get("target_id") != "telegram"
+        or claim.get("provider_id") != "teebotus"
+        or claim.get("worker_id") != normalized_worker
+        or claim.get("capability_version") != TEEBOTUS_CAPABILITY_V2
+        or not isinstance(payload, Mapping)
+        or payload.get("project_id") != WP070_CANARY_PROJECT_ID
+        or claim.get("successful_recipient_refs") != []
+        or claim.get("open_recipient_refs") != []
+    ):
+        raise ProviderV2WorkerError("canary claim binding mismatch")
+    target_delivery_id = _safe_ref(
+        claim.get("target_delivery_id"),
+        field="target_delivery_id",
+    )
+    event_id = _safe_ref(claim.get("event_id"), field="event_id")
+    attempt_no = claim.get("attempt_no")
+    if type(attempt_no) is not int or attempt_no != 1:
+        raise ProviderV2WorkerError("canary claim attempt mismatch")
+    claim_token = str(claim.get("claim_token") or "")
+
+    registered = await bridge.register_provider_v2_recipients(
+        target_delivery_id=target_delivery_id,
+        worker_id=normalized_worker,
+        claim_token=claim_token,
+        recipient_refs=(recipient_id_hash,),
+        previous_attempt_no=attempt_no,
+        request_id=_request_id(factory, "register", target_delivery_id, attempt_no),
+    )
+    _canary_recipient_state(
+        registered,
+        recipient_id_hash=recipient_id_hash,
+        expected_state="pending",
+    )
+    renewed = await bridge.renew_provider_v2_claim(
+        target_delivery_id=target_delivery_id,
+        worker_id=normalized_worker,
+        claim_token=claim_token,
+        lease_seconds=safe_lease,
+        request_id=_request_id(factory, "renew", target_delivery_id, attempt_no),
+    )
+    if renewed.get("spooled"):
+        raise ProviderV2WorkerError("canary renewal was spooled")
+
+    external_message_ref_hash = ""
+    outcome: dict[str, Any]
+    try:
+        raw_message_ref = send(claim, recipient_id_hash)
+        if inspect.isawaitable(raw_message_ref):
+            raw_message_ref = await raw_message_ref
+        if isinstance(raw_message_ref, bool) or not isinstance(
+            raw_message_ref, (str, int)
+        ):
+            raw_ref = ""
+        else:
+            raw_ref = str(raw_message_ref).strip()
+        if raw_ref:
+            raw_ref = _safe_ref(raw_ref, field="message_ref_key")
+            external_message_ref_hash = (
+                "sha256:" + hashlib.sha256(raw_ref.encode("utf-8")).hexdigest()
+            )
+            outcome = {
+                "recipient_ref": recipient_id_hash,
+                "status": "delivered",
+                "message_ref_key": raw_ref,
+            }
+        else:
+            outcome = {
+                "recipient_ref": recipient_id_hash,
+                "status": "possible_duplicate",
+                "possible_duplicate": True,
+                "reason_code": "missing_message_reference",
+            }
+    except Exception:
+        outcome = {
+            "recipient_ref": recipient_id_hash,
+            "status": "possible_duplicate",
+            "possible_duplicate": True,
+            "reason_code": "uncertain_send_result",
+        }
+
+    expected_state = str(outcome["status"])
+    recorded = await bridge.record_provider_v2_recipients(
+        target_delivery_id=target_delivery_id,
+        worker_id=normalized_worker,
+        claim_token=claim_token,
+        outcomes=(outcome,),
+        previous_attempt_no=attempt_no,
+        request_id=_request_id(factory, "record", target_delivery_id, attempt_no),
+    )
+    _canary_recipient_state(
+        recorded,
+        recipient_id_hash=recipient_id_hash,
+        expected_state=expected_state,
+    )
+    completed = await bridge.complete_provider_v2_claim(
+        target_delivery_id=target_delivery_id,
+        worker_id=normalized_worker,
+        claim_token=claim_token,
+        previous_attempt_no=attempt_no,
+        request_id=_request_id(factory, "complete", target_delivery_id, attempt_no),
+        outcome=expected_state,
+        error_class="",
+        retry_after_seconds=0,
+    )
+    if completed.get("spooled") or completed.get("state") != expected_state:
+        raise ProviderV2WorkerError("canary completion state mismatch")
+
+    terminal_claims = await bridge.claim_provider_v2(
+        normalized_worker,
+        limit=1,
+        lease_seconds=safe_lease,
+        canary=normalized_canary,
+        request_id=_request_id(factory, "claim-terminal", "canary", 0),
+    )
+    if terminal_claims:
+        raise ProviderV2WorkerError("terminal canary claim was not empty")
+    return {
+        "ok": expected_state == "delivered",
+        "provider_call": True,
+        "delivery_state": expected_state,
+        "event_id": event_id,
+        "target_delivery_id": target_delivery_id,
+        "recipient_id_hash": recipient_id_hash,
+        "external_message_ref_hash": external_message_ref_hash,
+    }
 
 
 async def dispatch_provider_v2_batch(

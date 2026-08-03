@@ -688,6 +688,10 @@ def _history_dispatcher_socket_path(env: Mapping[str, str] | None) -> Path:
     return candidate
 
 
+def history_dispatcher_socket_path(env: Mapping[str, str] | None = None) -> Path:
+    return _history_dispatcher_socket_path(env)
+
+
 def _history_dispatcher_item_to_legacy(item: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(item, Mapping):
         raise HistoryDispatcherError("History-Dispatcher item is not an object")
@@ -4734,6 +4738,55 @@ def _sender_for_channel(senders: Mapping[str, ProactiveSender], channel: str) ->
         if str(key or "").strip().casefold() == normalized_channel and callable(sender):
             return sender
     return None
+
+
+def resolve_private_telegram_admin_route(
+    store: AccountStore,
+    account_id: str,
+    *,
+    instance_name: str,
+    instances_dir: str | Path,
+    secret_provider: InstanceSecretProvider,
+) -> tuple[dict[str, Any] | None, str]:
+    return _resolve_codex_history_dispatch_route(
+        store,
+        account_id,
+        instance_name=instance_name,
+        instances_dir=instances_dir,
+        secret_provider=secret_provider,
+    )
+
+
+def proactive_sender_for_channel(
+    senders: Mapping[str, ProactiveSender],
+    channel: str,
+) -> ProactiveSender | None:
+    return _sender_for_channel(senders, channel)
+
+
+async def send_provider_v2_canary_claim(
+    claim: Mapping[str, Any],
+    *,
+    route: Mapping[str, Any],
+    sender: ProactiveSender,
+    recipient_id_hash: str,
+) -> object:
+    private_route = _private_telegram_route(route)
+    if private_route is None or not callable(sender):
+        raise ValueError("WP-070 Telegram route is unavailable")
+    item = provider_v2_claim_to_legacy_item(claim)
+    action = _codex_history_attachment_action(item, str(private_route["chat_id"]))
+    result = sender(
+        private_route,
+        action,
+        {
+            "source": "wp070_canary",
+            "recipient_id_hash": recipient_id_hash,
+        },
+    )
+    if isawaitable(result):
+        result = await result
+    return result
 
 
 def _codex_history_transport_error_metadata(exc: Exception) -> tuple[str, int | None, int | None]:

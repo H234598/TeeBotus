@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import socketserver
 import struct
@@ -75,6 +76,9 @@ def _server(tmp_path: Path) -> tuple[_Server, threading.Thread, Path]:
 
 
 def test_provider_v2_fixture_matches_dispatcher_contract_and_is_secret_free() -> None:
+    assert hashlib.sha256(FIXTURE.read_bytes()).hexdigest() == (
+        "0fdcad612e3198f68d42dbdc746dc18ac419c8a1c09de7b31dd1a2f5c542786a"
+    )
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
 
     assert fixture["schema_version"] == PROVIDER_API_SCHEMA_VERSION == 2
@@ -83,6 +87,16 @@ def test_provider_v2_fixture_matches_dispatcher_contract_and_is_secret_free() ->
     rendered = json.dumps(fixture, ensure_ascii=False, sort_keys=True)
     for forbidden in ("bot_token", "chat_id", "123456789:", "-1001234567890"):
         assert forbidden not in rendered
+
+
+def _canary() -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "suite": "wp070-canary",
+        "canary_id": "sha256:" + "1" * 64,
+        "recipient_id_hash": "sha256:" + "2" * 64,
+        "authorization_receipt_hash": "sha256:" + "3" * 64,
+    }
 
 
 def test_client_preserves_explicit_provider_request_id(tmp_path: Path) -> None:
@@ -210,6 +224,116 @@ def test_bridge_provider_v2_claim_uses_fixed_provider_capability_and_request_id(
             "claim-request-1",
         )
     ]
+
+
+def test_bridge_provider_v2_claim_maps_and_validates_exact_canary(tmp_path: Path) -> None:
+    response = _claim_response()
+    claim = response["data"]["claims"][0]
+    claim["event_id"] = "sha256:f3e5720d26218cb5ee77036cbb343519e3bbd7c556c1871129ee968a8f4aed2b"
+    claim["payload"]["project_id"] = (
+        "sha256:14b3611b89e7ebcf11e0131b6bcdb24c6ef27faa57f9d23f3c8338259fa4c0cd"
+    )
+    claim["canary"] = _canary()
+    client = _RecordingClient([response])
+    bridge = HistoryDispatcherBridge(
+        client,  # type: ignore[arg-type]
+        CallbackSpool(tmp_path / "legacy-spool"),
+        provider_spool=_provider_spool(tmp_path),
+    )
+
+    claims = asyncio.run(
+        bridge.claim_provider_v2(
+            "teebotus-worker",
+            limit=1,
+            canary=_canary(),
+            request_id="canary-claim-1",
+        )
+    )
+
+    assert claims == [claim]
+    assert client.calls[0][1] == json.loads(
+        json.dumps(json.loads(FIXTURE.read_text(encoding="utf-8"))["canary_claim"]["request"])
+    )
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda value: {**value, "extra": "forbidden"},
+        lambda value: {**value, "schema_version": True},
+        lambda value: {**value, "suite": "other"},
+        lambda value: {**value, "recipient_id_hash": "sha256:" + "A" * 64},
+    ],
+)
+def test_bridge_provider_v2_rejects_malformed_canary_before_claim(
+    tmp_path: Path,
+    mutation,
+) -> None:
+    client = _RecordingClient([])
+    bridge = HistoryDispatcherBridge(
+        client,  # type: ignore[arg-type]
+        CallbackSpool(tmp_path / "legacy-spool"),
+        provider_spool=_provider_spool(tmp_path),
+    )
+
+    with pytest.raises(HistoryDispatcherProtocolError, match="canary"):
+        asyncio.run(
+            bridge.claim_provider_v2(
+                "worker",
+                limit=1,
+                canary=mutation(_canary()),
+                request_id="bad-canary",
+            )
+        )
+
+    assert client.calls == []
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        lambda response: response["data"]["claims"].append(response["data"]["claims"][0].copy()),
+        lambda response: response["data"]["claims"][0]["canary"].update({"extra": "forbidden"}),
+        lambda response: response["data"]["claims"][0]["canary"].update(
+            {"authorization_receipt_hash": "sha256:" + "4" * 64}
+        ),
+        lambda response: response["data"]["claims"][0].update({"event_id": "sha256:" + "5" * 64}),
+        lambda response: response["data"]["claims"][0]["payload"].update(
+            {"project_id": "sha256:" + "6" * 64}
+        ),
+        lambda response: response["data"]["claims"][0].update(
+            {"open_recipient_refs": ["sha256:" + "2" * 64]}
+        ),
+    ],
+)
+def test_bridge_provider_v2_rejects_mismatched_canary_claim(
+    tmp_path: Path,
+    mutation,
+) -> None:
+    response = _claim_response()
+    claim = response["data"]["claims"][0]
+    claim["event_id"] = "sha256:f3e5720d26218cb5ee77036cbb343519e3bbd7c556c1871129ee968a8f4aed2b"
+    claim["payload"]["project_id"] = (
+        "sha256:14b3611b89e7ebcf11e0131b6bcdb24c6ef27faa57f9d23f3c8338259fa4c0cd"
+    )
+    claim["canary"] = _canary()
+    mutation(response)
+    client = _RecordingClient([response])
+    bridge = HistoryDispatcherBridge(
+        client,  # type: ignore[arg-type]
+        CallbackSpool(tmp_path / "legacy-spool"),
+        provider_spool=_provider_spool(tmp_path),
+    )
+
+    with pytest.raises(HistoryDispatcherProtocolError, match="canary"):
+        asyncio.run(
+            bridge.claim_provider_v2(
+                "teebotus-worker",
+                limit=1,
+                canary=_canary(),
+                request_id="mismatched-canary",
+            )
+        )
 
 
 def test_bridge_provider_v2_rejects_wrong_schema_and_provider(tmp_path: Path) -> None:

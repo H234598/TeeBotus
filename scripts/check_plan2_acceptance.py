@@ -203,6 +203,7 @@ PLAN2_TEST_PATTERNS: tuple[str, ...] = (
     "tests/test_runtime_state.py",
     "tests/test_runtime_dotenv.py",
     "tests/test_runtime_features.py",
+    "tests/test_wp070_canary.py",
     "tests/test_safe_jokes.py",
     "tests/test_signal_runner.py",
     "tests/test_sqlite_backup_sync.py",

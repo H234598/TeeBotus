@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from collections.abc import Mapping
 from typing import Any
 
+import pytest
+
+import TeeBotus.history_dispatcher_provider_v2_worker as provider_worker
 from TeeBotus.history_dispatcher_provider_v2_worker import dispatch_provider_v2_batch
 
 
@@ -247,3 +252,170 @@ def test_provider_v2_worker_records_transport_failure_instead_of_raising() -> No
             "reason_code": "send_error_timeouterror",
         },
     )
+
+
+def _canary_claim() -> dict[str, Any]:
+    canary = {
+        "schema_version": 1,
+        "suite": "wp070-canary",
+        "canary_id": "sha256:" + "1" * 64,
+        "recipient_id_hash": "sha256:" + "2" * 64,
+        "authorization_receipt_hash": "sha256:" + "3" * 64,
+    }
+    return {
+        **_claim(),
+        "target_delivery_id": "delivery-" + "d" * 64,
+        "event_id": "sha256:f3e5720d26218cb5ee77036cbb343519e3bbd7c556c1871129ee968a8f4aed2b",
+        "attempt_no": 1,
+        "payload": {
+            "text": "WP070 authorized Telegram canary.",
+            "project_id": "sha256:14b3611b89e7ebcf11e0131b6bcdb24c6ef27faa57f9d23f3c8338259fa4c0cd",
+        },
+        "successful_recipient_refs": [],
+        "open_recipient_refs": [],
+        "canary": canary,
+    }
+
+
+class FakeCanaryBridge(FakeBridge):
+    def __init__(self) -> None:
+        super().__init__()
+        self.claim_batches = [[_canary_claim()], []]
+        recipient_hash = "sha256:" + "2" * 64
+        self.register_result = {
+            "ok": True,
+            "recipients": [{"recipient_ref": recipient_hash, "state": "pending"}],
+        }
+        self.record_result = {
+            "ok": True,
+            "recipients": [{"recipient_ref": recipient_hash, "state": "delivered"}],
+        }
+
+    async def claim_provider_v2(self, worker_id: str, **kwargs: Any) -> list[dict[str, Any]]:
+        self.calls.append(("claim", {"worker_id": worker_id, **kwargs}))
+        if not self.claim_batches:
+            raise AssertionError("unexpected canary claim")
+        return self.claim_batches.pop(0)
+
+
+def _canary() -> dict[str, Any]:
+    return dict(_canary_claim()["canary"])
+
+
+def test_provider_v2_canary_delivers_once_and_requires_terminal_second_claim() -> None:
+    bridge = FakeCanaryBridge()
+    raw_message_ref = "telegram-message-7788"
+    sends: list[str] = []
+
+    async def send(_claim: Mapping[str, Any], recipient_ref: str) -> str:
+        sends.append(recipient_ref)
+        return raw_message_ref
+
+    result = asyncio.run(
+        provider_worker.dispatch_provider_v2_canary(
+            bridge,  # type: ignore[arg-type]
+            worker_id="teebotus-worker",
+            canary=_canary(),
+            send=send,
+            request_id_factory=_request_id,
+        )
+    )
+
+    expected_hash = "sha256:" + hashlib.sha256(raw_message_ref.encode()).hexdigest()
+    assert result == {
+        "ok": True,
+        "provider_call": True,
+        "delivery_state": "delivered",
+        "event_id": _canary_claim()["event_id"],
+        "target_delivery_id": "delivery-" + "d" * 64,
+        "recipient_id_hash": "sha256:" + "2" * 64,
+        "external_message_ref_hash": expected_hash,
+    }
+    assert raw_message_ref not in json.dumps(result, sort_keys=True)
+    assert sends == ["sha256:" + "2" * 64]
+    assert [name for name, _body in bridge.calls] == [
+        "heartbeat",
+        "claim",
+        "register",
+        "renew",
+        "record",
+        "complete",
+        "claim",
+    ]
+    claims = [body for name, body in bridge.calls if name == "claim"]
+    assert all(body["limit"] == 1 and body["canary"] == _canary() for body in claims)
+    record = next(body for name, body in bridge.calls if name == "record")
+    assert record["outcomes"] == (
+        {
+            "recipient_ref": "sha256:" + "2" * 64,
+            "status": "delivered",
+            "message_ref_key": raw_message_ref,
+        },
+    )
+    complete = next(body for name, body in bridge.calls if name == "complete")
+    assert complete["outcome"] == "delivered"
+
+
+@pytest.mark.parametrize("send_result", [None, ""])
+def test_provider_v2_canary_empty_message_ref_is_possible_duplicate(send_result: object) -> None:
+    bridge = FakeCanaryBridge()
+    bridge.record_result["recipients"][0]["state"] = "possible_duplicate"
+    bridge.complete_result["state"] = "possible_duplicate"
+    sends = 0
+
+    async def send(_claim: Mapping[str, Any], _recipient_ref: str) -> object:
+        nonlocal sends
+        sends += 1
+        return send_result
+
+    result = asyncio.run(
+        provider_worker.dispatch_provider_v2_canary(
+            bridge,  # type: ignore[arg-type]
+            worker_id="teebotus-worker",
+            canary=_canary(),
+            send=send,
+            request_id_factory=_request_id,
+        )
+    )
+
+    assert result["ok"] is False
+    assert result["delivery_state"] == "possible_duplicate"
+    assert result["external_message_ref_hash"] == ""
+    assert sends == 1
+    record = next(body for name, body in bridge.calls if name == "record")
+    assert record["outcomes"] == (
+        {
+            "recipient_ref": "sha256:" + "2" * 64,
+            "status": "possible_duplicate",
+            "possible_duplicate": True,
+            "reason_code": "missing_message_reference",
+        },
+    )
+
+
+def test_provider_v2_canary_send_exception_is_recorded_without_second_send() -> None:
+    bridge = FakeCanaryBridge()
+    bridge.record_result["recipients"][0]["state"] = "possible_duplicate"
+    bridge.complete_result["state"] = "possible_duplicate"
+    sends = 0
+
+    async def send(_claim: Mapping[str, Any], _recipient_ref: str) -> str:
+        nonlocal sends
+        sends += 1
+        raise TimeoutError("uncertain Telegram result")
+
+    result = asyncio.run(
+        provider_worker.dispatch_provider_v2_canary(
+            bridge,  # type: ignore[arg-type]
+            worker_id="teebotus-worker",
+            canary=_canary(),
+            send=send,
+            request_id_factory=_request_id,
+        )
+    )
+
+    assert result["delivery_state"] == "possible_duplicate"
+    assert sends == 1
+    assert [name for name, _body in bridge.calls].count("renew") == 1
+    assert [name for name, _body in bridge.calls].count("record") == 1
+    assert [name for name, _body in bridge.calls].count("complete") == 1

@@ -48,7 +48,14 @@ _SENSITIVE_REDACTION_KEYS = {
 }
 _SENSITIVE_REDACTION_KEY_FRAGMENTS = ("token", "secret", "apikey", "passphrase", "password", "api_key", "secret_key", "verifier", "cookie")
 _SENSITIVE_TEXT_FRAGMENTS = ("token", "secret", "apikey", "passphrase", "password", "api_key", "secret_key", "verifier", "cookie")
-_SENSITIVE_FIELD_ALLOWLIST = {"account_id", "linked_identities", "identity_key"}
+_SENSITIVE_FIELD_ALLOWLIST = {"account_id"}
+_SENSITIVE_IDENTITY_KEYS = {
+    "chat_id",
+    "identity",
+    "identity_key",
+    "linked_identities",
+    "raw_route",
+}
 _SAFE_PATH_SEGMENT_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*)")
 
 
@@ -95,6 +102,7 @@ def _sanitize_output(payload: Any) -> Any:
             lowered = str(key).casefold()
             should_redact = (
                 lowered in _SENSITIVE_REDACTION_KEYS
+                or lowered in _SENSITIVE_IDENTITY_KEYS
                 or (lowered not in _SENSITIVE_FIELD_ALLOWLIST and any(fragment in lowered for fragment in _SENSITIVE_REDACTION_KEY_FRAGMENTS))
             )
             if should_redact:
@@ -438,7 +446,8 @@ def render_text_report(report: Mapping[str, Any]) -> str:
             lines.append(
                 "  account: "
                 f"{account.get('account_id', '')} authorized={_yes_no(account.get('authorized'))} "
-                f"route={route.get('channel', '<none>')}:{route.get('chat_id', '<none>')} "
+                f"route={route.get('channel', '<none>')}:{route.get('chat_type', '<none>')} "
+                f"slot={route.get('adapter_slot', '<none>')} "
                 f"outbox={account.get('outbox_items', 0)} dispatch={account.get('dispatch_results', 0)}"
             )
     return "\n".join(lines) + "\n"
@@ -575,7 +584,6 @@ def _public_route(route: Mapping[str, Any] | None) -> dict[str, Any]:
         return {}
     result: dict[str, Any] = {
         "channel": str(route.get("channel") or ""),
-        "chat_id": str(route.get("chat_id") or ""),
         "chat_type": str(route.get("chat_type") or ""),
     }
     if route.get("adapter_slot") is not None:

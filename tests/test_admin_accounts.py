@@ -699,6 +699,63 @@ def test_status_auth_report_cli_redacts_sensitive_fields(tmp_path: Path, capsys)
     assert account["authorized"] is True
 
 
+@pytest.mark.parametrize("output_format", ["json", "text"])
+def test_status_auth_report_cli_never_exposes_route_or_identity_secrets(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+    output_format: str,
+) -> None:
+    instance_dir = make_instance(tmp_path)
+    store = AccountStore(instance_dir / "data" / "accounts", "Depressionsbot", provider())
+    identity = "telegram:user:identity-private-7788"
+    chat_id = "chat-private-9911"
+    account_id = store.resolve_or_create_account(identity, display_label="Ada")
+    store.update_identity_route(
+        identity,
+        channel="telegram",
+        chat_id=chat_id,
+        chat_type="private",
+        adapter_slot=1,
+    )
+    store.write_status_auth_state(account_id, {"schema_version": 1, "authorized": True})
+    real_builder = status_auth_admin_module.build_status_auth_report
+
+    def sensitive_report(**kwargs: Any) -> dict[str, Any]:
+        report = real_builder(**kwargs)
+        account = report["instances"][0]["status_auth"]["accounts"][0]
+        account.update(
+            identity_key=identity,
+            linked_identities=[identity],
+            token="telegram-token-private-5522",
+            secret="status-secret-private-6633",
+            raw_route=f"telegram:{chat_id}:slot-1",
+        )
+        return report
+
+    monkeypatch.setattr(status_auth_admin_module, "build_status_auth_report", sensitive_report)
+
+    result = status_auth_admin_main(
+        ["report", "--instances-dir", str(tmp_path), "--format", output_format],
+        provider=provider(),
+    )
+
+    assert result == 0
+    output = capsys.readouterr().out
+    for forbidden in (
+        account_id,
+        chat_id,
+        identity,
+        "telegram-token-private-5522",
+        "status-secret-private-6633",
+        f"telegram:{chat_id}:slot-1",
+    ):
+        assert forbidden not in output
+    assert "telegram" in output
+    assert "private" in output
+    assert "1" in output
+
+
 def test_status_auth_report_cli_rejects_absolute_output_path(tmp_path: Path, capsys) -> None:
     instance_dir = make_instance(tmp_path)
     store = AccountStore(instance_dir / "data" / "accounts", "Depressionsbot", provider())

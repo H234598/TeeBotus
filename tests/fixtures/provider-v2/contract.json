@@ -28,6 +28,36 @@
     "previous_attempt_no": 1,
     "lease_seconds": 120
   },
+  "canary_claim": {
+    "request": {
+      "target_id": "telegram",
+      "provider_id": "teebotus",
+      "worker_id": "teebotus-worker",
+      "capability_version": "history-dispatcher-telegram-v2",
+      "limit": 1,
+      "lease_seconds": 120,
+      "canary": {
+        "schema_version": 1,
+        "suite": "wp070-canary",
+        "canary_id": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "recipient_id_hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "authorization_receipt_hash": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+      }
+    },
+    "response_claim": {
+      "event_id": "sha256:f3e5720d26218cb5ee77036cbb343519e3bbd7c556c1871129ee968a8f4aed2b",
+      "target_id": "telegram",
+      "provider_id": "teebotus",
+      "capability_version": "history-dispatcher-telegram-v2",
+      "canary": {
+        "schema_version": 1,
+        "suite": "wp070-canary",
+        "canary_id": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "recipient_id_hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "authorization_receipt_hash": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+      }
+    }
+  },
   "recipient_refs": [
     "status_admin_primary",
     "status_admin_secondary"

@@ -29,6 +29,10 @@ LOGGER = logging.getLogger("TeeBotus.history_dispatcher_bridge")
 PROTOCOL_VERSION = 1
 PROVIDER_API_SCHEMA_VERSION = 2
 TEEBOTUS_CAPABILITY_V2 = "history-dispatcher-telegram-v2"
+WP070_CANARY_SUITE = "wp070-canary"
+WP070_CANARY_PROJECT_ID = (
+    "sha256:14b3611b89e7ebcf11e0131b6bcdb24c6ef27faa57f9d23f3c8338259fa4c0cd"
+)
 PROVIDER_V2_OPERATIONS = (
     "provider.v2.claim",
     "provider.v2.reclaim",
@@ -63,6 +67,16 @@ PROVIDER_SPOOLABLE_OPERATIONS = frozenset(
 _SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _SAFE_OPAQUE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 _SAFE_CLAIM_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,512}$")
+_SHA256_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+_WP070_CANARY_FIELDS = frozenset(
+    {
+        "schema_version",
+        "suite",
+        "canary_id",
+        "recipient_id_hash",
+        "authorization_receipt_hash",
+    }
+)
 
 
 class HistoryDispatcherError(RuntimeError):
@@ -706,6 +720,34 @@ def _recipient_refs(values: object, *, field: str) -> list[str]:
     return result
 
 
+def validate_wp070_canary(value: object) -> dict[str, Any]:
+    if not isinstance(value, Mapping) or set(value) != _WP070_CANARY_FIELDS:
+        raise HistoryDispatcherProtocolError(
+            "canary must contain exactly the supported fields"
+        )
+    if type(value.get("schema_version")) is not int or value["schema_version"] != 1:
+        raise HistoryDispatcherProtocolError("canary schema_version is unsupported")
+    if value.get("suite") != WP070_CANARY_SUITE:
+        raise HistoryDispatcherProtocolError("canary suite is unsupported")
+    for field in (
+        "canary_id",
+        "recipient_id_hash",
+        "authorization_receipt_hash",
+    ):
+        if not isinstance(value.get(field), str) or not _SHA256_DIGEST_RE.fullmatch(
+            value[field]
+        ):
+            raise HistoryDispatcherProtocolError(
+                f"canary {field} must be a lowercase sha256 digest"
+            )
+    return dict(value)
+
+
+def _wp070_canary_event_id(canary_id: str) -> str:
+    digest = hashlib.sha256(f"{canary_id}\0telegram".encode("utf-8")).hexdigest()
+    return f"sha256:{digest}"
+
+
 class HistoryDispatcherBridge:
     def __init__(
         self,
@@ -824,19 +866,27 @@ class HistoryDispatcherBridge:
         *,
         limit: int = 20,
         lease_seconds: int = 120,
+        canary: Mapping[str, Any] | None = None,
         request_id: str | None = None,
     ) -> list[dict[str, Any]]:
         normalized_worker = _opaque_ref(worker_id, field="worker_id")
+        body: dict[str, Any] = {
+            "target_id": "telegram",
+            "provider_id": "teebotus",
+            "worker_id": normalized_worker,
+            "capability_version": TEEBOTUS_CAPABILITY_V2,
+            "limit": max(1, min(int(limit), 100)),
+            "lease_seconds": max(10, min(int(lease_seconds), 1800)),
+        }
+        expected_canary: dict[str, Any] | None = None
+        if canary is not None:
+            if type(limit) is not int or limit != 1:
+                raise HistoryDispatcherProtocolError("canary claim limit must equal one")
+            expected_canary = validate_wp070_canary(canary)
+            body["canary"] = expected_canary
         response = await self.client.request_async(
             "provider.v2.claim",
-            {
-                "target_id": "telegram",
-                "provider_id": "teebotus",
-                "worker_id": normalized_worker,
-                "capability_version": TEEBOTUS_CAPABILITY_V2,
-                "limit": max(1, min(int(limit), 100)),
-                "lease_seconds": max(10, min(int(lease_seconds), 1800)),
-            },
+            body,
             request_id=_request_id(request_id),
         )
         data = _provider_response_data(
@@ -851,6 +901,10 @@ class HistoryDispatcherBridge:
         if not isinstance(raw_claims, list):
             raise HistoryDispatcherProtocolError(
                 "History-Dispatcher provider claim returned invalid claims"
+            )
+        if expected_canary is not None and len(raw_claims) > 1:
+            raise HistoryDispatcherProtocolError(
+                "History-Dispatcher canary claim returned multiple claims"
             )
         claims: list[dict[str, Any]] = []
         seen_targets: set[str] = set()
@@ -914,6 +968,26 @@ class HistoryDispatcherBridge:
                 claim.get("open_recipient_refs"),
                 field="open_recipient_refs",
             )
+            if expected_canary is not None:
+                response_canary = validate_wp070_canary(claim.get("canary"))
+                if response_canary != expected_canary:
+                    raise HistoryDispatcherProtocolError(
+                        "History-Dispatcher canary claim metadata mismatch"
+                    )
+                if claim.get("event_id") != _wp070_canary_event_id(
+                    str(expected_canary["canary_id"])
+                ):
+                    raise HistoryDispatcherProtocolError(
+                        "History-Dispatcher canary event mismatch"
+                    )
+                if claim["payload"].get("project_id") != WP070_CANARY_PROJECT_ID:
+                    raise HistoryDispatcherProtocolError(
+                        "History-Dispatcher canary project mismatch"
+                    )
+                if claim["successful_recipient_refs"] or claim["open_recipient_refs"]:
+                    raise HistoryDispatcherProtocolError(
+                        "History-Dispatcher canary recipient binding mismatch"
+                    )
             claims.append(claim)
         return claims
 
