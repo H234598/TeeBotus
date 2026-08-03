@@ -76,24 +76,80 @@ class _ProcessResult:
     stderr_truncated: bool
 
 
+class _ActiveProcessRegistry:
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._generation = 0
+        self._active: set[subprocess.Popen[str]] = set()
+        self._cancelling_pids: set[int] = set()
+
+    def begin_call(self) -> int:
+        with self._lock:
+            return self._generation
+
+    def register(self, process: subprocess.Popen[str], generation: int) -> None:
+        with self._lock:
+            self._active.add(process)
+            cancelled = generation != self._generation
+        if cancelled:
+            self._schedule_cancel(process)
+
+    def unregister(self, process: subprocess.Popen[str]) -> None:
+        with self._lock:
+            self._active.discard(process)
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._generation += 1
+            active = tuple(self._active)
+        for process in active:
+            self._schedule_cancel(process)
+
+    def _schedule_cancel(self, process: subprocess.Popen[str]) -> None:
+        with self._lock:
+            if process.returncode is not None or process.pid in self._cancelling_pids:
+                return
+            self._cancelling_pids.add(process.pid)
+        _signal_process_group(process, signal.SIGTERM)
+        threading.Thread(
+            target=self._escalate_cancel,
+            args=(process,),
+            name=f"wirtelprimpf-generator-cancel-{process.pid}",
+            daemon=True,
+        ).start()
+
+    def _escalate_cancel(self, process: subprocess.Popen[str]) -> None:
+        try:
+            threading.Event().wait(_TERMINATION_GRACE_SECONDS)
+            if process.poll() is None:
+                _signal_process_group(process, signal.SIGKILL)
+        finally:
+            with self._lock:
+                self._cancelling_pids.discard(process.pid)
+
+
 class WirtelprimpfGeneratorClient:
     def __init__(self, config: WirtelprimpfConfig) -> None:
         self._config = config
+        self._processes = _ActiveProcessRegistry()
 
     def capabilities(self) -> GeneratorCapabilities:
         paths = _runtime_paths(self._config)
         clean_env = _load_generator_environment(paths.env_file)
-        return self._capabilities(paths, clean_env)
+        return self._capabilities(paths, clean_env, self._processes.begin_call())
+
+    def cancel(self) -> None:
+        """Request cancellation of every subprocess active for this client."""
+
+        self._processes.cancel()
 
     def run(self, request: GeneratorRequest, job_dir: Path) -> GeneratorResult:
+        generation = self._processes.begin_call()
         paths = _runtime_paths(self._config)
         private_job = _prepare_job_directory(Path(job_dir))
         clean_env = _load_generator_environment(paths.env_file)
-        capabilities = self._capabilities(paths, clean_env)
-        try:
-            checked_request = GeneratorRequest.from_mapping(request.to_mapping())
-        except (AttributeError, GeneratorModelError) as exc:
-            raise GeneratorContractError(f"invalid generator request: {exc}") from exc
+        capabilities = self._capabilities(paths, clean_env, generation)
+        checked_request = _checked_generator_request(request)
 
         request_path = private_job / "request.json"
         result_path = private_job / "result.json"
@@ -111,32 +167,73 @@ class WirtelprimpfGeneratorClient:
             cwd=paths.source_repo,
             clean_env=clean_env,
             timeout_seconds=self._config.generator_timeout_seconds,
+            process_registry=self._processes,
+            generation=generation,
         )
         if process_result.returncode != 0 and not os.path.lexists(result_path):
             raise _process_failure(process_result, clean_env)
 
-        result = _read_generator_result(result_path)
-        if result.operation != checked_request.operation:
-            raise GeneratorContractError("generator result operation does not match request operation")
-        if result.cat_identity != checked_request.secret_agent_cat:
-            raise GeneratorContractError("generator result cat_identity does not match request")
-        if result.generator_version != capabilities.generator_version:
-            raise GeneratorContractError("generator result version does not match capability version")
-        allowed_local_root, allowed_repo_root = _artifact_roots(clean_env, paths.source_repo)
-        validated = validate_generator_result(
-            result,
-            expected_request_id=checked_request.request_id,
-            allowed_local_root=allowed_local_root,
-            allowed_repo_root=allowed_repo_root,
+        validated = self._validate_result(
+            _read_generator_result(result_path),
+            request=checked_request,
+            capabilities=capabilities,
+            paths=paths,
+            clean_env=clean_env,
         )
         if process_result.returncode != 0 and validated.status != "succeeded_publish_pending":
             raise _process_failure(process_result, clean_env)
         return validated
 
+    def recover(self, request: GeneratorRequest, job_dir: Path) -> GeneratorResult | None:
+        """Validate an existing result without starting a generation request."""
+
+        requested_job = Path(job_dir)
+        if not os.path.lexists(requested_job):
+            return None
+        private_job = _existing_job_directory(requested_job)
+        result_path = private_job / "result.json"
+        if not os.path.lexists(result_path):
+            return None
+        generation = self._processes.begin_call()
+        paths = _runtime_paths(self._config)
+        clean_env = _load_generator_environment(paths.env_file)
+        capabilities = self._capabilities(paths, clean_env, generation)
+        return self._validate_result(
+            _read_generator_result(result_path),
+            request=_checked_generator_request(request),
+            capabilities=capabilities,
+            paths=paths,
+            clean_env=clean_env,
+        )
+
+    @staticmethod
+    def _validate_result(
+        result: GeneratorResult,
+        *,
+        request: GeneratorRequest,
+        capabilities: GeneratorCapabilities,
+        paths: _RuntimePaths,
+        clean_env: Mapping[str, str],
+    ) -> GeneratorResult:
+        if result.operation != request.operation:
+            raise GeneratorContractError("generator result operation does not match request operation")
+        if result.cat_identity != request.secret_agent_cat:
+            raise GeneratorContractError("generator result cat_identity does not match request")
+        if result.generator_version != capabilities.generator_version:
+            raise GeneratorContractError("generator result version does not match capability version")
+        allowed_local_root, allowed_repo_root = _artifact_roots(clean_env, paths.source_repo)
+        return validate_generator_result(
+            result,
+            expected_request_id=request.request_id,
+            allowed_local_root=allowed_local_root,
+            allowed_repo_root=allowed_repo_root,
+        )
+
     def _capabilities(
         self,
         paths: _RuntimePaths,
         clean_env: Mapping[str, str],
+        generation: int,
     ) -> GeneratorCapabilities:
         argv = [str(paths.python), str(paths.script), "--contract-capabilities", "--json"]
         process_result = _execute_generator(
@@ -144,6 +241,8 @@ class WirtelprimpfGeneratorClient:
             cwd=paths.source_repo,
             clean_env=clean_env,
             timeout_seconds=self._config.generator_timeout_seconds,
+            process_registry=self._processes,
+            generation=generation,
         )
         if process_result.returncode != 0:
             raise _process_failure(process_result, clean_env)
@@ -163,6 +262,13 @@ class WirtelprimpfGeneratorClient:
         ):
             raise GeneratorContractError("generator capabilities are incompatible with contract schema 1")
         return capabilities
+
+
+def _checked_generator_request(request: GeneratorRequest) -> GeneratorRequest:
+    try:
+        return GeneratorRequest.from_mapping(request.to_mapping())
+    except (AttributeError, GeneratorModelError) as exc:
+        raise GeneratorContractError(f"invalid generator request: {exc}") from exc
 
 
 def validate_generator_result(
@@ -291,12 +397,26 @@ def _is_stripped_environment_key(key: str) -> bool:
 
 
 def _prepare_job_directory(job_dir: Path) -> Path:
+    job_dir = _private_job_directory(job_dir, create=True)
+    for filename in ("request.json", "result.json"):
+        if os.path.lexists(job_dir / filename):
+            raise GeneratorContractError(f"generator job {filename} must not already exist")
+    return job_dir
+
+
+def _existing_job_directory(job_dir: Path) -> Path:
+    return _private_job_directory(job_dir, create=False)
+
+
+def _private_job_directory(job_dir: Path, *, create: bool) -> Path:
     if not job_dir.is_absolute() or ".." in job_dir.parts:
         raise GeneratorContractError("generator job directory must be an absolute normalized path")
     _reject_symlink_components(job_dir, "generator job directory")
     try:
         job_stat = job_dir.stat(follow_symlinks=False)
     except FileNotFoundError:
+        if not create:
+            raise GeneratorContractError("generator job directory does not exist") from None
         try:
             job_dir.mkdir(mode=0o700)
         except OSError as exc:
@@ -306,9 +426,6 @@ def _prepare_job_directory(job_dir: Path) -> Path:
         raise GeneratorContractError("cannot inspect generator job directory") from exc
     if not stat.S_ISDIR(job_stat.st_mode) or stat.S_IMODE(job_stat.st_mode) != 0o700:
         raise GeneratorContractError("generator job directory must be a regular 0700 directory")
-    for filename in ("request.json", "result.json"):
-        if os.path.lexists(job_dir / filename):
-            raise GeneratorContractError(f"generator job {filename} must not already exist")
     return job_dir
 
 
@@ -348,6 +465,8 @@ def _execute_generator(
     cwd: Path,
     clean_env: Mapping[str, str],
     timeout_seconds: float,
+    process_registry: _ActiveProcessRegistry,
+    generation: int,
 ) -> _ProcessResult:
     try:
         process = subprocess.Popen(
@@ -366,40 +485,44 @@ def _execute_generator(
     except OSError as exc:
         raise GeneratorProcessError("generator process could not be started") from exc
 
-    assert process.stdout is not None
-    assert process.stderr is not None
-    stdout_buffer = bytearray()
-    stderr_buffer = bytearray()
-    stdout_truncated = [False]
-    stderr_truncated = [False]
-    readers = [
-        threading.Thread(
-            target=_drain_bounded_output,
-            args=(process.stdout, stdout_buffer, stdout_truncated),
-            daemon=True,
-        ),
-        threading.Thread(
-            target=_drain_bounded_output,
-            args=(process.stderr, stderr_buffer, stderr_truncated),
-            daemon=True,
-        ),
-    ]
-    for reader in readers:
-        reader.start()
+    process_registry.register(process, generation)
     try:
-        process.wait(timeout=timeout_seconds)
-    except subprocess.TimeoutExpired as exc:
-        _terminate_process_group(process)
+        assert process.stdout is not None
+        assert process.stderr is not None
+        stdout_buffer = bytearray()
+        stderr_buffer = bytearray()
+        stdout_truncated = [False]
+        stderr_truncated = [False]
+        readers = [
+            threading.Thread(
+                target=_drain_bounded_output,
+                args=(process.stdout, stdout_buffer, stdout_truncated),
+                daemon=True,
+            ),
+            threading.Thread(
+                target=_drain_bounded_output,
+                args=(process.stderr, stderr_buffer, stderr_truncated),
+                daemon=True,
+            ),
+        ]
+        for reader in readers:
+            reader.start()
+        try:
+            process.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired as exc:
+            _terminate_process_group(process)
+            _join_output_readers(readers)
+            raise GeneratorTimeoutError("generator process timed out and its process group was terminated") from exc
         _join_output_readers(readers)
-        raise GeneratorTimeoutError("generator process timed out and its process group was terminated") from exc
-    _join_output_readers(readers)
-    return _ProcessResult(
-        returncode=process.returncode or 0,
-        stdout=stdout_buffer.decode("utf-8", errors="replace"),
-        stderr=stderr_buffer.decode("utf-8", errors="replace"),
-        stdout_truncated=stdout_truncated[0],
-        stderr_truncated=stderr_truncated[0],
-    )
+        return _ProcessResult(
+            returncode=process.returncode or 0,
+            stdout=stdout_buffer.decode("utf-8", errors="replace"),
+            stderr=stderr_buffer.decode("utf-8", errors="replace"),
+            stdout_truncated=stdout_truncated[0],
+            stderr_truncated=stderr_truncated[0],
+        )
+    finally:
+        process_registry.unregister(process)
 
 
 def _drain_bounded_output(stream: IO[str], output: bytearray, truncated: list[bool]) -> None:
@@ -421,22 +544,23 @@ def _join_output_readers(readers: Sequence[threading.Thread]) -> None:
 
 
 def _terminate_process_group(process: subprocess.Popen[str]) -> None:
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        pass
+    _signal_process_group(process, signal.SIGTERM)
     try:
         process.wait(timeout=_TERMINATION_GRACE_SECONDS)
         return
     except subprocess.TimeoutExpired:
         pass
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
+    _signal_process_group(process, signal.SIGKILL)
     try:
         process.wait(timeout=_TERMINATION_GRACE_SECONDS)
     except subprocess.TimeoutExpired:
+        pass
+
+
+def _signal_process_group(process: subprocess.Popen[str], sent_signal: signal.Signals) -> None:
+    try:
+        os.killpg(process.pid, sent_signal)
+    except (ProcessLookupError, PermissionError):
         pass
 
 

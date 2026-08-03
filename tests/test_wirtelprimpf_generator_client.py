@@ -7,6 +7,8 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
+import time
 from dataclasses import dataclass, replace
 from io import StringIO
 from pathlib import Path
@@ -40,7 +42,10 @@ FAKE_GENERATOR = r'''#!/usr/bin/env python3
 import hashlib
 import json
 import os
+import signal
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 OTHER_REQUEST_ID = "22222222-2222-4222-8222-222222222222"
@@ -73,6 +78,22 @@ if sys.argv[1:] == ["--contract-capabilities", "--json"]:
     raise SystemExit(0)
 
 record("run")
+if mode == "block_ignore_term":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    child = subprocess.Popen([
+        sys.executable,
+        "-c",
+        "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",
+    ])
+    path = Path(os.environ["WIRTELPRIMPF_TEST_LOG"])
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({
+            "phase": "blocking",
+            "pid": os.getpid(),
+            "child_pid": child.pid,
+        }, sort_keys=True) + "\n")
+    while True:
+        time.sleep(1)
 if mode == "fail_loud":
     secret = os.environ["OPENAI_API_KEY"]
     sys.stdout.write(
@@ -236,6 +257,25 @@ def _secret_agent_request() -> GeneratorRequest:
 
 def _records(runtime: GeneratorRuntime) -> list[dict[str, Any]]:
     return [json.loads(line) for line in runtime.log_path.read_text(encoding="utf-8").splitlines()]
+
+
+def _wait_for_record(runtime: GeneratorRuntime, phase: str, timeout: float = 3.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if runtime.log_path.exists():
+            for record in _records(runtime):
+                if record["phase"] == phase:
+                    return record
+        time.sleep(0.01)
+    raise AssertionError(f"generator phase did not appear: {phase}")
+
+
+def _process_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def _artifact_result(
@@ -445,6 +485,60 @@ def test_timeout_terminates_process_group_then_kills(
 
     assert signals == [signal.SIGTERM, signal.SIGKILL]
     assert wait_timeouts == [10, 10, 5, 5]
+
+
+def test_cancel_terminates_active_process_group_without_blocking_caller(
+    generator_runtime: GeneratorRuntime,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_environment(generator_runtime, "WIRTELPRIMPF_TEST_MODE=block_ignore_term")
+    monkeypatch.setattr(
+        "TeeBotus.features.wirtelprimpf.generator_client._TERMINATION_GRACE_SECONDS",
+        0.05,
+    )
+    client = WirtelprimpfGeneratorClient(generator_runtime.config)
+    errors: list[BaseException] = []
+
+    def run_client() -> None:
+        try:
+            client.run(_story_request(), tmp_path / "job")
+        except BaseException as exc:  # noqa: BLE001 - assertion captures worker-thread failure.
+            errors.append(exc)
+
+    run_thread = threading.Thread(target=run_client, name="real-generator-client")
+    run_thread.start()
+    blocking = _wait_for_record(generator_runtime, "blocking")
+
+    started = time.monotonic()
+    client.cancel()
+    cancel_elapsed = time.monotonic() - started
+    run_thread.join(timeout=2)
+
+    assert cancel_elapsed < 0.2
+    assert not run_thread.is_alive()
+    assert errors and isinstance(errors[0], GeneratorProcessError)
+    assert not _process_exists(blocking["pid"])
+    assert not _process_exists(blocking["child_pid"])
+
+
+def test_recover_reuses_strict_validation_and_rejects_outside_root(
+    generator_runtime: GeneratorRuntime,
+    tmp_path: Path,
+) -> None:
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(b"outside")
+    job_dir = tmp_path / "job"
+    job_dir.mkdir(mode=0o700)
+    result_path = job_dir / "result.json"
+    result_path.write_text(json.dumps(_artifact_result(outside).to_mapping()), encoding="utf-8")
+    result_path.chmod(0o600)
+    client = WirtelprimpfGeneratorClient(generator_runtime.config)
+
+    with pytest.raises(GeneratorContractError, match="outside.*root"):
+        client.recover(_story_request(), job_dir)
+
+    assert [record["phase"] for record in _records(generator_runtime)] == ["capabilities"]
 
 
 @pytest.mark.parametrize(
