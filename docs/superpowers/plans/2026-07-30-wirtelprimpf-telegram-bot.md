@@ -104,7 +104,7 @@ requirements:
 | Callback-ID | Callback wird als synthetische Nachricht erzeugt; `event_id` verwendet derzeit die Nachrichten-ID. | Callback-Query-ID muss die Idempotenz-ID werden. |
 | Callback-Ack | Polling quittiert Callback Query bereits früh. | Verhalten charakterisieren und gegen spätere Regression schützen; nicht doppelt implementieren. |
 | Botkommandos | Kein `setMyCommands()`-Clientpfad. | Task 8 offen. |
-| Runtimefeatures | Historisch fehlten Featurevertrag und Lifecycle; aktuell liefern `RuntimeFeature` und `TelegramRuntimeBridge` den generischen Hook samt Start/Stop-Grenze. | Task 9 ist `complete-local-root-review-pending`. |
+| Runtimefeatures | Historisch fehlten Featurevertrag und Lifecycle; aktuell liefern `RuntimeFeature` und `TelegramRuntimeBridge` den generischen Hook samt Start/Stop-Grenze. | Task 9 ist `complete-local-root-reviewed`. |
 | Wirtelprimpf-Paket | Kein `TeeBotus/features/wirtelprimpf/`. | Tasks 10–22 offen. |
 | Verschlüsselung | `EncryptedJsonVault`, accountbezogene `flock`-Locks und zweckgebundene Vaultkeys existieren. | Wiederverwenden; keinen parallelen Kryptostack bauen. |
 | Katalog | Kein Wirtelprimpf-Katalog. | Task 13 muss Release-only-Manifeste statt Git-PNGs verwenden. |
@@ -118,7 +118,7 @@ requirements:
 | 1 | Worktree/Plan/Baseline | `complete-local` | Basis `9c7971c8`; Fullsuite: 5032 passed, 3 skipped, 17 subtests, Exit 0 in 478.18 s; lokales `origin/main` liegt 197 Commits zurück. |
 | 7 | Atomare Account-State-Mutation | `complete-local-root-reviewed` | Replaycommits `248d5412` und `96ffbbd7`; 433 geforderte Tests plus expliziter Primary-Bytevertragstest; Code-Spec und Qualität im Rootreview ohne offene Findings. |
 | 8 | Fotoaction, Kommandos, Callback-Idempotenz | `complete-local-root-reviewed` | Replayquelle `ab276fcc`; aktuelle Integrationsmatrix: 392 passed, 17 subtests; Code-Spec und Qualität im Rootreview ohne Produktcode-Findings. |
-| 9 | Generischer RuntimeFeature-Hook | `complete-local-root-review-pending` | Replayquelle `f54db8b8`; aktuelle Integrationsmatrix: 749 passed, 17 subtests; alle 6 geänderten Pythonfiles Ruff-grün. |
+| 9 | Generischer RuntimeFeature-Hook | `complete-local-root-reviewed` | Replayquelle `f54db8b8`; aktuelle Integrationsmatrix: 749 passed, 17 subtests; T9-FEATURE-01 bis T9-FEATURE-04 sowie Code, Security und Lifecycle im Rootreview ohne Produktcode-Findings. |
 | 10 | Config, State, Models, Copy, Beispielinstanz | `pending` | Keine Produktimplementation vorhanden. |
 | 11 | Sicherer Generatorclient | `pending` | Cross-Repo-Vertrag/Fixtures mit Generatortrack synchronisieren. |
 | 12 | Verschlüsselter JobStore/Worker | `pending` | Auf bestehendem Vault/Lock aufbauen. |
@@ -269,7 +269,7 @@ Fixture-Invarianten:
 - [x] GREEN: `TeeBotus/features/base.py`, Enginehook, Context und Bridge-Lifecycle.
 - [x] REFACTOR: kein Wirtelprimpf-Import im Core/Engine.
 - [x] Engine-/Runnerregressionen und zieldateibezogenes Ruff grün; mypy gemäß Gateentscheidung nicht installiert.
-- [x] Replayquelle `f54db8b8` integriert; aktuelle Pflichtmatrix: 749 passed, 17 subtests; Rootreview ausstehend.
+- [x] Replayquelle `f54db8b8` integriert; aktuelle Pflichtmatrix: 749 passed, 17 subtests; Rootreview sauber ohne Produktcode-Findings.
 
 ### Block E – Task 10: Config/State/Copy
 
@@ -352,8 +352,9 @@ Fixture-Invarianten:
 | 2026-08-03 | Task 9 Preflight | Engine-/Bot-/Telegram-/Signal-/Matrix-Nachbartests vor Replay | Exit 0; 720 passed, 17 subtests; 54.10 s | netzisolierte Basis `da89c881` |
 | 2026-08-03 | Task 9 Replay | Cherry-pick `f54db8b8` | Konflikte in Engine und Plan semantisch aufgelöst | aktuelle Main-Produkt-/Securitypfade erhalten |
 | 2026-08-03 | Task 9 Konflikt-TDD | aktiver RouteTo-Pending-State gegen Featurepriorität | RED: RouteTo lief vor Feature; GREEN: 1 passed | Feature nach Instruktionsgate, vor generischem RouteTo/LLM; leere Featureliste unverändert |
-| 2026-08-03 | Task 9 Regression | RuntimeFeature, Engine, Bot, TelegramRunner, Signal, Matrix und RouteTo | Exit 0; 749 passed, 17 subtests; 62.18 s | netzisoliert; `complete-local-root-review-pending` |
+| 2026-08-03 | Task 9 Regression | RuntimeFeature, Engine, Bot, TelegramRunner, Signal, Matrix und RouteTo | Exit 0; 749 passed, 17 subtests; 62.18 s | netzisoliert; `complete-local-root-reviewed` |
 | 2026-08-03 | Task 9 Ruff | alle 6 geänderten Pythonfiles | Exit 0 | keine neue Ruff-Schuld |
+| 2026-08-03 | Task 9 Rootreview | T9-FEATURE-01 bis T9-FEATURE-04; Code-/Security-/Lifecycle-Review | vollständig erfüllt; 0 Produktcode-Findings | `complete-local-root-reviewed`; keine Fixes am Produktcode |
 
 ## 8. Stop- und Eskalationsbedingungen
 
