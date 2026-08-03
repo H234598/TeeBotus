@@ -173,6 +173,27 @@ def test_random_image_excludes_secret_working_temp_and_untracked(tmp_path: Path)
     assert chosen.image_path not in {secret.image, temporary.image}
 
 
+def test_random_record_is_reverified_and_can_be_invalidated_without_rebuild(tmp_path: Path) -> None:
+    module = _catalog_module()
+    repo = _repo(tmp_path)
+    fixture = _write_generation(repo / "Wirtelprimpf", "normal", generation_id="generation-1")
+    assert fixture.story_part is not None
+    _track(repo, fixture.sidecar, fixture.image, fixture.prompt, fixture.story_part)
+    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
+    catalog.rebuild()
+    record = catalog.random_normal_image(rng=FirstChoiceRng())
+    assert record is not None
+
+    assert catalog.read_verified_image(record, max_bytes=1_000_000) == PNG_BYTES
+    fixture.image.write_bytes(b"tampered")
+    with pytest.raises(module.CatalogValidationError, match="changed"):
+        catalog.read_verified_image(record, max_bytes=1_000_000)
+
+    catalog.invalidate(record.generation_id, "image disappeared before random delivery")
+
+    assert catalog.random_normal_image(rng=FirstChoiceRng()) is None
+
+
 def test_declared_repo_path_cannot_bless_untracked_actual_image(tmp_path: Path) -> None:
     module = _catalog_module()
     repo = _repo(tmp_path)

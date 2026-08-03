@@ -3,16 +3,23 @@ from __future__ import annotations
 import math
 import os
 import random
+import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
+from random import SystemRandom
 
 from TeeBotus.adapters.telegram import telegram_update_callback_query_id
 from TeeBotus.features.base import FeatureContext, FeatureResult
 from TeeBotus.features.wirtelprimpf.callbacks import CallbackTokenStore
-from TeeBotus.features.wirtelprimpf.catalog import WirtelprimpfCatalog
+from TeeBotus.features.wirtelprimpf.catalog import (
+    CatalogError,
+    CatalogValidationError,
+    WirtelprimpfCatalog,
+)
 from TeeBotus.features.wirtelprimpf.config import WIRTELPRIMPF_INSTANCE_NAME, WirtelprimpfConfig
 from TeeBotus.features.wirtelprimpf.copy import (
     EXPIRED_SELECTION_TEXT,
@@ -23,7 +30,9 @@ from TeeBotus.features.wirtelprimpf.copy import (
     PETTING_QUESTION_TEXT,
     PRIVATE_ONLY_TEXT,
     PURR_TEXT,
-    RANDOM_MENU_TEXT,
+    RANDOM_CAPTION,
+    RANDOM_EMPTY_TEXT,
+    RANDOM_UNAVAILABLE_TEXT,
     REPO_TEXT,
     SECRET_AGENT_MENU_TEXT,
     START_TEXT,
@@ -36,7 +45,7 @@ from TeeBotus.features.wirtelprimpf.models import GeneratorRequest, Wirtelprimpf
 from TeeBotus.features.wirtelprimpf.quota import StoryQuotaService
 from TeeBotus.features.wirtelprimpf.state import WirtelprimpfAccountStateStore, WirtelprimpfJobStore
 from TeeBotus.features.wirtelprimpf.worker import WirtelprimpfJobRunner
-from TeeBotus.runtime.actions import AnswerCallbackQuery, MessageButton, SendText
+from TeeBotus.runtime.actions import AnswerCallbackQuery, MessageButton, SendPhoto, SendText
 from TeeBotus.runtime.events import IncomingEvent
 
 
@@ -44,6 +53,16 @@ _MENU_TOKEN_TTL = timedelta(minutes=15)
 _ADMISSION_LEASE_SECONDS = 300
 _STORY_ACCEPTED_TEXT = "Schnurr … ich setze Morticia und Gomez in Bewegung."
 _QUEUE_FULL_TEXT = "Miau. Die Zeichenstube ist gerade voll. Versuche es später erneut."
+_REPOSITORY_INTENTS = frozenset(
+    {
+        "wo ist dein repo",
+        "wo ist dein repository",
+        "zeig dein repo",
+        "zeig dein repository",
+        "zeig das github repository",
+    }
+)
+_IMAGE_CONTENT_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
 _MENU_ACTION_COMMANDS = {
     "menu.image": "bild",
     "menu.notifications": "benachrichtigungen",
@@ -96,6 +115,7 @@ class WirtelprimpfFeature:
         job_runner: WirtelprimpfJobRunner | object,
         clock: Callable[[], datetime] | None = None,
         rng: Callable[[], float] | None = None,
+        catalog_rng: Any | None = None,
     ) -> None:
         self.context = context
         self.config = config
@@ -107,6 +127,7 @@ class WirtelprimpfFeature:
         self.job_runner = job_runner
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._rng = rng or random.random
+        self._catalog_rng = catalog_rng or SystemRandom()
 
     def start(self) -> None:
         self.catalog.rebuild()  # type: ignore[union-attr]
@@ -129,6 +150,8 @@ class WirtelprimpfFeature:
             return self._process_callback(event, account_id, callback_query_id)
         if event.text.startswith("wp1:"):
             return None
+        if repository_intent(event.text):
+            return FeatureResult(tuple(self._repo_actions(event.chat_id)))
         command = _command_name(event.text)
         if command is None or command not in {name for name, _description in _TELEGRAM_COMMANDS}:
             return None
@@ -208,27 +231,13 @@ class WirtelprimpfFeature:
         if command == "story":
             return [SendText(event.chat_id, STORY_MENU_TEXT)], True
         if command == "zufall":
-            return [SendText(event.chat_id, RANDOM_MENU_TEXT)], True
+            return self._random_image_actions(event.chat_id), True
         if command == "geheimagent":
             return [SendText(event.chat_id, SECRET_AGENT_MENU_TEXT)], True
         if command == "repo":
-            return [
-                SendText(
-                    event.chat_id,
-                    REPO_TEXT,
-                    buttons=(MessageButton("🐙 Repo", url=self.config.repo_url),),
-                )
-            ], False
+            return self._repo_actions(event.chat_id), False
         if command == "webseite":
-            if self.config.website_url is None:
-                return [SendText(event.chat_id, WEBSITE_MISSING_TEXT)], False
-            return [
-                SendText(
-                    event.chat_id,
-                    WEBSITE_TEXT,
-                    buttons=(MessageButton("🌐 Webseite", url=self.config.website_url),),
-                )
-            ], False
+            return self._website_actions(event.chat_id), False
         if command == "cancel":
             cancelled = self.account_state.mutate(account_id, _cancel_pending_dialog)
             if not cancelled:
@@ -296,7 +305,7 @@ class WirtelprimpfFeature:
         )
         try:
             self.job_store.finalize_admission(job)
-        except Exception:
+        except CatalogError:
             if owns_admission and self.job_store.cancel_admission(
                 canonical_job_id,
                 "story admission finalization failed",
@@ -310,6 +319,75 @@ class WirtelprimpfFeature:
             raise
         self.job_runner.wake()  # type: ignore[union-attr]
         return [SendText(event.chat_id, _STORY_ACCEPTED_TEXT)]
+
+    def _random_image_actions(self, chat_id: str) -> list[Any]:
+        rebuilt = False
+        for _attempt in range(2):
+            try:
+                record = self.catalog.random_normal_image(rng=self._catalog_rng)  # type: ignore[union-attr]
+            except CatalogError:
+                if rebuilt or not self._rebuild_catalog():
+                    return [SendText(chat_id, RANDOM_UNAVAILABLE_TEXT)]
+                rebuilt = True
+                continue
+            if record is None:
+                return [SendText(chat_id, RANDOM_EMPTY_TEXT)]
+            try:
+                data = self.catalog.read_verified_image(  # type: ignore[union-attr]
+                    record,
+                    max_bytes=self.config.max_photo_bytes,
+                )
+                assert record.image_path is not None
+                content_type = _IMAGE_CONTENT_TYPES.get(record.image_path.suffix.casefold())
+                if content_type is None:
+                    raise CatalogValidationError("random image extension is unsupported")
+            except (CatalogValidationError, OSError):
+                try:
+                    self.catalog.invalidate(  # type: ignore[union-attr]
+                        record.generation_id,
+                        "image unavailable during random delivery",
+                    )
+                except CatalogError:
+                    if not rebuilt:
+                        rebuilt = self._rebuild_catalog()
+                continue
+            return [
+                SendPhoto(
+                    chat_id,
+                    data,
+                    filename=record.image_path.name,
+                    content_type=content_type,
+                    caption=RANDOM_CAPTION,
+                )
+            ]
+        return [SendText(chat_id, RANDOM_UNAVAILABLE_TEXT)]
+
+    def _rebuild_catalog(self) -> bool:
+        try:
+            self.catalog.rebuild()  # type: ignore[union-attr]
+        except Exception:
+            return False
+        return True
+
+    def _repo_actions(self, chat_id: str) -> list[Any]:
+        return [
+            SendText(
+                chat_id,
+                f"{REPO_TEXT}\n{self.config.repo_url}",
+                buttons=(MessageButton("🐙 Repo", url=self.config.repo_url),),
+            )
+        ]
+
+    def _website_actions(self, chat_id: str) -> list[Any]:
+        if self.config.website_url is None:
+            return [SendText(chat_id, WEBSITE_MISSING_TEXT)]
+        return [
+            SendText(
+                chat_id,
+                f"{WEBSITE_TEXT}\n{self.config.website_url}",
+                buttons=(MessageButton("🌐 Webseite", url=self.config.website_url),),
+            )
+        ]
 
     def _menu_action(self, chat_id: str, account_id: str, now: datetime, text: str) -> SendText:
         def token(label: str, action: str) -> MessageButton:
@@ -422,6 +500,13 @@ def _command_name(text: str) -> str | None:
     token = stripped.split(maxsplit=1)[0][1:]
     command = token.split("@", maxsplit=1)[0].casefold()
     return command or None
+
+
+def repository_intent(text: str) -> bool:
+    normalized = unicodedata.normalize("NFKD", str(text or "").casefold())
+    plain = "".join(character for character in normalized if not unicodedata.combining(character))
+    phrase = " ".join(re.findall(r"[a-z0-9]+", plain))
+    return phrase in _REPOSITORY_INTENTS
 
 
 def _cancel_pending_dialog(state: WirtelprimpfAccountState) -> tuple[WirtelprimpfAccountState, bool]:

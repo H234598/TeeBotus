@@ -231,6 +231,36 @@ class WirtelprimpfCatalog:
             return None
         return rng.choice(records)
 
+    def read_verified_image(self, record: CatalogRecord, *, max_bytes: int) -> bytes:
+        if not isinstance(record, CatalogRecord) or not record.valid or record.image_path is None:
+            raise CatalogValidationError("random image record is not valid")
+        if record.image_sha256 is None or record.image_bytes is None:
+            raise CatalogValidationError("random image record has no integrity metadata")
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
+            raise CatalogValidationError("random image max_bytes must be positive")
+        if record.image_bytes > max_bytes:
+            raise CatalogValidationError("random image exceeds Telegram photo limit")
+        data = _read_regular_file(record.image_path, self.media_root, max_bytes, "random image")
+        if len(data) != record.image_bytes or hashlib.sha256(data).hexdigest() != record.image_sha256:
+            raise CatalogValidationError("random image changed after catalog selection")
+        return data
+
+    def invalidate(self, generation_id: str, reason: str) -> None:
+        checked_id = _plain_string(generation_id, "generation_id")
+        checked_reason = _plain_string(reason, "invalid reason")
+        try:
+            with self._lock, self._connection() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                cursor = connection.execute(
+                    "UPDATE generations SET valid = 0, invalid_reason = ? WHERE generation_id = ?",
+                    (checked_reason, checked_id),
+                )
+                if cursor.rowcount != 1:
+                    raise CatalogValidationError("catalog record does not exist")
+                connection.commit()
+        except sqlite3.DatabaseError as exc:
+            raise CatalogError("could not invalidate Wirtelprimpf catalog record") from exc
+
     def story_volumes(self) -> tuple[StoryVolume, ...]:
         records = self._records(
             "valid = 1 AND operation = 'story' AND story_volume IS NOT NULL",
@@ -484,8 +514,11 @@ class WirtelprimpfCatalog:
             f"SELECT {', '.join(_EXPECTED_COLUMNS)} FROM generations WHERE {where} "
             "ORDER BY created_at_utc, generation_id"
         )
-        with self._lock, self._connection() as connection:
-            rows = connection.execute(query, parameters).fetchall()
+        try:
+            with self._lock, self._connection() as connection:
+                rows = connection.execute(query, parameters).fetchall()
+        except sqlite3.DatabaseError as exc:
+            raise CatalogError("could not query Wirtelprimpf catalog") from exc
         return tuple(_record_from_row(row) for row in rows)
 
     def _tracked_repository_paths(self) -> frozenset[str]:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -17,11 +18,17 @@ from TeeBotus.features.wirtelprimpf import feature as feature_module
 from TeeBotus.features.wirtelprimpf.callbacks import CallbackTokenStore
 from TeeBotus.features.wirtelprimpf.config import GENERATOR_REPO_URL, HUB_URL, WirtelprimpfConfig
 from TeeBotus.features.wirtelprimpf.copy import EXPIRED_SELECTION_TEXT, HELP_TEXT, WEBSITE_MISSING_TEXT
-from TeeBotus.features.wirtelprimpf.feature import WirtelprimpfFeature, build_wirtelprimpf_feature
+from TeeBotus.features.wirtelprimpf.catalog import CatalogError, CatalogValidationError
+from TeeBotus.features.wirtelprimpf.feature import (
+    WirtelprimpfFeature,
+    build_wirtelprimpf_feature,
+    repository_intent,
+)
+from TeeBotus.features.wirtelprimpf.models import CatalogRecord
 from TeeBotus.features.wirtelprimpf.quota import StoryQuotaService
 from TeeBotus.features.wirtelprimpf.state import WirtelprimpfAccountStateStore, WirtelprimpfJobStore
 from TeeBotus.runtime.accounts import AccountStore, StaticSecretProvider, telegram_identity_key
-from TeeBotus.runtime.actions import AnswerCallbackQuery, SendText
+from TeeBotus.runtime.actions import AnswerCallbackQuery, SendPhoto, SendText
 from TeeBotus.runtime.events import IncomingEvent
 from TeeBotus.runtime.message_tracking import MessageTracker
 from TeeBotus.runtime.state import RuntimeStateStore
@@ -55,6 +62,10 @@ class RecordingCatalog:
     def rebuild(self) -> object:
         self.events.append("catalog:rebuild")
         return object()
+
+    def random_normal_image(self, *, rng: object) -> None:
+        del rng
+        return None
 
 
 class RecordingRunner:
@@ -327,6 +338,148 @@ def test_full_queue_consumes_no_story_quota(tmp_path: Path) -> None:
         "Miau. Die Zeichenstube ist gerade voll. Versuche es später erneut."
     ]
     assert harness.account_state.read(harness.account_id).story_quota["reservations"] == []
+
+
+class _RandomCatalog:
+    def __init__(self, records: list[CatalogRecord | None], *, fail_first: bool = False) -> None:
+        self.records = records
+        self.fail_first = fail_first
+        self.random_calls = 0
+        self.rebuild_calls = 0
+        self.invalidated: list[str] = []
+
+    def random_normal_image(self, *, rng: object) -> CatalogRecord | None:
+        del rng
+        self.random_calls += 1
+        if self.fail_first:
+            self.fail_first = False
+            raise CatalogError("corrupt catalog")
+        return self.records.pop(0) if self.records else None
+
+    def read_verified_image(self, record: CatalogRecord, *, max_bytes: int) -> bytes:
+        if record.generation_id in self.invalidated:
+            raise CatalogValidationError("invalidated")
+        data = record.image_path.read_bytes() if record.image_path is not None else b""
+        if len(data) > max_bytes or len(data) != record.image_bytes:
+            raise CatalogValidationError("size changed")
+        if hashlib.sha256(data).hexdigest() != record.image_sha256:
+            raise CatalogValidationError("hash changed")
+        return data
+
+    def invalidate(self, generation_id: str, reason: str) -> None:
+        del reason
+        self.invalidated.append(generation_id)
+
+    def rebuild(self) -> object:
+        self.rebuild_calls += 1
+        return object()
+
+
+def _catalog_record(path: Path, generation_id: str = "generation-1") -> CatalogRecord:
+    data = path.read_bytes()
+    return CatalogRecord(
+        generation_id=generation_id,
+        request_id="00000000-0000-0000-0000-000000000001",
+        created_at_utc=NOW,
+        operation="story",
+        cat_identity=None,
+        story_volume=1,
+        metadata_path=path.with_suffix(".meta.json"),
+        image_path=path,
+        story_part_path=None,
+        full_story_path=None,
+        image_sha256=hashlib.sha256(data).hexdigest(),
+        image_bytes=len(data),
+        repo_tracked=True,
+        source="sidecar",
+        valid=True,
+    )
+
+
+def test_random_image_uses_catalog_without_consuming_generation_quota(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    image = tmp_path / "random.png"
+    image.write_bytes(b"png-bytes")
+    catalog = _RandomCatalog([_catalog_record(image)])
+    harness.feature.catalog = catalog
+    before = harness.account_state.read(harness.account_id).story_quota
+
+    result = harness.feature.process(_event("/zufall"), harness.account_id)
+
+    assert result is not None
+    photos = [action for action in result.actions if isinstance(action, SendPhoto)]
+    assert len(photos) == 1
+    assert photos[0].data == b"png-bytes"
+    assert catalog.random_calls == 1
+    assert harness.account_state.read(harness.account_id).story_quota == before
+
+
+def test_random_image_empty_catalog_is_brief_and_catalog_corruption_rebuilds_once(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    catalog = _RandomCatalog([None], fail_first=True)
+    harness.feature.catalog = catalog
+
+    result = harness.feature.process(_event("/zufall"), harness.account_id)
+
+    assert result is not None
+    assert catalog.rebuild_calls == 1
+    assert catalog.random_calls == 2
+    assert "noch kein" in _texts(result)[0].text
+
+
+def test_random_image_invalidates_lost_record_and_retries_only_once(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    missing = tmp_path / "missing.png"
+    missing.write_bytes(b"first")
+    first = _catalog_record(missing, "generation-1")
+    missing.unlink()
+    valid_path = tmp_path / "valid.png"
+    valid_path.write_bytes(b"second")
+    second = _catalog_record(valid_path, "generation-2")
+    catalog = _RandomCatalog([first, second])
+    harness.feature.catalog = catalog
+
+    result = harness.feature.process(_event("/zufall"), harness.account_id)
+
+    assert result is not None
+    assert catalog.invalidated == ["generation-1"]
+    assert catalog.random_calls == 2
+    assert [action.data for action in result.actions if isinstance(action, SendPhoto)] == [b"second"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Wo ist dein Repo?", "Zeig das GitHub-Repository!", "ZEIG DEIN REPOSITORY"],
+)
+def test_repository_intent_accepts_only_allowlisted_free_text(tmp_path: Path, text: str) -> None:
+    harness = _harness(tmp_path)
+
+    result = harness.feature.process(_event(text), harness.account_id)
+
+    assert repository_intent(text)
+    assert result is not None
+    reply = _texts(result)[0]
+    assert harness.feature.config.repo_url in reply.text
+    assert reply.buttons[0].url == harness.feature.config.repo_url
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Ich arbeite in einem Repository.", "Wo ist dein Rehpo?", "Zeig GitHub Actions"],
+)
+def test_repository_intent_rejects_similar_nonmatching_text(text: str) -> None:
+    assert repository_intent(text) is False
+
+
+def test_configured_website_reply_uses_exact_validated_url(tmp_path: Path) -> None:
+    harness = _harness(tmp_path, website_url="https://example.org/wirtel")
+
+    result = harness.feature.process(_event("/webseite"), harness.account_id)
+
+    assert result is not None
+    reply = _texts(result)[0]
+    assert "https://example.org/wirtel" in reply.text
+    assert reply.buttons[0].url == "https://example.org/wirtel"
 
 
 def test_help_is_full_copy_without_success_purr(tmp_path: Path) -> None:
