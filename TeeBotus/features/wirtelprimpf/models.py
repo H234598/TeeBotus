@@ -653,6 +653,13 @@ class StoryVolume:
 
 
 @dataclass(frozen=True, slots=True)
+class ExportArtifact:
+    data: bytes
+    filename: str
+    content_type: str
+
+
+@dataclass(frozen=True, slots=True)
 class DigestJobKey:
     account_id: str
     local_date: date

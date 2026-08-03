@@ -173,6 +173,33 @@ def test_random_image_excludes_secret_working_temp_and_untracked(tmp_path: Path)
     assert chosen.image_path not in {secret.image, temporary.image}
 
 
+def test_normal_sidecar_referencing_secret_namespace_is_invalid(tmp_path: Path) -> None:
+    module = _catalog_module()
+    repo = _repo(tmp_path)
+    media = repo / "Wirtelprimpf"
+    fixture = _write_generation(media, "normal", generation_id="generation-1")
+    secret_dir = media / "secret-agents"
+    secret_dir.mkdir()
+    hidden = secret_dir / "hidden.png"
+    hidden.write_bytes(PNG_BYTES)
+    payload = json.loads(fixture.sidecar.read_text(encoding="utf-8"))
+    image = next(item for item in payload["artifacts"] if item["kind"] == "image")
+    image.update(
+        local_path="secret-agents/hidden.png",
+        repo_path="Wirtelprimpf/secret-agents/hidden.png",
+        sha256=hashlib.sha256(PNG_BYTES).hexdigest(),
+        bytes=len(PNG_BYTES),
+    )
+    fixture.sidecar.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    _git(repo, "add", "--", "Wirtelprimpf")
+    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
+
+    rebuilt = catalog.rebuild()
+
+    assert rebuilt.invalid == 1
+    assert catalog.story_artifacts(1) == ()
+
+
 def test_random_record_is_reverified_and_can_be_invalidated_without_rebuild(tmp_path: Path) -> None:
     module = _catalog_module()
     repo = _repo(tmp_path)
@@ -293,6 +320,34 @@ def test_legacy_rebuild_hashes_each_artifact_once(
     module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3").rebuild()
 
     assert calls == Counter({image: 1, prompt: 1})
+
+
+def test_legacy_story_accepts_canonical_symlink_inside_media_root(
+    tmp_path: Path,
+) -> None:
+    module = _catalog_module()
+    repo = _repo(tmp_path)
+    media = repo / "Wirtelprimpf"
+    stem = "wirtelprimpf_2026-08-03_12-00-00-000001_story-01"
+    image = media / f"{stem}.png"
+    prompt = media / f"{stem}.txt"
+    story_part = media / f"{stem}.md"
+    image.write_bytes(PNG_BYTES)
+    prompt.write_text("legacy prompt\n", encoding="utf-8")
+    story_part.write_text("## Teil 1\n\nNebel.\n", encoding="utf-8")
+    target = media / "canonical-story.md"
+    target.write_text("# Legacy-Nebelkatzen\n\n## Teil 1\n", encoding="utf-8")
+    canonical = media / "Wirtelprimpf_Story_I.md"
+    canonical.symlink_to(target.name)
+    _git(repo, "add", "--", "Wirtelprimpf")
+    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
+
+    rebuilt = catalog.rebuild()
+    volume = catalog.story_volumes()[0]
+
+    assert rebuilt.indexed == 1
+    assert volume.full_story_path == canonical
+    assert volume.title == "Legacy-Nebelkatzen"
 
 
 def test_broken_sidecar_is_reported_and_skipped(tmp_path: Path) -> None:
@@ -429,7 +484,7 @@ def test_story_volumes_extract_h1_title_and_fallback_title(tmp_path: Path) -> No
 
     assert [(item.volume, item.title) for item in volumes] == [
         (1, "Nebelkatzen"),
-        (2, "Band 2"),
+        (2, "Wirtelprimpf Story II"),
     ]
     assert volumes[0].full_story_path == first_story
     assert volumes[1].full_story_path == second_story
@@ -459,6 +514,50 @@ def test_out_of_range_story_volume_does_not_expand_roman_filename(
 
     assert result.indexed == 1
     assert catalog.story_artifacts(4000)[0].full_story_path is None
+
+
+def test_story_volume_accepts_canonical_symlink_resolving_inside_media_root(
+    tmp_path: Path,
+) -> None:
+    module = _catalog_module()
+    repo = _repo(tmp_path)
+    media = repo / "Wirtelprimpf"
+    _write_generation(media, "first", generation_id="generation-1")
+    canonical = media / "Wirtelprimpf_Story_I.md"
+    target = media / "canonical-story.md"
+    target.write_text("# Verlinkte Nebelkatzen\n\n## Teil 1\n", encoding="utf-8")
+    canonical.symlink_to(target.name)
+    _git(repo, "add", "--", "Wirtelprimpf")
+    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
+
+    catalog.rebuild()
+    volume = catalog.story_volumes()[0]
+
+    assert volume.full_story_path == canonical
+    assert volume.title == "Verlinkte Nebelkatzen"
+
+
+def test_story_volume_rejects_canonical_symlink_into_excluded_media(
+    tmp_path: Path,
+) -> None:
+    module = _catalog_module()
+    repo = _repo(tmp_path)
+    media = repo / "Wirtelprimpf"
+    _write_generation(media, "first", generation_id="generation-1")
+    secret_dir = media / "secret-agents"
+    secret_dir.mkdir()
+    secret = secret_dir / "private.md"
+    secret.write_text("# Geheimagent\n\nPRIVATE\n", encoding="utf-8")
+    canonical = media / "Wirtelprimpf_Story_I.md"
+    canonical.symlink_to(secret.relative_to(media))
+    _git(repo, "add", "--", "Wirtelprimpf")
+    catalog = module.WirtelprimpfCatalog(repo, tmp_path / "catalog.sqlite3")
+
+    catalog.rebuild()
+    volume = catalog.story_volumes()[0]
+
+    assert volume.full_story_path is None
+    assert volume.title == "Wirtelprimpf Story I"
 
 
 def test_story_artifacts_are_chronological(tmp_path: Path) -> None:

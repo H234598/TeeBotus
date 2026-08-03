@@ -315,7 +315,12 @@ class WirtelprimpfCatalog:
             volumes.append(
                 StoryVolume(
                     volume=volume,
-                    title=title or f"Band {volume}",
+                    title=title
+                    or (
+                        f"Wirtelprimpf Story {_int_to_roman(volume)}"
+                        if volume <= 3999
+                        else f"Band {volume}"
+                    ),
                     full_story_path=full_story,
                     artifact_count=len(entries),
                 )
@@ -366,6 +371,15 @@ class WirtelprimpfCatalog:
             invalid_reason = "metadata requires exactly one image artifact"
         elif len(stories) > 1:
             invalid_reason = "metadata contains duplicate story artifacts"
+        elif metadata.operation != "secret_agent" and any(
+            _excluded_relative(artifact.local_path)
+            or (
+                artifact.repo_path is not None
+                and _excluded_relative(artifact.repo_path)
+            )
+            for artifact in metadata.artifacts
+        ):
+            invalid_reason = "normal metadata references excluded artifact namespace"
 
         if not invalid_reason:
             try:
@@ -432,8 +446,13 @@ class WirtelprimpfCatalog:
             return None
         candidate = self.repository_root / relative
         try:
-            _read_regular_file(candidate, self.media_root, _MAX_MARKDOWN_BYTES, "story document")
-        except CatalogValidationError:
+            resolved_relative = candidate.resolve(strict=True).relative_to(
+                self.repository_root
+            ).as_posix()
+            if resolved_relative not in tracked:
+                return None
+            _read_safe_story_document(candidate, self.media_root)
+        except (CatalogValidationError, OSError, ValueError):
             return None
         return candidate
 
@@ -526,8 +545,13 @@ class WirtelprimpfCatalog:
                 continue
             candidate = self.repository_root / relative
             try:
-                text = _read_markdown(candidate, self.media_root)
-            except CatalogValidationError:
+                resolved_relative = candidate.resolve(strict=True).relative_to(
+                    self.repository_root
+                ).as_posix()
+                if resolved_relative not in tracked:
+                    continue
+                text = _read_safe_story_document(candidate, self.media_root)
+            except (CatalogValidationError, OSError, ValueError):
                 continue
             documents[volume] = (candidate, frozenset(_H2_RE.findall(text)))
         return documents
@@ -869,9 +893,31 @@ def _read_markdown(path: Path, root: Path) -> str:
         raise CatalogValidationError("story document is not UTF-8") from exc
 
 
+def _read_safe_story_document(path: Path, root: Path) -> str:
+    checked_root = _checked_directory(root, "story document root")
+    try:
+        path.relative_to(checked_root)
+        resolved = path.resolve(strict=True)
+        relative = resolved.relative_to(checked_root)
+    except (OSError, ValueError) as exc:
+        raise CatalogValidationError("story document escapes allowed root") from exc
+    if resolved.suffix.casefold() != ".md" or _excluded_relative(relative.as_posix()):
+        raise CatalogValidationError("story document resolves to excluded media")
+    encoded = _read_regular_file(
+        resolved,
+        checked_root,
+        _MAX_MARKDOWN_BYTES,
+        "story document",
+    )
+    try:
+        return encoded.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise CatalogValidationError("story document is not UTF-8") from exc
+
+
 def _story_title(path: Path, root: Path) -> str | None:
     try:
-        match = _H1_RE.search(_read_markdown(path, root))
+        match = _H1_RE.search(_read_safe_story_document(path, root))
     except CatalogValidationError:
         return None
     return None if match is None else match.group(1).strip()

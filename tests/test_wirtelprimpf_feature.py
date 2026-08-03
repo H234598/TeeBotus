@@ -24,7 +24,7 @@ from TeeBotus.features.wirtelprimpf.feature import (
     build_wirtelprimpf_feature,
     repository_intent,
 )
-from TeeBotus.features.wirtelprimpf.models import CatalogRecord
+from TeeBotus.features.wirtelprimpf.models import CatalogRecord, StoryVolume
 from TeeBotus.features.wirtelprimpf.quota import StoryQuotaService
 from TeeBotus.features.wirtelprimpf.state import WirtelprimpfAccountStateStore, WirtelprimpfJobStore
 from TeeBotus.runtime.accounts import AccountStore, StaticSecretProvider, telegram_identity_key
@@ -66,6 +66,15 @@ class RecordingCatalog:
     def random_normal_image(self, *, rng: object) -> None:
         del rng
         return None
+
+
+class StoryCatalog(RecordingCatalog):
+    def __init__(self, events: list[str], volumes: list[StoryVolume]) -> None:
+        super().__init__(events)
+        self.volumes = volumes
+
+    def story_volumes(self) -> tuple[StoryVolume, ...]:
+        return tuple(self.volumes)
 
 
 class RecordingRunner:
@@ -307,6 +316,161 @@ def test_supported_commands_reach_their_domain_route(tmp_path: Path, command: st
 
     assert result is not None
     assert needle.casefold() in "\n".join(action.text for action in _texts(result)).casefold()
+
+
+def test_story_browser_pages_and_stores_only_stable_volume_ids(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    harness.feature.catalog = StoryCatalog(
+        harness.lifecycle,
+        [StoryVolume(number, f"Titel {number}", tmp_path / f"story-{number}.md", 1) for number in range(1, 11)],
+    )
+
+    result = harness.feature.process(_event("/story"), harness.account_id)
+
+    assert result is not None
+    action = _texts(result)[0]
+    assert len([button for button in action.buttons if "Band" in button.label]) == 8
+    assert any("abgeschlossen" in button.label for button in action.buttons)
+    assert any(button.label == "Weiter" for button in action.buttons)
+    navigation = harness.callback_tokens.resolve_and_maybe_consume(
+        account_id=harness.account_id,
+        chat_id="123",
+        callback_data=next(button.text for button in action.buttons if button.label == "Weiter"),
+        now=NOW,
+    )
+    assert navigation.action == "story.page"
+    assert navigation.payload == {"page": 1}
+    first = next(button for button in action.buttons if "Band I:" in button.label)
+    resolution = harness.callback_tokens.resolve_and_maybe_consume(
+        account_id=harness.account_id,
+        chat_id="123",
+        callback_data=first.text,
+        now=NOW,
+    )
+    assert resolution.action == "story.select"
+    assert resolution.payload == {"volume_id": "wp-story-v1:1"}
+
+
+def test_story_selection_offers_both_exports_and_admits_without_quota(
+    tmp_path: Path,
+) -> None:
+    harness = _harness(tmp_path)
+    volume = StoryVolume(1, "Nebelkatzen", tmp_path / "story.md", 2)
+    harness.feature.catalog = StoryCatalog(harness.lifecycle, [volume])
+    browser = harness.feature.process(_event("/story"), harness.account_id)
+    assert browser is not None
+    select_token = next(button.text for button in _texts(browser)[0].buttons if "Band I:" in button.label)
+
+    selected = harness.feature.process(
+        _event(select_token, callback_query_id="cb-select", event_id="telegram:select:1"),
+        harness.account_id,
+    )
+    assert selected is not None
+    options = {button.label: button.text for button in _texts(selected)[0].buttons}
+    assert set(options) == {"Ohne Bilder", "Mit Bildern"}
+
+    exported = harness.feature.process(
+        _event(
+            options["Mit Bildern"],
+            callback_query_id="cb-export",
+            event_id="telegram:export:1",
+        ),
+        harness.account_id,
+    )
+
+    assert exported is not None
+    assert "Schnurr" in "\n".join(action.text for action in _texts(exported))
+    jobs = harness.job_store.list_jobs()
+    assert len(jobs) == 1
+    assert jobs[0].kind == "story_export"
+    assert jobs[0].payload["volume_id"] == "wp-story-v1:1"
+    assert jobs[0].payload["with_images"] is True
+    assert harness.account_state.read(harness.account_id).story_quota["reservations"] == []
+    assert sum(
+        "Schnurr" in action.text
+        for action in exported.actions
+        if isinstance(action, (AnswerCallbackQuery, SendText))
+    ) == 1
+
+
+def test_deleted_story_between_selection_and_export_is_clear(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    catalog = StoryCatalog(
+        harness.lifecycle,
+        [StoryVolume(1, "Nebelkatzen", tmp_path / "story.md", 2)],
+    )
+    harness.feature.catalog = catalog
+    browser = harness.feature.process(_event("/story"), harness.account_id)
+    assert browser is not None
+    select_token = next(button.text for button in _texts(browser)[0].buttons if "Band I:" in button.label)
+    selected = harness.feature.process(
+        _event(select_token, callback_query_id="cb-select"),
+        harness.account_id,
+    )
+    assert selected is not None
+    export_token = next(button.text for button in _texts(selected)[0].buttons if button.label == "Ohne Bilder")
+    catalog.volumes.clear()
+
+    result = harness.feature.process(
+        _event(export_token, callback_query_id="cb-export", event_id="telegram:export:deleted"),
+        harness.account_id,
+    )
+
+    assert result is not None
+    assert "nicht mehr verfügbar" in "\n".join(action.text for action in _texts(result))
+    assert next(
+        action for action in result.actions if isinstance(action, AnswerCallbackQuery)
+    ).text == ""
+    assert harness.job_store.list_jobs() == ()
+
+
+def test_story_browser_ignores_volume_outside_roman_export_range(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    harness.feature.catalog = StoryCatalog(
+        harness.lifecycle,
+        [StoryVolume(4000, "Ferner Band", tmp_path / "story-4000.md", 1)],
+    )
+
+    result = harness.feature.process(_event("/story"), harness.account_id)
+
+    assert result is not None
+    action = _texts(result)[0]
+    assert action.buttons == ()
+    assert "Noch keine Story" in action.text
+
+
+def test_story_main_menu_callback_does_not_purr_on_catalog_error(
+    tmp_path: Path,
+) -> None:
+    harness = _harness(tmp_path)
+    catalog = StoryCatalog(harness.lifecycle, [])
+
+    def fail_story_volumes() -> tuple[StoryVolume, ...]:
+        raise CatalogError("catalog unavailable")
+
+    catalog.story_volumes = fail_story_volumes  # type: ignore[method-assign]
+    harness.feature.catalog = catalog
+    menu = harness.feature.process(_event("/menu"), harness.account_id)
+    assert menu is not None
+    token = next(
+        button.text
+        for button in _texts(menu)[0].buttons
+        if "Gesamte Story" in button.label
+    )
+
+    result = harness.feature.process(
+        _event(token, callback_query_id="cb-story-menu"),
+        harness.account_id,
+    )
+
+    assert result is not None
+    acknowledgement = next(
+        action for action in result.actions if isinstance(action, AnswerCallbackQuery)
+    )
+    assert acknowledgement.text == ""
+    assert "nicht mehr verfügbar" in "\n".join(
+        action.text for action in _texts(result)
+    )
 
 
 def test_story_image_admission_persists_job_before_purring(tmp_path: Path) -> None:

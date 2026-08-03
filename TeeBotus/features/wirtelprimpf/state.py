@@ -425,7 +425,7 @@ class WirtelprimpfJobStore:
                 if _job_is_due(job, checked_now)
                 and (
                     digest_adapter_slot is None
-                    or job.kind != "digest"
+                    or job.kind not in {"digest", "story_export"}
                     or job.payload.get("adapter_slot") == digest_adapter_slot
                 )
             ]

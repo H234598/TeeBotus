@@ -14,6 +14,9 @@ NOTIFICATIONS_INVALID_TIME_TEXT = (
     "Miau. Uhrzeit ungültig. Bitte exakt als HH:MM senden."
 )
 STORY_MENU_TEXT = "Miau. Die Story-Auswahl ist geöffnet."
+STORY_EMPTY_TEXT = "Miau. Noch keine Story verfügbar."
+STORY_UNAVAILABLE_TEXT = "Miau. Diese Story ist nicht mehr verfügbar."
+STORY_EXPORT_ACCEPTED_TEXT = "Schnurr. Ich bereite den Storyexport vor."
 RANDOM_MENU_TEXT = "Miau. Die Auswahl für ein zufälliges Bild ist geöffnet."
 RANDOM_EMPTY_TEXT = "Miau. Im Archiv ist noch kein zufälliges Bild verfügbar."
 RANDOM_UNAVAILABLE_TEXT = "Miau. Das Zufallsbild ist gerade nicht sicher verfügbar."

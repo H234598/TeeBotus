@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import stat
 import threading
 from collections.abc import Callable
@@ -22,6 +23,12 @@ from TeeBotus.features.wirtelprimpf.generator_client import (
 )
 from TeeBotus.features.wirtelprimpf.config import WirtelprimpfConfig
 from TeeBotus.features.wirtelprimpf.catalog import CatalogError
+from TeeBotus.features.wirtelprimpf.exports import (
+    StoryExportBuilder,
+    StoryExportError,
+    StoryExportTooLargeError,
+    parse_story_volume_id,
+)
 from TeeBotus.features.wirtelprimpf.media import build_digest_markdown, story_delivery_actions
 from TeeBotus.features.wirtelprimpf.models import (
     CatalogRecord,
@@ -31,6 +38,7 @@ from TeeBotus.features.wirtelprimpf.models import (
     GeneratorResult,
     JobCheckpoint,
     JobError,
+    StoryVolume,
     WirtelprimpfAccountState,
     WirtelprimpfJob,
     WorkerCycleResult,
@@ -46,7 +54,7 @@ from TeeBotus.features.wirtelprimpf.quota import StoryQuotaService
 from TeeBotus.adapters.telegram import send_telegram_actions
 from TeeBotus.adapters.telegram_runtime import TelegramAPIError, TelegramNetworkError
 from TeeBotus.runtime.accounts import AccountStoreError
-from TeeBotus.runtime.actions import SendAttachment, SendPhoto
+from TeeBotus.runtime.actions import SendAttachment, SendPhoto, SendText
 from TeeBotus.runtime.message_tracking import SentMessageRef
 
 
@@ -54,6 +62,9 @@ LOGGER = logging.getLogger("TeeBotus.wirtelprimpf.worker")
 _MAX_TICK_SECONDS = 15.0
 _DIGEST_CHECKPOINT_STAGE = "digest_progress"
 _DIGEST_MAX_ELEMENT_RETRIES = 3
+_STORY_EXPORT_CHECKPOINT_STAGE = "story_export_sent"
+_STORY_EXPORT_ERROR_CHECKPOINT_STAGE = "story_export_error_sent"
+_EXPORT_TEMP_RE = re.compile(r"[0-9a-f]{32}\.(?:md|zip)\Z")
 _IMAGE_CONTENT_TYPES = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -81,6 +92,8 @@ class GeneratorClientLike(Protocol):
 
 
 class CatalogLike(Protocol):
+    media_root: Path
+
     def upsert_metadata(self, metadata_path: Path) -> object: ...
 
     def rebuild(self) -> object: ...
@@ -92,6 +105,12 @@ class CatalogLike(Protocol):
     ) -> tuple[CatalogRecord, ...]: ...
 
     def read_verified_image(self, record: CatalogRecord, *, max_bytes: int) -> bytes: ...
+
+    def read_verified_story_part(self, record: CatalogRecord, *, max_bytes: int) -> str: ...
+
+    def story_volumes(self) -> tuple[StoryVolume, ...]: ...
+
+    def story_artifacts(self, volume: int) -> tuple[CatalogRecord, ...]: ...
 
 
 DeliveryHandler = Callable[[WirtelprimpfJob, GeneratorResult], None]
@@ -159,6 +178,11 @@ class WirtelprimpfJobRunner:
             if self.is_running:
                 return
             self._acquire_worker_lock()
+            try:
+                _cleanup_orphaned_exports(self.worker_dir)
+            except BaseException:
+                self._release_worker_lock()
+                raise
             self._stop_event.clear()
             thread = threading.Thread(
                 target=self._run_loop,
@@ -194,6 +218,7 @@ class WirtelprimpfJobRunner:
 
     def run_once(self, now: datetime | None = None) -> WorkerCycleResult:
         cycle_now = _aware_utc(now or datetime.now(timezone.utc))
+        _cleanup_orphaned_exports(self.worker_dir)
         self._rebuild_catalog_if_pending()
         self._schedule_due_digest_jobs(cycle_now)
         recovered = self.job_store.recover_expired_leases(cycle_now)
@@ -208,6 +233,8 @@ class WirtelprimpfJobRunner:
         if job.kind == "digest":
             prepared = self.job_store.prepare_digest_attempt(job.job_id)
             return self._run_digest_job(prepared, cycle_now, recovered)
+        if job.kind == "story_export":
+            return self._run_story_export_job(job, cycle_now, recovered)
         try:
             request = _required_request(job)
             result = self.generator_client.recover(request, Path(job.job_dir))
@@ -427,6 +454,283 @@ class WirtelprimpfJobRunner:
                     "Wirtelprimpf digest scheduling failed error_type=%s",
                     type(exc).__name__,
                 )
+
+    def _run_story_export_job(
+        self,
+        job: WirtelprimpfJob,
+        now: datetime,
+        recovered_job_ids: tuple[str, ...],
+    ) -> WorkerCycleResult:
+        attempt_started = monotonic()
+        if job.checkpoint is not None:
+            if (
+                job.checkpoint.stage
+                not in {
+                    _STORY_EXPORT_CHECKPOINT_STAGE,
+                    _STORY_EXPORT_ERROR_CHECKPOINT_STAGE,
+                }
+                or set(job.checkpoint.data) != {"message_id"}
+                or not isinstance(job.checkpoint.data["message_id"], str)
+            ):
+                self.job_store.fail_or_retry(
+                    job.job_id,
+                    JobError(
+                        "StoryExportCheckpointError",
+                        "story export checkpoint is invalid",
+                        False,
+                    ),
+                    now,
+                )
+                return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
+            try:
+                self.job_store.complete(job.job_id)
+            except Exception as exc:  # noqa: BLE001 - checkpoint prevents duplicate delivery.
+                LOGGER.error(
+                    "Wirtelprimpf story export completion failed job_id=%s error_type=%s",
+                    job.job_id,
+                    type(exc).__name__,
+                )
+                self.job_store.fail_or_retry(
+                    job.job_id,
+                    JobError(
+                        "StoryExportCompletionError",
+                        "story export completion failed",
+                        True,
+                    ),
+                    now,
+                )
+                current = self.job_store.get(job.job_id)
+                status = "retry_wait" if current.status == "retry_wait" else "failed"
+                return WorkerCycleResult(status, job.job_id, recovered_job_ids)  # type: ignore[arg-type]
+            return WorkerCycleResult("completed", job.job_id, recovered_job_ids)
+        if self.catalog is None or self.telegram_api is None or self.account_state is None:
+            self.job_store.fail_or_retry(
+                job.job_id,
+                JobError(
+                    "StoryExportConfigurationError",
+                    "story export runtime is unavailable",
+                    False,
+                ),
+                now,
+            )
+            return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
+
+        temporary: Path | None = None
+        try:
+            volume_number = parse_story_volume_id(
+                _required_payload_text(job, "volume_id")
+            )
+            with_images = _required_payload_bool(job, "with_images")
+            volume = next(
+                (
+                    item
+                    for item in self.catalog.story_volumes()
+                    if item.volume == volume_number
+                ),
+                None,
+            )
+            if volume is None:
+                raise StoryExportError("selected story volume is unavailable")
+            builder = StoryExportBuilder(
+                self.catalog.media_root,
+                self.catalog.read_verified_image,
+                self.catalog.read_verified_story_part,
+                max_export_bytes=self.config.max_export_bytes,
+            )
+            artifact = (
+                builder.zip_export(
+                    volume,
+                    self.catalog.story_artifacts(volume_number),
+                )
+                if with_images
+                else builder.markdown_export(volume)
+            )
+            temporary = _write_private_export(
+                self.worker_dir,
+                artifact.data,
+                Path(artifact.filename).suffix,
+            )
+            if not self._digest_route_is_current(job):
+                raise _DigestRouteError("story export private route changed")
+            data = _read_private_export(temporary, self.config.max_export_bytes)
+            if data != artifact.data:
+                raise StoryExportError("private story export changed before delivery")
+            if not self._digest_route_is_current(job):
+                raise _DigestRouteError("story export private route changed")
+            refs = send_telegram_actions(
+                self.telegram_api,
+                [
+                    SendAttachment(
+                        _required_payload_text(job, "chat_id"),
+                        data,
+                        artifact.filename,
+                        artifact.content_type,
+                        caption="Wirtelprimpf-Storyexport.",
+                    )
+                ],
+            )
+            if not refs or refs[0] is None:
+                raise StoryExportError(
+                    "Telegram story export response has no message ID"
+                )
+            message_id = str(refs[0])
+            self._record_message(job, message_id, track=True)
+            self._checkpoint(
+                job.job_id,
+                _STORY_EXPORT_CHECKPOINT_STAGE,
+                {"message_id": message_id},
+                _elapsed_utc(now, attempt_started),
+            )
+            self.job_store.complete(job.job_id)
+            return WorkerCycleResult("completed", job.job_id, recovered_job_ids)
+        except _DigestRouteError:
+            self.job_store.fail_or_retry(
+                job.job_id,
+                JobError(
+                    "StoryExportRouteError",
+                    "story export private route changed",
+                    False,
+                ),
+                now,
+            )
+        except StoryExportTooLargeError as exc:
+            LOGGER.error(
+                "Wirtelprimpf story export content failed job_id=%s error_type=%s",
+                job.job_id,
+                type(exc).__name__,
+            )
+            return self._deliver_story_export_error(
+                job,
+                "Miau. Dieser Storyexport ist zu groß und wird nicht aufgeteilt.",
+                _elapsed_utc(now, attempt_started),
+                recovered_job_ids,
+            )
+        except (CatalogError, GeneratorContractError, StoryExportError) as exc:
+            LOGGER.error(
+                "Wirtelprimpf story export content failed job_id=%s error_type=%s",
+                job.job_id,
+                type(exc).__name__,
+            )
+            return self._deliver_story_export_error(
+                job,
+                "Miau. Diese Story ist nicht mehr verfügbar oder nicht sicher lesbar.",
+                _elapsed_utc(now, attempt_started),
+                recovered_job_ids,
+            )
+        except TelegramAPIError as exc:
+            return self._handle_story_export_telegram_error(
+                job,
+                exc,
+                _elapsed_utc(now, attempt_started),
+                recovered_job_ids,
+            )
+        except Exception as exc:  # noqa: BLE001 - persist retry after local/checkpoint failure.
+            LOGGER.error(
+                "Wirtelprimpf story export failed job_id=%s error_type=%s",
+                job.job_id,
+                type(exc).__name__,
+            )
+            self.job_store.fail_or_retry(
+                job.job_id,
+                JobError(
+                    "StoryExportWorkerError",
+                    "story export attempt failed",
+                    True,
+                ),
+                now,
+            )
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        current = self.job_store.get(job.job_id)
+        status = "retry_wait" if current.status == "retry_wait" else "failed"
+        return WorkerCycleResult(status, job.job_id, recovered_job_ids)  # type: ignore[arg-type]
+
+    def _deliver_story_export_error(
+        self,
+        job: WirtelprimpfJob,
+        text: str,
+        now: datetime,
+        recovered_job_ids: tuple[str, ...],
+    ) -> WorkerCycleResult:
+        if not self._digest_route_is_current(job):
+            self.job_store.fail_or_retry(
+                job.job_id,
+                JobError("StoryExportRouteError", "story export private route changed", False),
+                now,
+            )
+            return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
+        try:
+            refs = send_telegram_actions(
+                self.telegram_api,
+                [SendText(_required_payload_text(job, "chat_id"), text)],
+            )
+            if not refs or refs[0] is None:
+                raise StoryExportError(
+                    "Telegram story export error response has no message ID"
+                )
+            message_id = str(refs[0])
+            self._record_message(job, message_id, track=True)
+            self._checkpoint(
+                job.job_id,
+                _STORY_EXPORT_ERROR_CHECKPOINT_STAGE,
+                {"message_id": message_id},
+                now,
+            )
+            self.job_store.complete(job.job_id)
+        except TelegramAPIError as exc:
+            return self._handle_story_export_telegram_error(
+                job,
+                exc,
+                now,
+                recovered_job_ids,
+            )
+        except Exception as exc:  # noqa: BLE001 - checkpoint makes retry idempotent.
+            LOGGER.error(
+                "Wirtelprimpf story export error delivery failed job_id=%s error_type=%s",
+                job.job_id,
+                type(exc).__name__,
+            )
+            self.job_store.fail_or_retry(
+                job.job_id,
+                JobError(
+                    "StoryExportErrorDeliveryError",
+                    "story export error delivery failed",
+                    True,
+                ),
+                now,
+            )
+            current = self.job_store.get(job.job_id)
+            status = "retry_wait" if current.status == "retry_wait" else "failed"
+            return WorkerCycleResult(status, job.job_id, recovered_job_ids)  # type: ignore[arg-type]
+        return WorkerCycleResult("completed", job.job_id, recovered_job_ids)
+
+    def _handle_story_export_telegram_error(
+        self,
+        job: WirtelprimpfJob,
+        error: TelegramAPIError,
+        now: datetime,
+        recovered_job_ids: tuple[str, ...],
+    ) -> WorkerCycleResult:
+        transient = (
+            isinstance(error, TelegramNetworkError)
+            or error.status_code == 429
+            or (error.status_code is not None and error.status_code >= 500)
+        )
+        retry_after = error.retry_after if error.status_code == 429 else None
+        self.job_store.fail_or_retry(
+            job.job_id,
+            JobError(
+                type(error).__name__,
+                "story export Telegram delivery failed",
+                transient,
+                retry_after,
+            ),
+            now,
+        )
+        current = self.job_store.get(job.job_id)
+        status = "retry_wait" if current.status == "retry_wait" else "failed"
+        return WorkerCycleResult(status, job.job_id, recovered_job_ids)  # type: ignore[arg-type]
 
     def _run_digest_job(
         self,
@@ -946,6 +1250,13 @@ def _required_payload_int(job: WirtelprimpfJob, field: str) -> int:
     return value
 
 
+def _required_payload_bool(job: WirtelprimpfJob, field: str) -> bool:
+    value = job.payload.get(field)
+    if not isinstance(value, bool):
+        raise GeneratorContractError(f"job payload has no valid {field}")
+    return value
+
+
 def _required_payload_strings(job: WirtelprimpfJob, field: str) -> tuple[str, ...]:
     value = job.payload.get(field)
     if not isinstance(value, list) or any(
@@ -1041,3 +1352,82 @@ def _ensure_private_worker_directory(path: Path) -> None:
     if not stat.S_ISDIR(path_stat.st_mode):
         raise AccountStoreError(f"Wirtelprimpf worker path is not a directory: {path}")
     os.chmod(path, 0o700)
+
+
+def _write_private_export(worker_dir: Path, data: bytes, suffix: str) -> Path:
+    if not isinstance(data, bytes):
+        raise StoryExportError("story export data is invalid")
+    if suffix not in {".md", ".zip"}:
+        raise StoryExportError("story export suffix is invalid")
+    export_dir = worker_dir / "exports"
+    _ensure_private_worker_directory(export_dir)
+    path = export_dir / f"{uuid4().hex}{suffix}"
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    try:
+        descriptor = os.open(path, flags, 0o600)
+        with os.fdopen(descriptor, "wb", closefd=True) as handle:
+            opened = os.fstat(handle.fileno())
+            if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
+                raise StoryExportError("private story export path is unsafe")
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return path
+
+
+def _cleanup_orphaned_exports(worker_dir: Path, *, max_files: int = 128) -> None:
+    export_dir = worker_dir / "exports"
+    _ensure_private_worker_directory(export_dir)
+    for index, path in enumerate(export_dir.iterdir()):
+        if index >= max_files:
+            break
+        path_stat = path.stat(follow_symlinks=False)
+        if (
+            _EXPORT_TEMP_RE.fullmatch(path.name) is None
+            or not stat.S_ISREG(path_stat.st_mode)
+            or path_stat.st_nlink != 1
+        ):
+            raise AccountStoreError(
+                f"refusing unsafe Wirtelprimpf export temp path: {path}"
+            )
+        path.unlink()
+
+
+def _read_private_export(path: Path, max_bytes: int) -> bytes:
+    try:
+        before = path.stat(follow_symlinks=False)
+    except OSError as exc:
+        raise StoryExportError("private story export is unavailable") from exc
+    if (
+        not stat.S_ISREG(before.st_mode)
+        or before.st_nlink != 1
+        or before.st_size > max_bytes
+    ):
+        raise StoryExportError("private story export path is unsafe")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        descriptor = os.open(path, flags)
+        with os.fdopen(descriptor, "rb", closefd=True) as handle:
+            opened = os.fstat(handle.fileno())
+            if (
+                (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
+                or not stat.S_ISREG(opened.st_mode)
+                or opened.st_nlink != 1
+            ):
+                raise StoryExportError("private story export changed while opening")
+            data = handle.read(max_bytes + 1)
+    except OSError as exc:
+        raise StoryExportError("private story export is unavailable") from exc
+    if len(data) > max_bytes:
+        raise StoryExportError("private story export exceeds configured limit")
+    return data

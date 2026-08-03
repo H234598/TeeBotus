@@ -39,9 +39,18 @@ from TeeBotus.features.wirtelprimpf.copy import (
     REPO_TEXT,
     SECRET_AGENT_MENU_TEXT,
     START_TEXT,
+    STORY_EMPTY_TEXT,
+    STORY_EXPORT_ACCEPTED_TEXT,
     STORY_MENU_TEXT,
+    STORY_UNAVAILABLE_TEXT,
     WEBSITE_MISSING_TEXT,
     WEBSITE_TEXT,
+)
+from TeeBotus.features.wirtelprimpf.exports import (
+    StoryExportError,
+    parse_story_volume_id,
+    story_page,
+    story_volume_roman,
 )
 from TeeBotus.features.wirtelprimpf.generator_client import WirtelprimpfGeneratorClient
 from TeeBotus.features.wirtelprimpf.models import GeneratorRequest, WirtelprimpfAccountState, WirtelprimpfJob
@@ -91,6 +100,7 @@ _NOTIFICATION_ACTIONS = frozenset(
         "notifications.disable",
     }
 )
+_STORY_ACTIONS = frozenset({"story.page", "story.select", "story.export"})
 _PRIVATE_COMMANDS = frozenset(
     {
         "start",
@@ -217,7 +227,7 @@ class WirtelprimpfFeature:
         )
         action = resolution.action or "" if resolution.status == "resolved" else ""
         command = _MENU_ACTION_COMMANDS.get(action)
-        if command is None and action not in _NOTIFICATION_ACTIONS:
+        if command is None and action not in _NOTIFICATION_ACTIONS and action not in _STORY_ACTIONS:
             return FeatureResult(
                 (
                     AnswerCallbackQuery(callback_query_id),
@@ -235,6 +245,22 @@ class WirtelprimpfFeature:
             return FeatureResult(
                 (AnswerCallbackQuery(callback_query_id, "Schnurr"), *actions)
             )
+        if action in _STORY_ACTIONS:
+            actions = self._story_callback_actions(
+                action,
+                resolution.payload,
+                event,
+                account_id,
+                now,
+            )
+            ack_text = ""
+            if action != "story.export" and not any(
+                isinstance(item, SendText)
+                and item.text in {EXPIRED_SELECTION_TEXT, STORY_UNAVAILABLE_TEXT}
+                for item in actions
+            ):
+                ack_text = "Schnurr"
+            return FeatureResult((AnswerCallbackQuery(callback_query_id, ack_text), *actions))
         assert command is not None
         actions, petting_eligible = self._command_actions(
             command,
@@ -244,6 +270,11 @@ class WirtelprimpfFeature:
             callback_navigation=True,
         )
         ack_text = "" if command == "bild" else "Schnurr"
+        if command == "story" and any(
+            isinstance(item, SendText) and item.text == STORY_UNAVAILABLE_TEXT
+            for item in actions
+        ):
+            ack_text = ""
         actions = [AnswerCallbackQuery(callback_query_id, ack_text), *actions]
         return FeatureResult(tuple(self._with_petting(actions, event.chat_id, account_id, now, petting_eligible)))
 
@@ -270,7 +301,7 @@ class WirtelprimpfFeature:
                 actions.insert(0, SendText(event.chat_id, PURR_TEXT))
             return actions, True
         if command == "story":
-            return [SendText(event.chat_id, STORY_MENU_TEXT)], True
+            return [self._story_page_action(event.chat_id, account_id, now, 0)], True
         if command == "zufall":
             return self._random_image_actions(event.chat_id), True
         if command == "geheimagent":
@@ -285,6 +316,178 @@ class WirtelprimpfFeature:
                 return [SendText(event.chat_id, NO_DIALOG_TEXT)], False
             return [SendText(event.chat_id, f"{PURR_TEXT} Dialog abgebrochen.")], True
         raise ValueError(f"unsupported Wirtelprimpf command: {command}")
+
+    def _story_page_action(
+        self,
+        chat_id: str,
+        account_id: str,
+        now: datetime,
+        page_number: int,
+    ) -> SendText:
+        try:
+            volumes = tuple(self.catalog.story_volumes())  # type: ignore[union-attr]
+            page = story_page(volumes, page_number)
+        except AttributeError:
+            volumes = ()
+            page = story_page(volumes, 0)
+        except (CatalogError, StoryExportError):
+            return SendText(chat_id, STORY_UNAVAILABLE_TEXT)
+        if not page.entries:
+            return SendText(chat_id, f"{STORY_MENU_TEXT}\n{STORY_EMPTY_TEXT}")
+
+        def token(label: str, action: str, payload: dict[str, object]) -> MessageButton:
+            return MessageButton(
+                label,
+                self.callback_tokens.issue(
+                    account_id=account_id,
+                    chat_id=chat_id,
+                    action=action,
+                    payload=payload,
+                    expires_at=now + _MENU_TOKEN_TTL,
+                    consume_once=False,
+                ),
+            )
+
+        buttons = [
+            token(
+                f"Band {story_volume_roman(entry.volume.volume)}: {entry.volume.title} "
+                f"({'aktiv' if entry.status == 'active' else 'abgeschlossen'})",
+                "story.select",
+                {"volume_id": entry.volume_id},
+            )
+            for entry in page.entries
+        ]
+        if page.has_previous:
+            buttons.append(token("Zurück", "story.page", {"page": page.page - 1}))
+        if page.has_next:
+            buttons.append(token("Weiter", "story.page", {"page": page.page + 1}))
+        return SendText(
+            chat_id,
+            f"{STORY_MENU_TEXT}\nSeite {page.page + 1}/{page.total_pages}",
+            buttons=tuple(buttons),
+        )
+
+    def _story_callback_actions(
+        self,
+        action: str,
+        payload: dict[str, Any] | None,
+        event: IncomingEvent,
+        account_id: str,
+        now: datetime,
+    ) -> list[Any]:
+        if action == "story.page":
+            if not isinstance(payload, dict) or set(payload) != {"page"}:
+                return [SendText(event.chat_id, EXPIRED_SELECTION_TEXT)]
+            page_number = payload["page"]
+            if isinstance(page_number, bool) or not isinstance(page_number, int):
+                return [SendText(event.chat_id, EXPIRED_SELECTION_TEXT)]
+            return [self._story_page_action(event.chat_id, account_id, now, page_number)]
+        if not isinstance(payload, dict):
+            return [SendText(event.chat_id, EXPIRED_SELECTION_TEXT)]
+        expected_fields = {"volume_id"} if action == "story.select" else {"volume_id", "with_images"}
+        if set(payload) != expected_fields:
+            return [SendText(event.chat_id, EXPIRED_SELECTION_TEXT)]
+        volume_id = payload.get("volume_id")
+        if not isinstance(volume_id, str):
+            return [SendText(event.chat_id, EXPIRED_SELECTION_TEXT)]
+        try:
+            volume_number = parse_story_volume_id(volume_id)
+            volumes = tuple(self.catalog.story_volumes())  # type: ignore[union-attr]
+        except (AttributeError, CatalogError, StoryExportError, TypeError):
+            return [SendText(event.chat_id, STORY_UNAVAILABLE_TEXT)]
+        volume = next((item for item in volumes if item.volume == volume_number), None)
+        if volume is None:
+            return [SendText(event.chat_id, STORY_UNAVAILABLE_TEXT)]
+        if action == "story.select":
+            def token(label: str, with_images: bool) -> MessageButton:
+                return MessageButton(
+                    label,
+                    self.callback_tokens.issue(
+                        account_id=account_id,
+                        chat_id=event.chat_id,
+                        action="story.export",
+                        payload={"volume_id": volume_id, "with_images": with_images},
+                        expires_at=now + _MENU_TOKEN_TTL,
+                        consume_once=True,
+                    ),
+                )
+
+            return [
+                SendText(
+                    event.chat_id,
+                    f"Band {story_volume_roman(volume.volume)}: {volume.title}",
+                    buttons=(token("Ohne Bilder", False), token("Mit Bildern", True)),
+                )
+            ]
+        with_images = payload.get("with_images")
+        if not isinstance(with_images, bool):
+            return [SendText(event.chat_id, EXPIRED_SELECTION_TEXT)]
+        return self._admit_story_export(
+            event,
+            account_id,
+            now,
+            volume_id=volume_id,
+            with_images=with_images,
+        )
+
+    def _admit_story_export(
+        self,
+        event: IncomingEvent,
+        account_id: str,
+        now: datetime,
+        *,
+        volume_id: str,
+        with_images: bool,
+    ) -> list[Any]:
+        if not isinstance(self.job_store, WirtelprimpfJobStore):
+            raise RuntimeError("Wirtelprimpf story export admission requires a job store")
+        job_id = f"story-export-{uuid5(NAMESPACE_URL, f'wirtelprimpf-story-export:{event.event_id}').hex}"
+        job_payload = {
+            "account_id": account_id,
+            "chat_id": event.chat_id,
+            "identity_key": event.identity_key,
+            "adapter_slot": event.adapter_slot,
+            "volume_id": volume_id,
+            "with_images": with_images,
+        }
+        admission = self.job_store.try_admit(
+            job_id=job_id,
+            idempotency_key=event.event_id,
+            capacity=self.config.queue_capacity,
+            kind="story_export",
+            payload=job_payload,
+            now=now,
+            admission_lease_seconds=_ADMISSION_LEASE_SECONDS,
+        )
+        if admission.status == "full":
+            return [SendText(event.chat_id, _QUEUE_FULL_TEXT)]
+        owns_admission = admission.status == "admitted"
+        canonical_job_id = admission.job_id if owns_admission else admission.existing_job_id
+        if canonical_job_id is None:
+            raise RuntimeError("Wirtelprimpf admission returned no job ID")
+        placeholder = self.job_store.get(canonical_job_id)
+        if not owns_admission and placeholder.status != "admitting":
+            return []
+        try:
+            self.job_store.finalize_admission(
+                WirtelprimpfJob(
+                    job_id=canonical_job_id,
+                    idempotency_key=event.event_id,
+                    kind="story_export",
+                    created_at_utc=placeholder.created_at_utc,
+                    due_at_utc=now.isoformat(),
+                    payload=job_payload,
+                )
+            )
+        except Exception:
+            if owns_admission:
+                self.job_store.cancel_admission(
+                    canonical_job_id,
+                    "story export admission finalization failed",
+                )
+            raise
+        self.job_runner.wake()  # type: ignore[union-attr]
+        return [SendText(event.chat_id, STORY_EXPORT_ACCEPTED_TEXT)]
 
     def _notifications_action(
         self,
