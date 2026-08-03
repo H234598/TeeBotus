@@ -245,6 +245,10 @@ class WirtelprimpfJobRunner:
         )
         if job is None:
             return WorkerCycleResult(status="idle", recovered_job_ids=recovered)
+        if job.kind != "delete" and self._cancel_for_account_data_delete(job.job_id):
+            if job.kind == "generation":
+                self._finalize_quota(job, False, cycle_now)
+            return WorkerCycleResult("failed", job.job_id, recovered)
         if job.kind == "digest":
             prepared = self.job_store.prepare_digest_attempt(job.job_id)
             return self._run_digest_job(prepared, cycle_now, recovered)
@@ -275,6 +279,8 @@ class WirtelprimpfJobRunner:
                 result = self.generator_client.run(request, Path(job.job_dir))
             attempt_now = _elapsed_utc(cycle_now, attempt_started)
             self._finalize_quota(job, result.provider_request_started, attempt_now)
+            if self._cancel_for_account_data_delete(job.job_id):
+                return WorkerCycleResult("failed", job.job_id, recovered)
             if not result.is_deliverable:
                 self.job_store.fail_or_retry(
                     job.job_id,
@@ -350,6 +356,8 @@ class WirtelprimpfJobRunner:
             for index, action in enumerate(actions):
                 if index in sent_indices:
                     continue
+                if self._cancel_for_account_data_delete(job.job_id):
+                    return WorkerCycleResult("failed", job.job_id, recovered)
                 refs = send_telegram_actions(self.telegram_api, [action])
                 sent_indices.add(index)
                 delivery["sent_indices"] = sorted(sent_indices)
@@ -402,6 +410,40 @@ class WirtelprimpfJobRunner:
             return WorkerCycleResult(status="retry_wait", job_id=job.job_id, recovered_job_ids=recovered)
         return WorkerCycleResult(status="failed", job_id=job.job_id, recovered_job_ids=recovered)
 
+    def drain_due_deletes(
+        self,
+        now: datetime | None = None,
+    ) -> tuple[WorkerCycleResult, ...]:
+        """Process each currently due delete job once under the slot worker lock."""
+
+        results: list[WorkerCycleResult] = []
+        processed: set[str] = set()
+        with self._lifecycle_lock:
+            if self._worker_thread is not None:
+                raise WirtelprimpfWorkerLockError("Wirtelprimpf worker is already active")
+            self._acquire_worker_lock()
+            try:
+                while True:
+                    cycle_now = _aware_utc(now or datetime.now(timezone.utc))
+                    recovered = self.job_store.recover_expired_leases(
+                        cycle_now,
+                        allowed_kinds=frozenset({"delete"}),
+                    )
+                    job = self.job_store.claim_next(
+                        worker_id=self.worker_id,
+                        now=cycle_now,
+                        lease_seconds=self.lease_seconds,
+                        digest_adapter_slot=self.slot,
+                        allowed_kinds=frozenset({"delete"}),
+                    )
+                    if job is None or job.job_id in processed:
+                        break
+                    processed.add(job.job_id)
+                    results.append(self._run_delete_job(job, cycle_now, recovered))
+            finally:
+                self._release_worker_lock()
+        return tuple(results)
+
     def _deliver_secret_agent(
         self,
         job: WirtelprimpfJob,
@@ -420,6 +462,8 @@ class WirtelprimpfJobRunner:
             raise GeneratorContractError("secret-agent result does not match request")
         delivery = checkpoint_data.get("secret_agent_delivery")
         if delivery is None:
+            if self._cancel_for_account_data_delete(job.job_id):
+                return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
             delivery_started = monotonic()
             if not self._digest_route_is_current(job):
                 raise GeneratorContractError("secret-agent private route changed")
@@ -453,6 +497,8 @@ class WirtelprimpfJobRunner:
                 mode = _required_payload_text(job, "protection_mode")
                 if mode not in {"delete_after_60", "best_effort"}:
                     raise GeneratorContractError("secret-agent protection mode is invalid")
+                if self._cancel_for_account_data_delete(job.job_id):
+                    return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
                 refs = send_telegram_actions(
                     self.telegram_api,
                     [
@@ -669,7 +715,7 @@ class WirtelprimpfJobRunner:
             if exc.status_code == 400 and (
                 "message to delete not found" in detail or "message not found" in detail
             ):
-                self.job_store.complete(job.job_id)
+                self.job_store.complete_delete(job.job_id)
                 return WorkerCycleResult("completed", job.job_id, recovered_job_ids)
             if failure_now >= deadline:
                 LOGGER.error(
@@ -709,7 +755,7 @@ class WirtelprimpfJobRunner:
             current = self.job_store.get(job.job_id)
             status = "retry_wait" if current.status == "retry_wait" else "failed"
             return WorkerCycleResult(status, job.job_id, recovered_job_ids)  # type: ignore[arg-type]
-        self.job_store.complete(job.job_id)
+        self.job_store.complete_delete(job.job_id)
         return WorkerCycleResult("completed", job.job_id, recovered_job_ids)
 
     def _schedule_due_digest_jobs(self, now: datetime) -> None:
@@ -803,6 +849,8 @@ class WirtelprimpfJobRunner:
         now: datetime,
         recovered_job_ids: tuple[str, ...],
     ) -> WorkerCycleResult:
+        if self._cancel_for_account_data_delete(job.job_id):
+            return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
         attempt_started = monotonic()
         if job.checkpoint is not None:
             if (
@@ -894,6 +942,8 @@ class WirtelprimpfJobRunner:
             )
             if not self._digest_route_is_current(job):
                 raise _DigestRouteError("story export private route changed")
+            if self._cancel_for_account_data_delete(job.job_id):
+                return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
             data = _read_private_export(temporary, self.config.max_export_bytes)
             if data != artifact.data:
                 raise StoryExportError("private story export changed before delivery")
@@ -995,6 +1045,8 @@ class WirtelprimpfJobRunner:
         now: datetime,
         recovered_job_ids: tuple[str, ...],
     ) -> WorkerCycleResult:
+        if self._cancel_for_account_data_delete(job.job_id):
+            return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
         if not self._digest_route_is_current(job):
             self.job_store.fail_or_retry(
                 job.job_id,
@@ -1094,6 +1146,8 @@ class WirtelprimpfJobRunner:
             )
             return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
         try:
+            if self._cancel_for_account_data_delete(job.job_id):
+                return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
             account_id = _required_payload_text(job, "account_id")
             subscription_version = _required_payload_int(job, "subscription_version")
             local_date = date.fromisoformat(_required_payload_text(job, "local_date"))
@@ -1105,6 +1159,8 @@ class WirtelprimpfJobRunner:
             if progress.story_file_message_id is not None:
                 if progress.next_image_index != len(generation_ids):
                     raise ValueError("completed digest checkpoint is inconsistent")
+                if self._cancel_for_account_data_delete(job.job_id):
+                    return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
                 self.account_state.complete_digest_day(account_id, local_date)
                 self.job_store.complete(job.job_id)
                 return WorkerCycleResult("completed", job.job_id, recovered_job_ids)
@@ -1140,6 +1196,8 @@ class WirtelprimpfJobRunner:
                         job.job_id,
                         "digest subscription changed before empty-day completion",
                     )
+                    return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
+                if self._cancel_for_account_data_delete(job.job_id):
                     return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
                 self.account_state.complete_digest_day(account_id, local_date)
                 self.job_store.complete(job.job_id)
@@ -1179,6 +1237,8 @@ class WirtelprimpfJobRunner:
 
             sent_ids = list(progress.sent_image_message_ids)
             for index in range(progress.next_image_index, len(frozen_records)):
+                if self._cancel_for_account_data_delete(job.job_id):
+                    return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
                 record = frozen_records[index]
                 if record.image_path is None:
                     raise ValueError("digest story record has no image")
@@ -1214,6 +1274,8 @@ class WirtelprimpfJobRunner:
                 )
 
             if progress.story_file_message_id is None:
+                if self._cancel_for_account_data_delete(job.job_id):
+                    return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
                 story_message_id = self._send_digest_action(
                     job,
                     SendAttachment(
@@ -1235,6 +1297,8 @@ class WirtelprimpfJobRunner:
                     _elapsed_utc(cycle_now, attempt_started),
                     element_attempts=0,
                 )
+            if self._cancel_for_account_data_delete(job.job_id):
+                return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
             self.account_state.complete_digest_day(account_id, local_date)
             self.job_store.complete(job.job_id)
             return WorkerCycleResult("completed", job.job_id, recovered_job_ids)
@@ -1469,6 +1533,11 @@ class WirtelprimpfJobRunner:
             idempotency_key=job.idempotency_key,
             now=now,
         )
+
+    def _cancel_for_account_data_delete(self, job_id: str) -> bool:
+        if not self.job_store.account_data_delete_requested(job_id):
+            return False
+        return self.job_store.cancel_account_data_delete_job(job_id)
 
     def _checkpoint(
         self,

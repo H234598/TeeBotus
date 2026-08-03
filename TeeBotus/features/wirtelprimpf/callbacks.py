@@ -143,7 +143,11 @@ class CallbackTokenStore:
                 callback_tokens={token: entry.to_mapping() for token, entry in live.items()},
             ), resolution
 
-        return self.state_store.mutate(account_id, resolve)
+        return self.state_store.mutate_if_present(
+            account_id,
+            resolve,
+            missing_result=CallbackResolution("not_found"),
+        )
 
 
 def _new_callback_data(existing: Mapping[str, object]) -> str:

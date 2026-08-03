@@ -150,6 +150,30 @@ def test_export_from_store_decrypts_structured_memory(tmp_path, monkeypatch):
     assert "User_Habbits_and_behave.md" not in payload["files"]
 
 
+def test_feature_sections_cannot_replace_core_export_fields(tmp_path, monkeypatch):
+    monkeypatch.delenv("TEEBOTUS_ACCOUNT_MEMORY_BACKEND", raising=False)
+    store = AccountStore(tmp_path / "accounts", "Bot", StaticSecretProvider(b"f" * 32))
+    account_id = store.resolve_or_create_account(telegram_identity_key(1))
+
+    result = export_account_data_from_store(
+        store,
+        account_id,
+        "json",
+        feature_sections={
+            "account_id": "forged",
+            "export_notes": {"forged": True},
+            "files": {"forged": True},
+            "feature": {"safe": True},
+        },
+    )
+
+    payload = json.loads(result.data.decode("utf-8"))
+    assert payload["account_id"] == account_id
+    assert "semantic_memory_index" in payload["export_notes"]
+    assert "Account_Profile.json" in payload["files"]
+    assert payload["feature"] == {"safe": True}
+
+
 def test_export_from_store_decrypts_proactive_agent_collections(tmp_path, monkeypatch):
     sqlite_path = tmp_path / "memory.sqlite3"
     monkeypatch.setenv("TEEBOTUS_ACCOUNT_MEMORY_BACKEND", "sqlite")
@@ -173,6 +197,100 @@ def test_export_from_store_decrypts_proactive_agent_collections(tmp_path, monkey
     assert payload["files"]["Proactive_Outbox.jsonl"][0]["message_text"] == "Erinnerung spaeter"
     assert payload["files"]["Proactive_Audit.jsonl"][0]["reason"] == "unsafe_message_text"
     assert payload["files"]["Proactive_Dispatch_Results.jsonl"] == []
+
+
+def test_export_contains_redacted_wirtelprimpf_section_without_callback_routes(
+    tmp_path,
+):
+    from TeeBotus.features.wirtelprimpf.status import (
+        build_wirtelprimpf_account_export,
+    )
+
+    store = AccountStore(
+        tmp_path / "accounts",
+        "WirtelprimpfBot",
+        StaticSecretProvider(b"f" * 32),
+    )
+    account_id = store.resolve_or_create_account(telegram_identity_key(7))
+    callback_token = "wp1:callback-secret-value"
+    chat_id = "telegram-chat-secret"
+    reservation_id = "reservation-secret"
+    store.write_agent_state(
+        account_id,
+        {
+            "other": {"keep": True},
+            "wirtelprimpf": {
+                "schema_version": 1,
+                "timezone": "Europe/Berlin",
+                "subscription": {
+                    "enabled": True,
+                    "local_time": "08:15",
+                    "last_completed_local_date": "2026-08-02",
+                    "paused_reason": None,
+                    "version": 3,
+                },
+                "story_quota": {
+                    "reservations": [
+                        {
+                            "reservation_id": reservation_id,
+                            "idempotency_key": "event-secret",
+                            "status": "provider_started",
+                            "reserved_at_utc": "2026-08-03T08:00:00+00:00",
+                            "expires_at_utc": "2026-08-03T08:05:00+00:00",
+                            "finalized_at_utc": "2026-08-03T08:01:00+00:00",
+                        }
+                    ]
+                },
+                "secret_agent": {
+                    "active_reservation": None,
+                    "provider_starts": [
+                        {
+                            "local_date": "2026-08-03",
+                            "timezone_name": "Europe/Berlin",
+                            "started_at_utc": "2026-08-03T09:00:00+00:00",
+                            "reservation_id": reservation_id,
+                        }
+                    ],
+                    "last_provider_started_local_date": "2026-08-03",
+                    "last_provider_started_timezone": "Europe/Berlin",
+                    "last_provider_started_at_utc": "2026-08-03T09:00:00+00:00",
+                    "last_provider_started_reservation_id": reservation_id,
+                },
+                "petting": {"last_asked_at_utc": None},
+                "pending_dialog": None,
+                "callback_tokens": {
+                    callback_token: {
+                        "chat_id": chat_id,
+                        "action": "menu.image",
+                    }
+                },
+            },
+        },
+    )
+
+    feature_export = build_wirtelprimpf_account_export(store, account_id)
+    result = export_account_data_from_store(
+        store,
+        account_id,
+        "json",
+        feature_sections={feature_export.section_name: feature_export.data},
+        owned_agent_state_keys=feature_export.owned_agent_state_keys,
+    )
+    payload = json.loads(result.data.decode("utf-8"))
+    text = result.data.decode("utf-8")
+
+    assert payload["wirtelprimpf"]["timezone"] == "Europe/Berlin"
+    assert payload["wirtelprimpf"]["subscription"]["enabled"] is True
+    assert payload["wirtelprimpf"]["subscription"]["local_time"] == "08:15"
+    assert payload["wirtelprimpf"]["quota_metadata"]["story_status_counts"] == {
+        "provider_started": 1
+    }
+    assert payload["wirtelprimpf"]["quota_metadata"]["private_agent_provider_start_count"] == 1
+    assert "wirtelprimpf" not in payload["files"]["Agent_State.json"]
+    assert payload["files"]["Agent_State.json"]["other"] == {"keep": True}
+    assert callback_token not in text
+    assert chat_id not in text
+    assert reservation_id not in text
 
 
 def test_raw_export_refuses_encrypted_account_files_without_vault(tmp_path):

@@ -111,7 +111,7 @@ class StoryQuotaService:
             raise ValueError("provider_request_started must be true, false, or null")
         checked_now = _aware_utc(now)
 
-        def mutate(state: WirtelprimpfAccountState) -> tuple[WirtelprimpfAccountState, None]:
+        def mutate(state: WirtelprimpfAccountState) -> tuple[WirtelprimpfAccountState, bool]:
             reservations = self._current_reservations(state, checked_now, prune_reserved=False)
             for reservation in reservations:
                 if reservation["reservation_id"] != checked_reservation_id:
@@ -119,15 +119,21 @@ class StoryQuotaService:
                 current = cast(QuotaStatus, reservation["status"])
                 target = _finalized_status(provider_request_started)
                 if current in _COUNTED_STATUSES:
-                    return state, None
+                    return state, True
                 if current == "released" and target == "released":
-                    return state, None
+                    return state, True
                 reservation["status"] = target
                 reservation["finalized_at_utc"] = checked_now.isoformat()
-                return self._with_reservations(state, reservations), None
+                return self._with_reservations(state, reservations), True
             raise ValueError(f"unknown reservation: {checked_reservation_id}")
 
-        self.store.mutate(checked_account_id, mutate)
+        finalized = self.store.mutate_if_present(
+            checked_account_id,
+            mutate,
+            missing_result=False,
+        )
+        if finalized is False:
+            raise ValueError(f"unknown reservation: {checked_reservation_id}")
 
     def is_reserved(
         self,
@@ -152,7 +158,11 @@ class StoryQuotaService:
             )
             return self._with_reservations(state, reservations), reserved
 
-        return self.store.mutate(checked_account_id, mutate)
+        return self.store.mutate_if_present(
+            checked_account_id,
+            mutate,
+            missing_result=False,
+        )
 
     def _current_reservations(
         self,
@@ -329,11 +339,11 @@ class SecretAgentQuotaService:
 
         def mutate(
             state: WirtelprimpfAccountState,
-        ) -> tuple[WirtelprimpfAccountState, None]:
+        ) -> tuple[WirtelprimpfAccountState, bool]:
             secret = deepcopy(state.secret_agent)
             starts = _secret_starts(secret.get("provider_starts"))
             if any(started["reservation_id"] == checked_id for started in starts):
-                return state, None
+                return state, True
             active = _secret_reservation(secret.get("active_reservation"))
             if active is None or active["reservation_id"] != checked_id:
                 raise ValueError(f"unknown secret-agent reservation: {checked_id}")
@@ -352,9 +362,15 @@ class SecretAgentQuotaService:
                 ]
             else:
                 secret["provider_starts"] = deepcopy(starts[-64:])
-            return replace(state, secret_agent=secret), None
+            return replace(state, secret_agent=secret), True
 
-        self.store.mutate(checked_account_id, mutate)
+        finalized = self.store.mutate_if_present(
+            checked_account_id,
+            mutate,
+            missing_result=False,
+        )
+        if finalized is False:
+            raise ValueError(f"unknown secret-agent reservation: {checked_id}")
 
     def is_reserved(
         self,

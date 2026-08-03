@@ -236,6 +236,33 @@ def test_jobs_are_encrypted_at_rest(tmp_path: Path) -> None:
         wrong_instance.get("job-secret")
 
 
+def test_schema_one_job_store_migrates_on_next_mutation(
+    job_store: WirtelprimpfJobStore,
+) -> None:
+    legacy_payload = {
+        "schema_version": 1,
+        "jobs": {},
+        "idempotency_index": {},
+        "next_sequence": 1,
+        "maintenance_claim_streak": 0,
+    }
+    job_store._vault.write_json(job_store.jobs_path, legacy_payload)
+
+    assert job_store.read_snapshot() == ()
+    assert job_store._vault.read_json(job_store.jobs_path, {})["schema_version"] == 1
+
+    admission = job_store.try_admit(
+        job_id="schema-two-job",
+        idempotency_key="schema-two-key",
+        capacity=1,
+    )
+
+    persisted = job_store._vault.read_json(job_store.jobs_path, {})
+    assert admission.status == "admitted"
+    assert persisted["schema_version"] == 2
+    assert persisted["pending_data_deletes"] == {}
+
+
 def _claim_in_process(
     runtime_dir: str,
     barrier: multiprocessing.synchronize.Barrier,

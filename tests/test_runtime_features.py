@@ -1,16 +1,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from pathlib import Path
 
 import pytest
 
 from TeeBotus.adapters.telegram_runtime import BotIdentity
-from TeeBotus.features.base import FeatureResult
+from TeeBotus.features.base import FeatureAccountExport, FeatureResult
 from TeeBotus.instructions import BotInstructions
 from TeeBotus.runtime import telegram_runner
 from TeeBotus.runtime.accounts import AccountStore, StaticSecretProvider, telegram_identity_key
-from TeeBotus.runtime.actions import SendText
+from TeeBotus.runtime.actions import ExportFile, SendText
 from TeeBotus.runtime.config import AccountRunConfig
 from TeeBotus.runtime.engine import FEATURE_PROCESSING_ERROR, TeeBotusEngine
 from TeeBotus.runtime.events import IncomingEvent
@@ -69,6 +70,34 @@ class RecordingFeature:
 
     def telegram_commands(self) -> tuple[tuple[str, str], ...]:
         return ()
+
+
+@dataclass
+class StatusFeature(RecordingFeature):
+    lines: tuple[str, ...] = ()
+
+    def status_lines(self, account_id: str) -> tuple[str, ...]:
+        self.status_account_id = account_id
+        return self.lines
+
+
+@dataclass
+class ExportFeature(RecordingFeature):
+    def account_export(self, account_id: str) -> FeatureAccountExport:
+        return FeatureAccountExport(
+            section_name="demo_feature",
+            data={"enabled": True},
+            owned_agent_state_keys=("owned_feature",),
+        )
+
+
+@dataclass
+class FailingExportFeature(RecordingFeature):
+    def owned_agent_state_keys(self) -> tuple[str, ...]:
+        return ("owned_feature",)
+
+    def account_export(self, account_id: str) -> FeatureAccountExport:
+        raise RuntimeError("feature export failed")
 
 
 def test_feature_can_handle_command_before_generic_fallback(tmp_path: Path) -> None:
@@ -147,6 +176,90 @@ def test_feature_returning_none_preserves_existing_engine_path(tmp_path: Path, m
 
     assert with_feature == baseline
     assert len(feature.calls) == 1
+
+
+def test_status_command_appends_generic_runtime_feature_lines(tmp_path: Path) -> None:
+    account_store = _account_store(tmp_path)
+    feature = StatusFeature(lines=("queue_depth=3", "generator_status=ready"))
+    engine = TeeBotusEngine(
+        account_store,
+        instructions=BotInstructions(),
+        runtime_features=(feature,),
+    )
+
+    result = engine.process_result(_event(text="/status"))
+
+    assert "[Features]" in result.actions[0].text
+    assert "queue_depth=3" in result.actions[0].text
+    assert feature.status_account_id == result.account_id
+
+
+def test_empty_feature_status_preserves_existing_status_reply(tmp_path: Path) -> None:
+    account_store = _account_store(tmp_path)
+    baseline = TeeBotusEngine(
+        account_store,
+        instructions=BotInstructions(),
+    ).process_result(_event(text="/status"))
+    with_empty_feature = TeeBotusEngine(
+        account_store,
+        instructions=BotInstructions(),
+        runtime_features=(StatusFeature(),),
+    ).process_result(_event(text="/status"))
+
+    assert with_empty_feature.actions == baseline.actions
+
+
+def test_account_export_uses_generic_feature_section_and_omits_owned_raw_state(
+    tmp_path: Path,
+) -> None:
+    account_store = _account_store(tmp_path)
+    account_id = account_store.resolve_or_create_account(telegram_identity_key(42))
+    account_store.write_agent_state(
+        account_id,
+        {
+            "owned_feature": {"route": "route-secret"},
+            "other": {"keep": True},
+        },
+    )
+    engine = TeeBotusEngine(
+        account_store,
+        instructions=BotInstructions(),
+        runtime_features=(ExportFeature(),),
+    )
+
+    result = engine.process_result(_event(text="/export json"))
+
+    export = next(action for action in result.actions if isinstance(action, ExportFile))
+    payload = json.loads(export.data.decode("utf-8"))
+    assert payload["demo_feature"] == {"enabled": True}
+    assert payload["files"]["Agent_State.json"] == {"other": {"keep": True}}
+    assert b"route-secret" not in export.data
+
+
+def test_account_export_failure_still_omits_feature_owned_raw_state(
+    tmp_path: Path,
+) -> None:
+    account_store = _account_store(tmp_path)
+    account_id = account_store.resolve_or_create_account(telegram_identity_key(42))
+    account_store.write_agent_state(
+        account_id,
+        {
+            "owned_feature": {"callback_token": "callback-secret"},
+            "other": {"keep": True},
+        },
+    )
+    engine = TeeBotusEngine(
+        account_store,
+        instructions=BotInstructions(),
+        runtime_features=(FailingExportFeature(),),
+    )
+
+    result = engine.process_result(_event(text="/export json"))
+
+    export = next(action for action in result.actions if isinstance(action, ExportFile))
+    payload = json.loads(export.data.decode("utf-8"))
+    assert payload["files"]["Agent_State.json"] == {"other": {"keep": True}}
+    assert b"callback-secret" not in export.data
 
 
 def test_feature_exception_becomes_safe_user_error(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:

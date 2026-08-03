@@ -8,13 +8,14 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, cast
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, uuid4, uuid5
 from random import SystemRandom
 from zoneinfo import ZoneInfo
 
 from TeeBotus.adapters.telegram import telegram_update_callback_query_id
-from TeeBotus.features.base import FeatureContext, FeatureResult
+from TeeBotus.features.base import FeatureAccountExport, FeatureContext, FeatureResult
 from TeeBotus.features.wirtelprimpf.callbacks import CallbackTokenStore
 from TeeBotus.features.wirtelprimpf.catalog import (
     CatalogError,
@@ -67,9 +68,16 @@ from TeeBotus.features.wirtelprimpf.scheduling import (
     next_subscription_run,
     parse_local_time,
 )
+from TeeBotus.features.wirtelprimpf.status import (
+    build_wirtelprimpf_account_export,
+    build_wirtelprimpf_status,
+)
 from TeeBotus.features.wirtelprimpf.state import (
+    WIRTELPRIMPF_STATE_KEY,
     WirtelprimpfAccountStateStore,
     WirtelprimpfJobStore,
+    delete_wirtelprimpf_account_data,
+    recover_wirtelprimpf_account_data_deletions,
 )
 from TeeBotus.features.wirtelprimpf.worker import WirtelprimpfJobRunner
 from TeeBotus.runtime.actions import AnswerCallbackQuery, MessageButton, SendPhoto, SendText
@@ -97,6 +105,7 @@ _MENU_ACTION_COMMANDS = {
     "menu.story": "story",
     "menu.random": "zufall",
     "menu.secret_agent": "geheimagent",
+    "menu.data_delete": "wirtelprimpf_daten_loeschen",
     "menu.help": "help",
 }
 _NOTIFICATION_ACTIONS = frozenset(
@@ -109,6 +118,7 @@ _NOTIFICATION_ACTIONS = frozenset(
 )
 _STORY_ACTIONS = frozenset({"story.page", "story.select", "story.export"})
 _SECRET_AGENT_ACTIONS = frozenset({"secret_agent.generate"})
+_DATA_DELETE_ACTIONS = frozenset({"data_delete.confirm", "data_delete.cancel"})
 _PRIVATE_COMMANDS = frozenset(
     {
         "start",
@@ -118,6 +128,7 @@ _PRIVATE_COMMANDS = frozenset(
         "story",
         "zufall",
         "geheimagent",
+        "wirtelprimpf_daten_loeschen",
         "webseite",
         "cancel",
     }
@@ -131,10 +142,44 @@ _TELEGRAM_COMMANDS = (
     ("story", "Gesamte Story ausgeben"),
     ("zufall", "Zufälliges Bild zeigen"),
     ("geheimagent", "Geheimagentenbild anfordern"),
+    ("wirtelprimpf_daten_loeschen", "Meine Wirtelprimpf-Daten löschen"),
     ("repo", "Generatorcode zeigen"),
     ("webseite", "Webseite öffnen"),
     ("cancel", "Dialog abbrechen"),
 )
+
+
+class WirtelprimpfPrivacyGuard:
+    """Keep feature-owned state private while interactive behavior is disabled."""
+
+    name = "wirtelprimpf"
+
+    def __init__(self, context: FeatureContext) -> None:
+        self.context = context
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+    def process(self, event: IncomingEvent, account_id: str) -> FeatureResult | None:
+        return None
+
+    def status_lines(self, account_id: str) -> tuple[str, ...]:
+        return ()
+
+    def telegram_commands(self) -> tuple[tuple[str, str], ...]:
+        return ()
+
+    def owned_agent_state_keys(self) -> tuple[str, ...]:
+        return (WIRTELPRIMPF_STATE_KEY,)
+
+    def account_export(self, account_id: str) -> FeatureAccountExport:
+        return build_wirtelprimpf_account_export(
+            self.context.account_store,
+            account_id,
+        )
 
 
 class WirtelprimpfFeature:
@@ -172,6 +217,10 @@ class WirtelprimpfFeature:
         self._secret_agent_rng = secret_agent_rng or SystemRandom()
 
     def start(self) -> None:
+        recover_wirtelprimpf_account_data_deletions(
+            self.context.account_store,
+            cast(WirtelprimpfJobStore, self.job_store),
+        )
         self.catalog.rebuild()  # type: ignore[union-attr]
         self.job_runner.start()  # type: ignore[union-attr]
 
@@ -179,10 +228,34 @@ class WirtelprimpfFeature:
         self.job_runner.stop()  # type: ignore[union-attr]
 
     def status_lines(self, account_id: str) -> tuple[str, ...]:
-        return ()
+        status = build_wirtelprimpf_status(
+            self.config,
+            account_store=self.context.account_store,
+            job_store=cast(WirtelprimpfJobStore, self.job_store),
+            catalog=cast(WirtelprimpfCatalog, self.catalog),
+            generator_client=cast(
+                WirtelprimpfGeneratorClient,
+                getattr(self.job_runner, "generator_client", object()),
+            ),
+            worker_lock_path=cast(
+                Path | None,
+                getattr(self.job_runner, "worker_lock_path", None),
+            ),
+            now=_aware_utc(self._clock()),
+        )
+        return ("[Wirtelprimpf]", *status.render().splitlines())
 
     def telegram_commands(self) -> tuple[tuple[str, str], ...]:
         return _TELEGRAM_COMMANDS
+
+    def owned_agent_state_keys(self) -> tuple[str, ...]:
+        return (WIRTELPRIMPF_STATE_KEY,)
+
+    def account_export(self, account_id: str) -> FeatureAccountExport:
+        return build_wirtelprimpf_account_export(
+            self.context.account_store,
+            account_id,
+        )
 
     def process(self, event: IncomingEvent, account_id: str) -> FeatureResult | None:
         if event.channel != "telegram":
@@ -244,6 +317,7 @@ class WirtelprimpfFeature:
             and action not in _NOTIFICATION_ACTIONS
             and action not in _STORY_ACTIONS
             and action not in _SECRET_AGENT_ACTIONS
+            and action not in _DATA_DELETE_ACTIONS
         ):
             return FeatureResult(
                 (
@@ -284,6 +358,14 @@ class WirtelprimpfFeature:
                 event,
                 account_id,
                 now,
+            )
+            return FeatureResult((AnswerCallbackQuery(callback_query_id), *actions))
+        if action in _DATA_DELETE_ACTIONS:
+            actions = self._data_delete_callback_actions(
+                action,
+                resolution.payload,
+                account_id,
+                event.chat_id,
             )
             return FeatureResult((AnswerCallbackQuery(callback_query_id), *actions))
         assert command is not None
@@ -331,6 +413,8 @@ class WirtelprimpfFeature:
             return self._random_image_actions(event.chat_id), True
         if command == "geheimagent":
             return [self._secret_agent_menu_action(event.chat_id, account_id, now)], True
+        if command == "wirtelprimpf_daten_loeschen":
+            return [self._data_delete_confirmation_action(event.chat_id, account_id, now)], False
         if command == "repo":
             return self._repo_actions(event.chat_id), False
         if command == "webseite":
@@ -725,6 +809,7 @@ class WirtelprimpfFeature:
             job_id=job_id,
             idempotency_key=event.event_id,
             capacity=self.config.queue_capacity,
+            payload={"account_id": account_id},
             now=now,
             admission_lease_seconds=_ADMISSION_LEASE_SECONDS,
         )
@@ -849,6 +934,7 @@ class WirtelprimpfFeature:
             idempotency_key=event.event_id,
             capacity=self.config.queue_capacity,
             payload={
+                "account_id": account_id,
                 "protection_mode": protection_mode,
                 "secret_agent_cat": selected_cat,
             },
@@ -1016,12 +1102,118 @@ class WirtelprimpfFeature:
             token("📚 Gesamte Story ausgeben", "menu.story"),
             token("🎲 Zufälliges Bild", "menu.random"),
             token("🕵️ Geheimagent", "menu.secret_agent"),
+            token("Meine Wirtelprimpf-Daten löschen", "menu.data_delete"),
             MessageButton("🐙 Zeige Repo", url=self.config.repo_url),
         ]
         if self.config.website_url is not None:
             buttons.append(MessageButton("🌐 Zeige Webseite", url=self.config.website_url))
         buttons.append(token("❓ Hilfe", "menu.help"))
         return SendText(chat_id, text, buttons=tuple(buttons))
+
+    def _data_delete_confirmation_action(
+        self,
+        chat_id: str,
+        account_id: str,
+        now: datetime,
+    ) -> SendText:
+        confirmation_id = uuid4().hex
+
+        def arm(
+            state: WirtelprimpfAccountState,
+        ) -> tuple[WirtelprimpfAccountState, None]:
+            return replace(
+                state,
+                pending_dialog={
+                    "kind": "data_delete",
+                    "confirmation_id": confirmation_id,
+                },
+            ), None
+
+        self.account_state.mutate(account_id, arm)
+
+        def token(label: str, action: str) -> MessageButton:
+            return MessageButton(
+                label,
+                self.callback_tokens.issue(
+                    account_id=account_id,
+                    chat_id=chat_id,
+                    action=action,
+                    payload={"confirmation_id": confirmation_id},
+                    expires_at=now + _MENU_TOKEN_TTL,
+                    consume_once=True,
+                ),
+            )
+
+        return SendText(
+            chat_id,
+            "Wirklich alle gespeicherten Wirtelprimpf-Accountdaten löschen? "
+            "Bereits gesendete Telegramnachrichten und gemeinsame Repositorybilder "
+            "werden nicht gelöscht.",
+            buttons=(
+                token("Ja, Wirtelprimpf-Daten löschen", "data_delete.confirm"),
+                token("Abbrechen", "data_delete.cancel"),
+            ),
+        )
+
+    def _data_delete_callback_actions(
+        self,
+        action: str,
+        payload: object,
+        account_id: str,
+        chat_id: str,
+    ) -> list[SendText]:
+        confirmation_id = (
+            payload.get("confirmation_id")
+            if isinstance(payload, dict) and set(payload) == {"confirmation_id"}
+            else None
+        )
+        if not isinstance(confirmation_id, str) or not confirmation_id:
+            return [SendText(chat_id, EXPIRED_SELECTION_TEXT)]
+
+        def consume_dialog(
+            state: WirtelprimpfAccountState,
+        ) -> tuple[WirtelprimpfAccountState, bool]:
+            pending = state.pending_dialog
+            if (
+                not isinstance(pending, dict)
+                or pending.get("kind") != "data_delete"
+                or pending.get("confirmation_id") != confirmation_id
+            ):
+                return state, False
+            return replace(state, pending_dialog=None), True
+
+        if not self.account_state.mutate_if_present(
+            account_id,
+            consume_dialog,
+            missing_result=False,
+        ):
+            return [SendText(chat_id, EXPIRED_SELECTION_TEXT)]
+        if action == "data_delete.cancel":
+            return [SendText(chat_id, "Löschung abgebrochen.")]
+
+        result = delete_wirtelprimpf_account_data(
+            self.context.account_store,
+            cast(WirtelprimpfJobStore, self.job_store),
+            account_id,
+        )
+        pending_note = (
+            " Laufende Arbeiten werden gestoppt."
+            if result.pending_running_job_count
+            else ""
+        )
+        delete_note = (
+            " Vorgemerkte Geheimagenten-Löschungen bleiben bis zum Löschversuch erhalten."
+            if result.retained_delete_job_count
+            else ""
+        )
+        return [
+            SendText(
+                chat_id,
+                "Wirtelprimpf-Accountdaten gelöscht."
+                f"{pending_note}{delete_note} Bereits gesendete Telegramnachrichten und "
+                "gemeinsame Repositorybilder wurden nicht gelöscht.",
+            )
+        ]
 
     def _with_petting(
         self,
@@ -1043,12 +1235,14 @@ class WirtelprimpfFeature:
         return actions
 
 
-def build_wirtelprimpf_feature(context: FeatureContext) -> WirtelprimpfFeature | None:
+def build_wirtelprimpf_feature(
+    context: FeatureContext,
+) -> WirtelprimpfFeature | WirtelprimpfPrivacyGuard | None:
     if context.instance_name != WIRTELPRIMPF_INSTANCE_NAME or context.channel != "telegram":
         return None
     config = WirtelprimpfConfig.from_env(context.instance_name, os.environ)
     if not config.enabled:
-        return None
+        return WirtelprimpfPrivacyGuard(context)
     config.validate_runtime_paths()
     assert config.repo_path is not None
     account_state = WirtelprimpfAccountStateStore(context.account_store)

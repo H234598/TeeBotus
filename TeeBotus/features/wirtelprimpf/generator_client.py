@@ -133,6 +133,12 @@ class WirtelprimpfGeneratorClient:
     def __init__(self, config: WirtelprimpfConfig) -> None:
         self._config = config
         self._processes = _ActiveProcessRegistry()
+        self._last_capabilities: GeneratorCapabilities | None = None
+
+    def peek_capabilities(self) -> GeneratorCapabilities | None:
+        """Return last verified capability result without starting a subprocess."""
+
+        return self._last_capabilities
 
     def capabilities(self) -> GeneratorCapabilities:
         paths = _runtime_paths(self._config)
@@ -279,6 +285,7 @@ class WirtelprimpfGeneratorClient:
             or not {"morticia", "gomez"}.issubset(capabilities.cats)
         ):
             raise GeneratorContractError("generator capabilities are incompatible with contract schema 1")
+        self._last_capabilities = capabilities
         return capabilities
 
 

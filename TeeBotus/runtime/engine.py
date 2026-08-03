@@ -30,7 +30,7 @@ from TeeBotus.core.youtube import (
 )
 from TeeBotus.core.call_a_teladi import build_teladi_header, build_teladi_message
 from TeeBotus.embedding.config import EmbeddingConfig, build_account_memory_embedding_provider
-from TeeBotus.features.base import RuntimeFeature
+from TeeBotus.features.base import FeatureAccountExport, RuntimeFeature
 from TeeBotus.core.local_transcription import LocalTranscriptionError, transcribe_local_audio
 from TeeBotus.core.model_planner import MODEL_PLANNER_COMMAND, MODEL_PLANNER_COMMANDS, build_model_planner_markdown
 from TeeBotus.core.export import ExportError, SUPPORTED_EXPORT_FORMATS, export_account_data_from_store
@@ -743,6 +743,7 @@ class TeeBotusEngine:
                     bibliothekar_enabled=instructions.bibliothekar_enabled,
                     mcp_tools=instructions.mcp_tools,
                     include_admin_details=self._account_is_help_admin(event.instance, result.account_id),
+                    feature_status_lines=self._runtime_feature_status_lines(result.account_id),
                 )
                 formatted_status = build_status_reply_html(status_text, project_root=self.project_root)
             except Exception:  # noqa: BLE001 - status diagnostics must remain user-visible on one broken check.
@@ -1855,6 +1856,87 @@ class TeeBotusEngine:
                     suppress_notification_loudness_prompt=True,
                 )
         return None
+
+    def _runtime_feature_status_lines(self, account_id: str) -> tuple[str, ...]:
+        lines: list[str] = []
+        for feature in self.runtime_features:
+            try:
+                feature_lines = feature.status_lines(account_id)
+            except Exception as exc:  # noqa: BLE001 - optional feature health is isolated.
+                LOGGER.error(
+                    "Runtime feature failed phase=status feature_type=%s error_type=%s",
+                    type(feature).__name__,
+                    type(exc).__name__,
+                )
+                continue
+            if not isinstance(feature_lines, tuple):
+                continue
+            lines.extend(
+                line
+                for line in feature_lines
+                if isinstance(line, str)
+                and line
+                and len(line) <= 512
+                and "\n" not in line
+                and "\r" not in line
+            )
+        return tuple(lines)
+
+    def _runtime_feature_account_exports(
+        self,
+        account_id: str,
+    ) -> tuple[dict[str, Any], tuple[str, ...]]:
+        sections: dict[str, Any] = {}
+        owned_keys: set[str] = set()
+        for feature in self.runtime_features:
+            owned_keys_builder = getattr(feature, "owned_agent_state_keys", None)
+            if callable(owned_keys_builder):
+                try:
+                    declared_keys = owned_keys_builder()
+                except Exception as exc:  # noqa: BLE001 - optional export remains isolated.
+                    LOGGER.error(
+                        "Runtime feature failed phase=export-ownership feature_type=%s error_type=%s",
+                        type(feature).__name__,
+                        type(exc).__name__,
+                    )
+                else:
+                    if isinstance(declared_keys, tuple):
+                        owned_keys.update(
+                            key
+                            for key in declared_keys
+                            if isinstance(key, str)
+                            and key
+                            and len(key) <= 128
+                            and not any(ord(char) < 0x20 for char in key)
+                        )
+            export_builder = getattr(feature, "account_export", None)
+            if not callable(export_builder):
+                continue
+            try:
+                feature_export = export_builder(account_id)
+            except Exception as exc:  # noqa: BLE001 - optional export remains isolated.
+                LOGGER.error(
+                    "Runtime feature failed phase=export feature_type=%s error_type=%s",
+                    type(feature).__name__,
+                    type(exc).__name__,
+                )
+                continue
+            if (
+                not isinstance(feature_export, FeatureAccountExport)
+                or not feature_export.section_name
+                or feature_export.section_name in sections
+            ):
+                continue
+            sections[feature_export.section_name] = feature_export.data
+            owned_keys.update(
+                key
+                for key in feature_export.owned_agent_state_keys
+                if isinstance(key, str)
+                and key
+                and len(key) <= 128
+                and not any(ord(char) < 0x20 for char in key)
+            )
+        return sections, tuple(sorted(owned_keys))
 
     def _current_instructions(self) -> BotInstructions:
         if self._instructions is None:
@@ -3060,7 +3142,16 @@ class TeeBotusEngine:
                 )
             ]
         try:
-            result = export_account_data_from_store(self.account_store, account_id, fmt)
+            feature_sections, owned_agent_state_keys = self._runtime_feature_account_exports(
+                account_id
+            )
+            result = export_account_data_from_store(
+                self.account_store,
+                account_id,
+                fmt,
+                feature_sections=feature_sections,
+                owned_agent_state_keys=owned_agent_state_keys,
+            )
         except (ExportError, AccountStoreError, OSError):
             return [SendText(event.chat_id, "Account-Export konnte nicht erzeugt werden.", track=False)]
         except Exception:  # noqa: BLE001 - export backend failures must not abort command handling.

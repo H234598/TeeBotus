@@ -113,6 +113,42 @@ def test_finalize_classifies_preflight_and_indeterminate_attempts(
     assert follow_up.allowed is (provider_started is False)
 
 
+def test_stale_quota_finalize_does_not_recreate_deleted_account_state(
+    tmp_path: Path,
+) -> None:
+    quota, account_id = _quota(tmp_path / "accounts", max_count=1)
+    reservation = quota.reserve(account_id, idempotency_key="event-1", now=NOW)
+    quota.store.delete(account_id)
+
+    with pytest.raises(ValueError, match="unknown reservation"):
+        quota.finalize(
+            account_id,
+            reservation.reservation_id,
+            provider_request_started=True,
+            now=NOW,
+        )
+
+    assert "wirtelprimpf" not in quota.store.account_store.read_agent_state(account_id)
+
+
+def test_stale_reservation_check_does_not_recreate_deleted_account_state(
+    tmp_path: Path,
+) -> None:
+    quota, account_id = _quota(tmp_path / "accounts", max_count=1)
+    reservation = quota.reserve(account_id, idempotency_key="event-1", now=NOW)
+    quota.store.delete(account_id)
+
+    reserved = quota.is_reserved(
+        account_id,
+        reservation.reservation_id,
+        idempotency_key="event-1",
+        now=NOW,
+    )
+
+    assert reserved is False
+    assert "wirtelprimpf" not in quota.store.account_store.read_agent_state(account_id)
+
+
 def test_pending_reservations_prevent_overbooking(tmp_path: Path) -> None:
     quota, account_id = _quota(tmp_path / "accounts", max_count=1)
     assert quota.reserve(account_id, idempotency_key="pending", now=NOW).allowed

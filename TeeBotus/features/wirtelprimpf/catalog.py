@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import stat
 import subprocess
@@ -15,6 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import BinaryIO, Protocol, cast
 from uuid import UUID, uuid5
 
@@ -207,6 +209,17 @@ class WirtelprimpfCatalog:
             skipped=skipped,
             issues=tuple(issues),
         )
+
+    def record_count(self) -> int:
+        with self._lock, self._connection() as connection:
+            row = connection.execute("SELECT COUNT(*) FROM generations").fetchone()
+        return 0 if row is None else int(row[0])
+
+    def snapshot_record_count(self) -> int:
+        """Read count without creating WAL files or changing database permissions."""
+
+        with self._lock:
+            return snapshot_catalog_record_count(self.database_path)
 
     def upsert_metadata(self, metadata_path: Path) -> CatalogRecord:
         candidate = Path(metadata_path)
@@ -647,6 +660,74 @@ class WirtelprimpfCatalog:
             if connection is not None:
                 connection.close()
             _secure_database_files(self.database_path)
+
+
+def snapshot_catalog_record_count(database_path: Path) -> int:
+    """Count a stable DB+WAL copy without touching SQLite sidecars at source."""
+
+    source_database = Path(database_path)
+    if not os.path.lexists(source_database):
+        return 0
+    for _attempt in range(3):
+        before = _catalog_snapshot_fingerprints(source_database)
+        with TemporaryDirectory(prefix="teebotus-catalog-snapshot-") as directory:
+            snapshot_database = Path(directory) / "catalog.sqlite3"
+            try:
+                for suffix in before:
+                    source = (
+                        source_database
+                        if not suffix
+                        else Path(f"{source_database}{suffix}")
+                    )
+                    destination = (
+                        snapshot_database
+                        if not suffix
+                        else Path(f"{snapshot_database}{suffix}")
+                    )
+                    shutil.copyfile(source, destination)
+            except FileNotFoundError:
+                continue
+            if before != _catalog_snapshot_fingerprints(source_database):
+                continue
+            try:
+                connection = sqlite3.connect(
+                    f"{snapshot_database.resolve().as_uri()}?mode=ro",
+                    uri=True,
+                )
+                try:
+                    row = connection.execute(
+                        "SELECT COUNT(*) FROM generations"
+                    ).fetchone()
+                finally:
+                    connection.close()
+            except sqlite3.DatabaseError:
+                continue
+            return 0 if row is None else int(row[0])
+    raise CatalogError("could not read stable Wirtelprimpf catalog snapshot")
+
+
+def _catalog_snapshot_fingerprints(
+    database_path: Path,
+) -> dict[str, tuple[int, int, int, int, int]]:
+    fingerprints: dict[str, tuple[int, int, int, int, int]] = {}
+    for suffix in ("", "-wal"):
+        path = database_path if not suffix else Path(f"{database_path}{suffix}")
+        try:
+            path_stat = path.stat(follow_symlinks=False)
+        except FileNotFoundError:
+            if not suffix:
+                raise CatalogError("Wirtelprimpf catalog database disappeared")
+            continue
+        if not stat.S_ISREG(path_stat.st_mode):
+            raise CatalogError("Wirtelprimpf catalog snapshot source is not a regular file")
+        fingerprints[suffix] = (
+            path_stat.st_dev,
+            path_stat.st_ino,
+            path_stat.st_size,
+            path_stat.st_mtime_ns,
+            path_stat.st_ctime_ns,
+        )
+    return fingerprints
 
 
 def _parse_metadata(value: Mapping[str, object]) -> _Metadata:

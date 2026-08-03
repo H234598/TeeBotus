@@ -151,6 +151,7 @@ def build_status_reply(
     mcp_tools: Mapping[str, Mapping[str, Any]] | None = None,
     env: Mapping[str, str] | None = None,
     include_admin_details: bool = False,
+    feature_status_lines: Sequence[str] = (),
 ) -> str:
     resolved_account_id = _resolve_status_account_id(sender_id=sender_id, account_id=account_id, account_store=account_store)
     account_resolved = bool(resolved_account_id)
@@ -248,6 +249,8 @@ def build_status_reply(
             ),
         ]
     )
+    if feature_status_lines:
+        lines.extend(["", "[Features]", *feature_status_lines])
     return "\n".join(lines)
 
 

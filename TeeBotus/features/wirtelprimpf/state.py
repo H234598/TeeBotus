@@ -7,7 +7,7 @@ import threading
 from collections.abc import Mapping
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, TypeVar, cast
@@ -36,7 +36,7 @@ from TeeBotus.runtime.accounts import AccountStore, AccountStoreError, Encrypted
 
 WIRTELPRIMPF_STATE_KEY = "wirtelprimpf"
 WIRTELPRIMPF_JOB_STORE_PURPOSE = "wirtelprimpf-job-store-v1"
-WIRTELPRIMPF_JOB_SCHEMA_VERSION = 1
+WIRTELPRIMPF_JOB_SCHEMA_VERSION = 2
 _JOBS_FILENAME = "jobs.json"
 _JOBS_LOCK_FILENAME = "jobs.lock"
 _MAINTENANCE_KINDS = frozenset({"delete", "digest"})
@@ -47,6 +47,15 @@ _JOB_STORE_LOCKS_GUARD = threading.Lock()
 _JOB_STORE_LOCKS: dict[str, threading.RLock] = {}
 
 MutationResult = TypeVar("MutationResult")
+
+
+@dataclass(frozen=True, slots=True)
+class DeletionResult:
+    account_state_deleted: bool
+    cancelled_job_count: int
+    retained_delete_job_count: int
+    pending_running_job_count: int
+    complete: bool
 
 
 class WirtelprimpfAccountStateStore:
@@ -61,9 +70,26 @@ class WirtelprimpfAccountStateStore:
         parsed_state = WirtelprimpfAccountState.from_mapping(
             cast(Mapping[str, Any] | None, raw_state)
         )
+        if raw_state is None:
+            return parsed_state
         if isinstance(raw_state, Mapping) and dict(raw_state) == parsed_state.to_mapping():
             return parsed_state
         return self.mutate(account_id, lambda state: (state, state))
+
+    def delete(self, account_id: str) -> bool:
+        def delete_substate(
+            agent_state: dict[str, object],
+        ) -> tuple[dict[str, object], bool]:
+            if WIRTELPRIMPF_STATE_KEY not in agent_state:
+                return agent_state, False
+            updated = deepcopy(agent_state)
+            del updated[WIRTELPRIMPF_STATE_KEY]
+            return updated, True
+
+        return cast(
+            bool,
+            self.account_store.mutate_agent_state(account_id, delete_substate),
+        )
 
     def write(self, account_id: str, state: WirtelprimpfAccountState) -> None:
         if not isinstance(state, WirtelprimpfAccountState):
@@ -91,6 +117,36 @@ class WirtelprimpfAccountStateStore:
             return updated_agent_state, domain_value
 
         return cast(MutationResult, self.account_store.mutate_agent_state(account_id, mutate_agent_state))
+
+    def mutate_if_present(
+        self,
+        account_id: str,
+        mutator: Callable[
+            [WirtelprimpfAccountState],
+            tuple[WirtelprimpfAccountState, MutationResult],
+        ],
+        *,
+        missing_result: MutationResult,
+    ) -> MutationResult:
+        def mutate_agent_state(
+            agent_state: dict[str, object],
+        ) -> tuple[dict[str, object], MutationResult]:
+            raw = agent_state.get(WIRTELPRIMPF_STATE_KEY)
+            if not isinstance(raw, Mapping):
+                return agent_state, missing_result
+            current = WirtelprimpfAccountState.from_mapping(raw)
+            updated_state, domain_value = mutator(current)
+            validated = WirtelprimpfAccountState.from_mapping(
+                updated_state.to_mapping()
+            )
+            updated_agent_state = deepcopy(agent_state)
+            updated_agent_state[WIRTELPRIMPF_STATE_KEY] = validated.to_mapping()
+            return updated_agent_state, domain_value
+
+        return cast(
+            MutationResult,
+            self.account_store.mutate_agent_state(account_id, mutate_agent_state),
+        )
 
     def reserve_petting_prompt(
         self,
@@ -158,26 +214,26 @@ class WirtelprimpfAccountStateStore:
             subscription["version"] = cast(int, subscription["version"]) + 1
             return replace(state, subscription=subscription), True
 
-        return self.mutate(account_id, pause)
+        return self.mutate_if_present(account_id, pause, missing_result=False)
 
-    def complete_digest_day(self, account_id: str, local_date: date) -> None:
+    def complete_digest_day(self, account_id: str, local_date: date) -> bool:
         if not isinstance(local_date, date) or isinstance(local_date, datetime):
             raise WirtelprimpfStateError("digest completion local_date must be a date")
 
-        def complete(state: WirtelprimpfAccountState) -> tuple[WirtelprimpfAccountState, None]:
+        def complete(state: WirtelprimpfAccountState) -> tuple[WirtelprimpfAccountState, bool]:
             subscription = deepcopy(state.subscription)
             current_raw = subscription.get("last_completed_local_date")
             current = date.fromisoformat(str(current_raw)) if current_raw is not None else None
             if current is None or local_date > current:
                 subscription["last_completed_local_date"] = local_date.isoformat()
-                return replace(state, subscription=subscription), None
-            return state, None
+                return replace(state, subscription=subscription), True
+            return state, True
 
-        self.mutate(account_id, complete)
+        return self.mutate_if_present(account_id, complete, missing_result=False)
 
 
 class WirtelprimpfJobStore:
-    """Encrypted, process-atomic schema-1 job queue for one bot instance."""
+    """Encrypted, process-atomic versioned job queue for one bot instance."""
 
     def __init__(
         self,
@@ -186,6 +242,7 @@ class WirtelprimpfJobStore:
         instance_name: str,
         secret_provider: InstanceSecretProvider,
         retry_base_seconds: int = 30,
+        prepare_runtime_dir: bool = True,
     ) -> None:
         if not instance_name or any(ord(char) < 0x20 or ord(char) == 0x7F for char in instance_name):
             raise WirtelprimpfJobModelError("instance_name must be a non-empty safe string")
@@ -198,7 +255,12 @@ class WirtelprimpfJobStore:
         self.runtime_dir = Path(runtime_dir).expanduser().absolute()
         self.instance_name = instance_name
         self.retry_base_seconds = retry_base_seconds
-        _ensure_private_directory(self.runtime_dir)
+        if not isinstance(prepare_runtime_dir, bool):
+            raise WirtelprimpfJobModelError("prepare_runtime_dir must be boolean")
+        if prepare_runtime_dir:
+            _ensure_private_directory(self.runtime_dir)
+        else:
+            _validate_private_directory(self.runtime_dir)
         self.jobs_path = self.runtime_dir / _JOBS_FILENAME
         self.lock_path = self.runtime_dir / _JOBS_LOCK_FILENAME
         self._vault = EncryptedJsonVault(
@@ -247,6 +309,12 @@ class WirtelprimpfJobStore:
         checked_now = _aware_datetime(now or datetime.now(timezone.utc), "admission now")
         with self._operation_lock():
             payload = self._read_payload()
+            account_id = validated_payload.get("account_id")
+            if (
+                isinstance(account_id, str)
+                and account_id in payload["pending_data_deletes"]
+            ):
+                return JobAdmission(status="full")
             jobs = self._jobs_from_payload(payload)
             reclaimed = False
             reusable_sequence: int | None = None
@@ -406,6 +474,7 @@ class WirtelprimpfJobStore:
         now: datetime,
         lease_seconds: int,
         digest_adapter_slot: int | None = None,
+        allowed_kinds: frozenset[str] | None = None,
     ) -> WirtelprimpfJob | None:
         checked_worker = _validate_admission_token(worker_id, "worker_id")
         checked_now = _aware_datetime(now, "claim now")
@@ -417,6 +486,12 @@ class WirtelprimpfJobStore:
             or digest_adapter_slot < 0
         ):
             raise WirtelprimpfJobModelError("digest adapter slot must be non-negative")
+        if allowed_kinds is not None and (
+            not isinstance(allowed_kinds, frozenset)
+            or not allowed_kinds
+            or any(_JOB_TOKEN_RE.fullmatch(kind) is None for kind in allowed_kinds)
+        ):
+            raise WirtelprimpfJobModelError("allowed job kinds must be safe tokens")
         with self._operation_lock():
             payload = self._read_payload()
             jobs = self._jobs_from_payload(payload)
@@ -424,6 +499,7 @@ class WirtelprimpfJobStore:
                 job
                 for job in jobs.values()
                 if _job_is_due(job, checked_now)
+                and (allowed_kinds is None or job.kind in allowed_kinds)
                 and (
                     digest_adapter_slot is None
                     or not _job_requires_adapter_slot(job)
@@ -493,6 +569,9 @@ class WirtelprimpfJobStore:
             payload = self._read_payload()
             jobs = self._jobs_from_payload(payload)
             current = _required_job(jobs, validated_id)
+            if _purge_data_delete_marked_job(payload, current):
+                self._write_payload(payload)
+                return
             if current.kind != "digest":
                 raise WirtelprimpfJobStateError("claimed cancellation requires digest job")
             cancelled = _transition(
@@ -576,13 +655,17 @@ class WirtelprimpfJobStore:
             payload["jobs"][validated_id] = updated.to_mapping()
             self._write_payload(payload)
 
-    def complete(self, job_id: str) -> None:
+    def complete(self, job_id: str) -> bool:
         validated_id = _validate_admission_token(job_id, "job_id")
         with self._operation_lock():
             payload = self._read_payload()
             jobs = self._jobs_from_payload(payload)
+            current = _required_job(jobs, validated_id)
+            if _purge_data_delete_marked_job(payload, current):
+                self._write_payload(payload)
+                return False
             completed = _transition(
-                _required_job(jobs, validated_id),
+                current,
                 "completed",
                 reason="job completed",
                 allowed_from=frozenset({"running", "delivering"}),
@@ -590,6 +673,23 @@ class WirtelprimpfJobStore:
                 lease_expires_at_utc=None,
             )
             payload["jobs"][validated_id] = completed.to_mapping()
+            self._write_payload(payload)
+            return True
+
+    def complete_delete(self, job_id: str) -> None:
+        """Remove a successful delete job so route/message data is not retained."""
+
+        validated_id = _validate_admission_token(job_id, "job_id")
+        with self._operation_lock():
+            payload = self._read_payload()
+            jobs = self._jobs_from_payload(payload)
+            current = _required_job(jobs, validated_id)
+            if current.kind != "delete" or current.status not in {"running", "delivering"}:
+                raise WirtelprimpfJobStateError(
+                    "delete completion requires a running or delivering delete job"
+                )
+            del payload["jobs"][validated_id]
+            payload["idempotency_index"].pop(current.idempotency_key, None)
             self._write_payload(payload)
 
     def complete_with_followup(
@@ -676,6 +776,9 @@ class WirtelprimpfJobStore:
                     "completion follow-up definition conflicts"
                 )
 
+            if _purge_data_delete_marked_job(payload, current):
+                self._write_payload(payload)
+                return
             if current.status in {"running", "delivering"}:
                 current = replace(current, checkpoint=checked_checkpoint)
                 completed = _transition(
@@ -702,6 +805,9 @@ class WirtelprimpfJobStore:
             payload = self._read_payload()
             jobs = self._jobs_from_payload(payload)
             current = _required_job(jobs, validated_id)
+            if _purge_data_delete_marked_job(payload, current):
+                self._write_payload(payload)
+                return
             if current.status not in {"running", "delivering"}:
                 raise WirtelprimpfJobStateError(
                     f"job failure requires running or delivering status, got {current.status}"
@@ -709,8 +815,11 @@ class WirtelprimpfJobStore:
             retryable = checked_error.retryable and current.attempts < current.max_attempts
             failure_payload = deepcopy(current.payload)
             if current.kind == "delete":
-                failure_payload["attempts"] = current.attempts
-                failure_payload["last_error_class"] = checked_error.kind
+                failure_payload = {
+                    **(failure_payload if retryable else {}),
+                    "attempts": current.attempts,
+                    "last_error_class": checked_error.kind,
+                }
             if retryable:
                 delay = checked_error.retry_after_seconds
                 if delay is None:
@@ -742,13 +851,20 @@ class WirtelprimpfJobStore:
             payload["jobs"][validated_id] = updated.to_mapping()
             self._write_payload(payload)
 
-    def recover_expired_leases(self, now: datetime) -> tuple[str, ...]:
+    def recover_expired_leases(
+        self,
+        now: datetime,
+        *,
+        allowed_kinds: frozenset[str] | None = None,
+    ) -> tuple[str, ...]:
         checked_now = _aware_datetime(now, "recovery now")
         with self._operation_lock():
             payload = self._read_payload()
             jobs = self._jobs_from_payload(payload)
             recovered: list[str] = []
             for current in sorted(jobs.values(), key=lambda job: job.sequence):
+                if allowed_kinds is not None and current.kind not in allowed_kinds:
+                    continue
                 if current.status not in {"running", "delivering"}:
                     continue
                 expires_at = _parsed_datetime(current.lease_expires_at_utc)
@@ -790,6 +906,149 @@ class WirtelprimpfJobStore:
         with self._operation_lock():
             jobs = self._jobs_from_payload(self._read_payload())
             return tuple(sorted(jobs.values(), key=lambda job: job.sequence))
+
+    def read_snapshot(self) -> tuple[WirtelprimpfJob, ...]:
+        """Read atomic encrypted snapshot without creating/acquiring lock files."""
+
+        jobs = self._jobs_from_payload(self._read_payload())
+        return tuple(sorted(jobs.values(), key=lambda job: job.sequence))
+
+    def begin_account_data_delete(
+        self,
+        account_id: str,
+        *,
+        now: datetime | None = None,
+    ) -> tuple[int, int, int]:
+        checked_account_id = _validate_data_delete_account_id(account_id)
+        checked_now = _aware_datetime(
+            now or datetime.now(timezone.utc),
+            "account data deletion time",
+        )
+        with self._operation_lock():
+            payload = self._read_payload()
+            existing = payload["pending_data_deletes"].get(checked_account_id)
+            if isinstance(existing, Mapping):
+                return (
+                    cast(int, existing["cancelled_job_count"]),
+                    cast(int, existing["retained_delete_job_count"]),
+                    cast(int, existing["pending_running_job_count"]),
+                )
+            jobs = self._jobs_from_payload(payload)
+            cancelled = 0
+            retained_deletes = 0
+            pending_running = 0
+            for current in tuple(sorted(jobs.values(), key=lambda job: job.sequence)):
+                if current.payload.get("account_id") != checked_account_id:
+                    continue
+                if current.kind == "delete":
+                    if current.status in JOB_ACTIVE_STATUSES:
+                        retained_deletes += 1
+                    else:
+                        del payload["jobs"][current.job_id]
+                        payload["idempotency_index"].pop(current.idempotency_key, None)
+                    continue
+                if current.status in {"admitting", "queued", "retry_wait"}:
+                    marked = replace(
+                        current,
+                        payload={
+                            **current.payload,
+                            "data_delete_state": "cancel_pending_data_delete",
+                        },
+                    )
+                    cancelled_job = _transition(
+                        marked,
+                        "cancelled",
+                        at_utc=checked_now.isoformat(),
+                        reason="cancel_pending_data_delete",
+                        allowed_from=frozenset({"admitting", "queued", "retry_wait"}),
+                        available_at_utc=None,
+                    )
+                    payload["jobs"][current.job_id] = cancelled_job.to_mapping()
+                    cancelled += 1
+                elif current.status in {"running", "delivering"}:
+                    marked = replace(
+                        current,
+                        payload={
+                            **current.payload,
+                            "data_delete_state": "cancel_pending_data_delete",
+                        },
+                    )
+                    payload["jobs"][current.job_id] = marked.to_mapping()
+                    pending_running += 1
+                else:
+                    del payload["jobs"][current.job_id]
+                    payload["idempotency_index"].pop(current.idempotency_key, None)
+            payload["pending_data_deletes"][checked_account_id] = {
+                "started_at_utc": checked_now.isoformat(),
+                "cancelled_job_count": cancelled,
+                "retained_delete_job_count": retained_deletes,
+                "pending_running_job_count": pending_running,
+            }
+            self._write_payload(payload)
+            return cancelled, retained_deletes, pending_running
+
+    def finish_account_data_delete(self, account_id: str) -> int:
+        checked_account_id = _validate_data_delete_account_id(account_id)
+        with self._operation_lock():
+            payload = self._read_payload()
+            jobs = self._jobs_from_payload(payload)
+            pending_running = 0
+            for current in tuple(jobs.values()):
+                if (
+                    current.kind == "delete"
+                    or current.payload.get("account_id") != checked_account_id
+                    or current.payload.get("data_delete_state")
+                    != "cancel_pending_data_delete"
+                ):
+                    continue
+                if current.status in {"running", "delivering"}:
+                    pending_running += 1
+                    continue
+                del payload["jobs"][current.job_id]
+                payload["idempotency_index"].pop(current.idempotency_key, None)
+            payload["pending_data_deletes"].pop(checked_account_id, None)
+            self._write_payload(payload)
+            return pending_running
+
+    def pending_account_data_deletions(self) -> tuple[str, ...]:
+        with self._operation_lock():
+            payload = self._read_payload()
+            return tuple(sorted(payload["pending_data_deletes"]))
+
+    def account_data_delete_requested(self, job_id: str) -> bool:
+        current = self.get(job_id)
+        return (
+            current.payload.get("data_delete_state")
+            == "cancel_pending_data_delete"
+        )
+
+    def cancel_account_data_delete_job(self, job_id: str) -> bool:
+        validated_id = _validate_admission_token(job_id, "job_id")
+        with self._operation_lock():
+            payload = self._read_payload()
+            jobs = self._jobs_from_payload(payload)
+            current = _required_job(jobs, validated_id)
+            if (
+                current.payload.get("data_delete_state")
+                != "cancel_pending_data_delete"
+            ):
+                return False
+            if current.status in {"running", "delivering"}:
+                current = _transition(
+                    current,
+                    "cancelled",
+                    reason="cancel_pending_data_delete",
+                    allowed_from=frozenset({"running", "delivering"}),
+                    available_at_utc=None,
+                    lease_owner=None,
+                    lease_expires_at_utc=None,
+                )
+            if current.status not in {"completed", "failed", "cancelled"}:
+                return False
+            del payload["jobs"][validated_id]
+            payload["idempotency_index"].pop(current.idempotency_key, None)
+            self._write_payload(payload)
+            return True
 
     @contextmanager
     def _operation_lock(self) -> Iterator[None]:
@@ -838,10 +1097,12 @@ def _empty_job_payload() -> dict[str, Any]:
         "idempotency_index": {},
         "next_sequence": 1,
         "maintenance_claim_streak": 0,
+        "pending_data_deletes": {},
     }
 
 
 def _validated_job_payload(value: Mapping[str, object]) -> dict[str, Any]:
+    schema_version = value.get("schema_version")
     expected = {
         "schema_version",
         "jobs",
@@ -849,11 +1110,13 @@ def _validated_job_payload(value: Mapping[str, object]) -> dict[str, Any]:
         "next_sequence",
         "maintenance_claim_streak",
     }
+    if schema_version == WIRTELPRIMPF_JOB_SCHEMA_VERSION:
+        expected.add("pending_data_deletes")
     if set(value) != expected:
-        raise WirtelprimpfJobModelError("job store payload fields do not match schema 1")
+        raise WirtelprimpfJobModelError("job store payload fields do not match its schema")
     if (
-        isinstance(value["schema_version"], bool)
-        or value["schema_version"] != WIRTELPRIMPF_JOB_SCHEMA_VERSION
+        isinstance(schema_version, bool)
+        or schema_version not in {1, WIRTELPRIMPF_JOB_SCHEMA_VERSION}
     ):
         raise WirtelprimpfJobModelError("unsupported Wirtelprimpf job store schema")
     raw_jobs = value["jobs"]
@@ -887,13 +1150,88 @@ def _validated_job_payload(value: Mapping[str, object]) -> dict[str, Any]:
         raise WirtelprimpfJobModelError("job store next_sequence is not monotone")
     if isinstance(maintenance_streak, bool) or not isinstance(maintenance_streak, int) or maintenance_streak < 0:
         raise WirtelprimpfJobModelError("job store maintenance streak must be non-negative")
+    raw_deletes = value.get("pending_data_deletes", {})
+    if not isinstance(raw_deletes, Mapping):
+        raise WirtelprimpfJobModelError("pending data deletions must be an object")
+    pending_data_deletes: dict[str, dict[str, object]] = {}
+    for raw_account_id, raw_delete in raw_deletes.items():
+        account_id = _validate_data_delete_account_id(raw_account_id)
+        if not isinstance(raw_delete, Mapping) or set(raw_delete) != {
+            "started_at_utc",
+            "cancelled_job_count",
+            "retained_delete_job_count",
+            "pending_running_job_count",
+        }:
+            raise WirtelprimpfJobModelError("pending data deletion is invalid")
+        started_at = _parsed_datetime(cast(str | None, raw_delete["started_at_utc"]))
+        if started_at is None:
+            raise WirtelprimpfJobModelError("pending data deletion time is missing")
+        counts: dict[str, int] = {}
+        for key in (
+            "cancelled_job_count",
+            "retained_delete_job_count",
+            "pending_running_job_count",
+        ):
+            count = raw_delete[key]
+            if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                raise WirtelprimpfJobModelError("pending data deletion count is invalid")
+            counts[key] = count
+        pending_data_deletes[account_id] = {
+            "started_at_utc": started_at.isoformat(),
+            **counts,
+        }
     return {
         "schema_version": WIRTELPRIMPF_JOB_SCHEMA_VERSION,
         "jobs": jobs,
         "idempotency_index": index,
         "next_sequence": next_sequence,
         "maintenance_claim_streak": maintenance_streak,
+        "pending_data_deletes": pending_data_deletes,
     }
+
+
+def delete_wirtelprimpf_account_data(
+    account_store: AccountStore,
+    job_store: WirtelprimpfJobStore,
+    account_id: str,
+) -> DeletionResult:
+    cancelled, retained_deletes, pending_running = job_store.begin_account_data_delete(
+        account_id
+    )
+    WirtelprimpfAccountStateStore(account_store).delete(account_id)
+    pending_running = job_store.finish_account_data_delete(account_id)
+    return DeletionResult(
+        account_state_deleted=True,
+        cancelled_job_count=cancelled,
+        retained_delete_job_count=retained_deletes,
+        pending_running_job_count=pending_running,
+        complete=True,
+    )
+
+
+def recover_wirtelprimpf_account_data_deletions(
+    account_store: AccountStore,
+    job_store: WirtelprimpfJobStore,
+) -> tuple[DeletionResult, ...]:
+    return tuple(
+        delete_wirtelprimpf_account_data(account_store, job_store, account_id)
+        for account_id in job_store.pending_account_data_deletions()
+    )
+
+
+def _purge_data_delete_marked_job(
+    payload: dict[str, Any],
+    job: WirtelprimpfJob,
+) -> bool:
+    if (
+        job.kind == "delete"
+        or job.payload.get("data_delete_state")
+        != "cancel_pending_data_delete"
+    ):
+        return False
+    del payload["jobs"][job.job_id]
+    payload["idempotency_index"].pop(job.idempotency_key, None)
+    return True
 
 
 def _validated_job(job: WirtelprimpfJob) -> WirtelprimpfJob:
@@ -993,6 +1331,18 @@ def _validate_admission_token(value: object, field_name: str) -> str:
     return value
 
 
+def _validate_data_delete_account_id(value: object) -> str:
+    if not isinstance(value, str) or not value or len(value) > 256:
+        raise WirtelprimpfJobModelError(
+            "data deletion account_id must be a non-empty bounded string"
+        )
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
+        raise WirtelprimpfJobModelError(
+            "data deletion account_id contains control characters"
+        )
+    return value
+
+
 def _validate_idempotency_key(value: object) -> str:
     if not isinstance(value, str) or not value or len(value) > 1024:
         raise WirtelprimpfJobModelError("idempotency key must be a non-empty string of at most 1024 characters")
@@ -1020,3 +1370,17 @@ def _ensure_private_directory(path: Path) -> None:
     if not stat.S_ISDIR(path_stat.st_mode):
         raise AccountStoreError(f"Wirtelprimpf runtime path is not a directory: {path}")
     os.chmod(path, 0o700)
+
+
+def _validate_private_directory(path: Path) -> None:
+    for candidate in (path, *path.parents):
+        if candidate.is_symlink():
+            raise AccountStoreError(f"refusing unsafe Wirtelprimpf runtime path: {path}")
+    try:
+        path_stat = path.stat(follow_symlinks=False)
+    except OSError as exc:
+        raise AccountStoreError(f"Wirtelprimpf runtime directory is unavailable: {path}") from exc
+    if not stat.S_ISDIR(path_stat.st_mode):
+        raise AccountStoreError(f"Wirtelprimpf runtime path is not a directory: {path}")
+    if stat.S_IMODE(path_stat.st_mode) & 0o077:
+        raise AccountStoreError(f"Wirtelprimpf runtime directory is not private: {path}")

@@ -103,19 +103,39 @@ def _safe_export_slug(value: str) -> str:
     return slug[:160]
 
 
-def export_account_data_from_store(account_store: Any, account_id: str, fmt: str) -> ExportResult:
+def export_account_data_from_store(
+    account_store: Any,
+    account_id: str,
+    fmt: str,
+    *,
+    feature_sections: dict[str, Any] | None = None,
+    owned_agent_state_keys: Iterable[str] = (),
+) -> ExportResult:
     """Export account data through AccountStore so encrypted files are decrypted first."""
     payload = _new_account_payload(account_id)
+    agent_state = account_store.read_agent_state(account_id)
+    excluded_keys = frozenset(str(key) for key in owned_agent_state_keys)
+    redacted_agent_state = {
+        key: value
+        for key, value in agent_state.items()
+        if key not in excluded_keys
+    }
     payload["files"] = {
         "Account_Profile.json": _redact_data(account_store.account_summary(account_id)),
         "User_Memory_Index.json": _redact_data(account_store.read_memory_index(account_id)),
         "User_Memory_Entries.jsonl": _redact_data(account_store.read_memory_entries(account_id)),
         "LLM_State.json": _redact_data(account_store.read_llm_state(account_id)),
-        "Agent_State.json": _redact_data(account_store.read_agent_state(account_id)),
+        "Agent_State.json": _redact_data(redacted_agent_state),
         "Proactive_Outbox.jsonl": _redact_data(account_store.read_proactive_outbox(account_id)),
         "Proactive_Audit.jsonl": _redact_data(account_store.read_proactive_audit(account_id)),
         "Proactive_Dispatch_Results.jsonl": _redact_data(account_store.read_proactive_dispatch_results(account_id)),
     }
+    if feature_sections:
+        for section_name, section in feature_sections.items():
+            checked_name = str(section_name)
+            if checked_name in payload:
+                continue
+            payload[checked_name] = _redact_data(section)
     return _emit_payload(account_id, payload, fmt)
 
 

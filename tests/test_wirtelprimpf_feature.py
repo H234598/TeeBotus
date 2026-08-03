@@ -41,6 +41,7 @@ MENU_LABELS = (
     "📚 Gesamte Story ausgeben",
     "🎲 Zufälliges Bild",
     "🕵️ Geheimagent",
+    "Meine Wirtelprimpf-Daten löschen",
     "🐙 Zeige Repo",
     "🌐 Zeige Webseite",
     "❓ Hilfe",
@@ -256,9 +257,9 @@ def test_start_begins_with_miau_and_main_menu_has_ordered_safe_buttons(tmp_path:
     assert tuple(button.label for button in menu_action.buttons) == MENU_LABELS
     markup = json.loads(_telegram_reply_markup(start_action.buttons))
     assert all(1 <= len(row) <= 2 for row in markup["inline_keyboard"])
-    assert start_action.buttons[5].url == GENERATOR_REPO_URL
-    assert start_action.buttons[6].url == HUB_URL
-    for index in (0, 1, 2, 3, 4, 7):
+    assert start_action.buttons[6].url == GENERATOR_REPO_URL
+    assert start_action.buttons[7].url == HUB_URL
+    for index in (0, 1, 2, 3, 4, 5, 8):
         button = start_action.buttons[index]
         assert not button.url
         assert re.fullmatch(r"wp1:[A-Za-z0-9_-]{22}", button.text)
@@ -285,6 +286,7 @@ def test_each_action_button_resolves_to_its_own_allowlisted_action(tmp_path: Pat
         "📚 Gesamte Story ausgeben": "menu.story",
         "🎲 Zufälliges Bild": "menu.random",
         "🕵️ Geheimagent": "menu.secret_agent",
+        "Meine Wirtelprimpf-Daten löschen": "menu.data_delete",
         "❓ Hilfe": "menu.help",
     }
 
@@ -313,6 +315,7 @@ def test_each_action_button_resolves_to_its_own_allowlisted_action(tmp_path: Pat
         ("/story", "Story"),
         ("/zufall", "zufäll"),
         ("/geheimagent", "Geheimagent"),
+        ("/wirtelprimpf_daten_loeschen", "wirklich"),
         ("/repo", "Repo"),
         ("/webseite", "Webseite"),
         ("/cancel", "Dialog"),
@@ -326,6 +329,62 @@ def test_supported_commands_reach_their_domain_route(tmp_path: Path, command: st
 
     assert result is not None
     assert needle.casefold() in "\n".join(action.text for action in _texts(result)).casefold()
+
+
+def test_account_data_deletion_requires_consume_once_confirmation_and_is_truthful(
+    tmp_path: Path,
+) -> None:
+    harness = _harness(tmp_path)
+    harness.account_state.mutate(
+        harness.account_id,
+        lambda state: (
+            replace(
+                state,
+                subscription={**state.subscription, "enabled": True},
+            ),
+            None,
+        ),
+    )
+
+    prompt = harness.feature.process(
+        _event("/wirtelprimpf_daten_loeschen"),
+        harness.account_id,
+    )
+
+    assert prompt is not None
+    prompt_action = _texts(prompt)[0]
+    assert "wirklich" in prompt_action.text.casefold()
+    assert harness.account_state.read(harness.account_id).subscription["enabled"] is True
+    confirm = next(
+        button
+        for button in prompt_action.buttons
+        if button.label == "Ja, Wirtelprimpf-Daten löschen"
+    )
+
+    deleted = harness.feature.process(
+        _event(confirm.text, callback_query_id="delete-confirm"),
+        harness.account_id,
+    )
+
+    assert deleted is not None
+    deleted_text = "\n".join(action.text for action in _texts(deleted))
+    assert "Accountdaten gelöscht" in deleted_text
+    assert "Telegramnachrichten" in deleted_text
+    assert "Repositorybilder" in deleted_text
+    assert "wirtelprimpf" not in harness.context.account_store.read_agent_state(
+        harness.account_id
+    )
+
+    stale = harness.feature.process(
+        _event(confirm.text, callback_query_id="delete-stale"),
+        harness.account_id,
+    )
+
+    assert stale is not None
+    assert EXPIRED_SELECTION_TEXT in "\n".join(action.text for action in _texts(stale))
+    assert "wirtelprimpf" not in harness.context.account_store.read_agent_state(
+        harness.account_id
+    )
 
 
 def test_story_browser_pages_and_stores_only_stable_volume_ids(tmp_path: Path) -> None:
@@ -1163,6 +1222,7 @@ def test_telegram_commands_are_stable_ascii_names_with_german_descriptions(tmp_p
         ("story", "Gesamte Story ausgeben"),
         ("zufall", "Zufälliges Bild zeigen"),
         ("geheimagent", "Geheimagentenbild anfordern"),
+        ("wirtelprimpf_daten_loeschen", "Meine Wirtelprimpf-Daten löschen"),
         ("repo", "Generatorcode zeigen"),
         ("webseite", "Webseite öffnen"),
         ("cancel", "Dialog abbrechen"),
@@ -1177,7 +1237,6 @@ def test_feature_lifecycle_rebuilds_catalog_then_starts_and_stops_runner(tmp_pat
     harness.feature.stop()
 
     assert harness.lifecycle == ["catalog:rebuild", "runner:start", "runner:stop"]
-    assert harness.feature.status_lines(harness.account_id) == ()
 
 
 def test_factory_returns_none_before_config_for_unsupported_instance_or_channel(
@@ -1195,15 +1254,29 @@ def test_factory_returns_none_before_config_for_unsupported_instance_or_channel(
     assert build_wirtelprimpf_feature(replace(harness.context, channel="signal")) is None  # type: ignore[arg-type]
 
 
-def test_factory_returns_none_when_feature_is_disabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_factory_keeps_export_privacy_guard_when_feature_is_disabled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     harness = _harness(tmp_path)
+    route = "disabled-feature-route-secret"
+    harness.context.account_store.write_agent_state(
+        harness.account_id,
+        {"wirtelprimpf": {"pending_dialog": {"chat_id": route}}},
+    )
     monkeypatch.setattr(
         feature_module.WirtelprimpfConfig,
         "from_env",
         classmethod(lambda _cls, _instance_name, _env: WirtelprimpfConfig()),
     )
 
-    assert build_wirtelprimpf_feature(harness.context) is None
+    feature = build_wirtelprimpf_feature(harness.context)
+
+    assert feature is not None
+    assert feature.status_lines(harness.account_id) == ()
+    assert feature.telegram_commands() == ()
+    assert feature.owned_agent_state_keys() == ("wirtelprimpf",)
+    assert route not in repr(feature.account_export(harness.account_id).data)
 
 
 def test_factory_wires_current_catalog_generator_and_runner_contracts(

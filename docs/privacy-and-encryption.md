@@ -58,3 +58,15 @@ Disk-only access sees ciphertext for encrypted structured files. Disk-only acces
 ## Short User Reply
 
 Structured user memory is encrypted at rest. In the account runtime, structured account memory is encrypted with instance-scoped Secret Service keys. The account secret is not stored, only an HMAC verifier is. Operator-maintained internal notes are a separate trust level. The running bot can still decrypt what it needs while processing messages.
+
+## WirtelprimpfBot Data
+
+- Account-scoped Wirtelprimpf state is stored below `wirtelprimpf` in encrypted `Agent_State.json`. It contains timezone, digest subscription, quota/cooldown metadata, and short-lived dialog/callback state.
+- Generation, digest, story-export, and Telegram deletion jobs are stored in the encrypted instance-local vault `data/runtime/wirtelprimpf/jobs.json`. Active jobs can contain account IDs, delivery routes, message IDs, and recovery checkpoints.
+- Generator `.meta.json` sidecars and rebuildable `catalog.sqlite3` contain artifact metadata, not account, chat, username, route, prompt, or story-content fields.
+- Account export adds a redacted `wirtelprimpf` section with subscription, timezone, quota aggregates, and deletion scope. Callback values, job IDs, routes, and message IDs are excluded.
+- `Meine Wirtelprimpf-Daten löschen` requires an explicit consume-once confirmation. It marks matching jobs first, removes the account substate, then finalizes job cleanup. Startup recovery resumes an interrupted deletion. Queued/admitting jobs are cancelled, running delivery work is marked for cancellation, and due secret-agent deletion jobs remain only until their Telegram deletion attempt.
+- Wirtelprimpf deletion does not remove the TeeBotus account, unrelated account memory, shared repository media, or already delivered Telegram messages. Scheduled secret-agent deletion is the only message-deletion exception.
+- Protected content, spoilers, and the 60-second deletion queue do not prevent screenshots, client caches, notification copies, or prior downloads. No view-once guarantee is made.
+- Encrypted backups still require their original instance keys and remain sensitive. Deleting live data does not rewrite existing backups; backup retention and secure expiry remain operator responsibilities. After restore, run normal startup recovery before resuming workers.
+- `teebotus-wirtelprimpf status` reads redacted snapshots. `doctor` performs bounded live path and generator-contract checks. Neither command prints secrets, account IDs, routes, prompts, or content.

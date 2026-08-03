@@ -100,6 +100,19 @@ def test_mutate_agent_state_exception_does_not_write_partial_state(tmp_path: Pat
     assert store.read_agent_state(account_id) == {"nested": {"value": "original"}}
 
 
+def test_stale_subscription_pause_does_not_recreate_deleted_state(tmp_path: Path) -> None:
+    store = _store(tmp_path / "accounts")
+    account_id = store.resolve_or_create_account(telegram_identity_key(48))
+    state_store = WirtelprimpfAccountStateStore(store)
+    state_store.write(account_id, WirtelprimpfAccountState.from_mapping(None))
+    state_store.delete(account_id)
+
+    paused = state_store.pause_subscription(account_id, 1, "delivery failed")
+
+    assert paused is False
+    assert "wirtelprimpf" not in store.read_agent_state(account_id)
+
+
 def test_mutation_failure_never_replaces_primary_with_empty_state(tmp_path: Path) -> None:
     store = _store(tmp_path / "accounts")
     account_id = store.resolve_or_create_account(telegram_identity_key(47))
@@ -162,7 +175,9 @@ def test_mutate_agent_state_uses_sqlite_collection_backend(tmp_path: Path) -> No
     assert store.read_agent_state(account_id)["backend"] == "sqlite"
 
 
-def test_account_state_defaults_are_normalized_and_persisted(tmp_path: Path) -> None:
+def test_missing_account_state_returns_defaults_without_recreating_deleted_substate(
+    tmp_path: Path,
+) -> None:
     account_store = _store(tmp_path / "accounts")
     account_id = account_store.resolve_or_create_account(telegram_identity_key(50))
 
@@ -176,7 +191,7 @@ def test_account_state_defaults_are_normalized_and_persisted(tmp_path: Path) -> 
     assert state.story_quota["reservations"] == []
     assert state.secret_agent["active_reservation"] is None
     assert state.callback_tokens == {}
-    assert account_store.read_agent_state(account_id)["wirtelprimpf"] == state.to_mapping()
+    assert "wirtelprimpf" not in account_store.read_agent_state(account_id)
 
 
 def test_canonical_account_state_read_does_not_rewrite_encrypted_state(
@@ -204,7 +219,10 @@ def test_migration_rechecks_current_state_and_preserves_concurrent_future_schema
 ) -> None:
     account_store = _store(tmp_path / "accounts")
     account_id = account_store.resolve_or_create_account(telegram_identity_key(59))
-    account_store.write_agent_state(account_id, {"other": {"keep": True}})
+    account_store.write_agent_state(
+        account_id,
+        {"other": {"keep": True}, "wirtelprimpf": {}},
+    )
     original_mutate = account_store.mutate_agent_state
     future = {"other": {"keep": True}, "wirtelprimpf": {"schema_version": 2, "opaque": "keep"}}
 
@@ -223,7 +241,10 @@ def test_migration_rechecks_current_state_and_preserves_concurrent_future_schema
 def test_account_state_migration_preserves_unrelated_agent_keys(tmp_path: Path) -> None:
     account_store = _store(tmp_path / "accounts")
     account_id = account_store.resolve_or_create_account(telegram_identity_key(51))
-    account_store.write_agent_state(account_id, {"schema_version": 1, "other": {"x": 1}})
+    account_store.write_agent_state(
+        account_id,
+        {"schema_version": 1, "other": {"x": 1}, "wirtelprimpf": {}},
+    )
 
     state = WirtelprimpfAccountStateStore(account_store).read(account_id)
 

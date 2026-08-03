@@ -54,3 +54,15 @@ Interne operatorgepflegte Hinweise sind eine separate Vertrauensebene. Sie werde
 ## Was geschuetzt ist
 
 Reiner Dateizugriff sieht bei strukturierten Dateien Ciphertext. Interne operatorgepflegte Hinweise und Runtime-Zugriff sind eigene Vertrauensebenen. Wer Zugriff auf den laufenden Prozess, Secret Service oder Debugger hat, kann weiterhin Plaintext erreichen, weil der Bot Daten zum Arbeiten entschluesseln muss.
+
+## WirtelprimpfBot-Daten
+
+- Accountbezogener Wirtelprimpf-State liegt unter `wirtelprimpf` in der verschluesselten `Agent_State.json`. Gespeichert werden Zeitzone, Digest-Abo, Quota-/Cooldown-Metadaten sowie kurzlebiger Dialog-/Callback-State.
+- Generierungs-, Digest-, Storyexport- und Telegram-Loeschjobs liegen im verschluesselten instanzlokalen Vault `data/runtime/wirtelprimpf/jobs.json`. Aktive Jobs koennen Account-IDs, Lieferrouten, Message-IDs und Recovery-Checkpoints enthalten.
+- Generator-`.meta.json`-Sidecars und der rebuildbare `catalog.sqlite3` enthalten Artefaktmetadaten, aber keine Account-, Chat-, Username-, Routen-, Prompt- oder Storyinhaltsfelder.
+- Der Accountexport ergaenzt einen redigierten Abschnitt `wirtelprimpf` mit Abo, Zeitzone, Quota-Aggregaten und Loeschumfang. Callbackwerte, Job-IDs, Routen und Message-IDs werden ausgeschlossen.
+- `Meine Wirtelprimpf-Daten löschen` verlangt eine ausdrueckliche consume-once-Bestaetigung. Passende Jobs werden zuerst markiert, danach wird der Accountsubstate entfernt und zuletzt die Jobbereinigung finalisiert. Startup-Recovery setzt eine unterbrochene Loeschung fort. Queued/admitting Jobs werden abgebrochen, laufende Lieferungen zur Stornierung markiert und faellige Geheimagenten-Loeschjobs nur bis zu ihrem Telegram-Loeschversuch behalten.
+- Die Wirtelprimpf-Loeschung entfernt weder den TeeBotus-Account noch andere Account-Memory, gemeinsame Repositorymedien oder bereits zugestellte Telegramnachrichten. Nur geplante Geheimagenten-Loeschungen bilden eine Ausnahme.
+- Geschuetzte Inhalte, Spoiler und die 60-Sekunden-Loeschqueue verhindern keine Screenshots, Client-Caches, Benachrichtigungskopien oder fruehere Downloads. Es gibt keine View-once-Garantie.
+- Verschluesselte Backups benoetigen weiterhin ihre urspruenglichen Instanzschluessel und bleiben sensibel. Loeschen der Livedaten schreibt vorhandene Backups nicht um; Aufbewahrung und sichere Ablaufloeschung liegen beim Operator. Nach Restore muss Startup-Recovery vor Wiederaufnahme der Worker laufen.
+- `teebotus-wirtelprimpf status` liest redigierte Snapshots. `doctor` prueft Pfade und Generatorvertrag live mit festem Zeitlimit. Beide geben weder Secrets, Account-IDs, Routen, Prompts noch Inhalte aus.

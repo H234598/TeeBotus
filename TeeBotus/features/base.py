@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from TeeBotus.runtime.accounts import AccountStore
 from TeeBotus.runtime.actions import OutgoingAction
@@ -18,6 +18,13 @@ class FeatureResult:
     actions: tuple[OutgoingAction, ...]
     handled: bool = True
     suppress_notification_loudness_prompt: bool = True
+
+
+@dataclass(frozen=True)
+class FeatureAccountExport:
+    section_name: str
+    data: dict[str, Any]
+    owned_agent_state_keys: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

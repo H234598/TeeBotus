@@ -103,6 +103,30 @@ def test_secret_agent_quota_rejects_more_than_one_per_day(tmp_path: Path) -> Non
         SecretAgentQuotaService(store, max_per_day=2)
 
 
+def test_stale_secret_agent_finalize_does_not_recreate_deleted_account_state(
+    tmp_path: Path,
+) -> None:
+    quota, account_id = _quota(tmp_path / "accounts")
+    reservation = quota.reserve(
+        account_id,
+        idempotency_key="stale-secret-agent",
+        timezone_name="Europe/Berlin",
+        now=NOW,
+    )
+    quota.store.delete(account_id)
+
+    with pytest.raises(ValueError, match="unknown secret-agent reservation"):
+        quota.finalize(
+            account_id,
+            reservation.reservation_id,
+            provider_request_started=True,
+            timezone_name="Europe/Berlin",
+            now=NOW + timedelta(minutes=1),
+        )
+
+    assert "wirtelprimpf" not in quota.store.account_store.read_agent_state(account_id)
+
+
 def _reserve_and_finalize(
     quota: SecretAgentQuotaService,
     account_id: str,
@@ -652,7 +676,7 @@ def test_secret_agent_delivery_is_protected_and_restart_deletes_after_60_seconds
 
     assert deleted.status == "completed"
     assert api.deleted == [(123, 101)]
-    assert harness.job_store.get(delete_job.job_id).status == "completed"
+    assert all(job.job_id != delete_job.job_id for job in harness.job_store.list_jobs())
 
 
 def test_restart_after_sent_checkpoint_recovers_by_delete_deadline(
@@ -810,7 +834,9 @@ def _delete_runner(
     )
 
 
-def test_delete_message_not_found_is_success(tmp_path: Path) -> None:
+def test_delete_message_not_found_is_success_without_retaining_route_data(
+    tmp_path: Path,
+) -> None:
     harness = _harness(tmp_path)
     now = harness.clock.current
     job = _queue_delete_job(harness, created_at=now, due_at=now)
@@ -821,7 +847,54 @@ def test_delete_message_not_found_is_success(tmp_path: Path) -> None:
     cycle = _delete_runner(harness, api).run_once(now=now)
 
     assert cycle.status == "completed"
-    assert harness.job_store.get(job.job_id).status == "completed"
+    assert all(current.job_id != job.job_id for current in harness.job_store.list_jobs())
+
+
+def test_delete_drain_processes_only_jobs_already_due(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    now = harness.clock.current
+    due = _queue_delete_job(
+        harness,
+        created_at=now,
+        due_at=now,
+        job_id="delete-due",
+    )
+    future = _queue_delete_job(
+        harness,
+        created_at=now,
+        due_at=now + timedelta(minutes=1),
+        job_id="delete-future",
+    )
+    generation = replace(
+        _job(
+            tmp_path,
+            job_id="generation-due",
+            idempotency_key="generation-due",
+            request=replace(_request(), requested_at_utc=now.isoformat()),
+        ),
+        created_at_utc=now.isoformat(),
+    )
+    admission = harness.job_store.try_admit(
+        job_id=generation.job_id,
+        idempotency_key=generation.idempotency_key,
+        capacity=1,
+        kind=generation.kind,
+        payload=generation.payload,
+        now=now,
+    )
+    assert admission.status == "admitted"
+    harness.job_store.finalize_admission(generation)
+    api = SecretTelegramAPI()
+
+    results = _delete_runner(harness, api).drain_due_deletes(now=now)
+
+    remaining = {job.job_id: job for job in harness.job_store.list_jobs()}
+    assert [(result.status, result.job_id) for result in results] == [
+        ("completed", due.job_id)
+    ]
+    assert future.job_id in remaining
+    assert generation.job_id in remaining
+    assert api.deleted == [(123, 101)]
 
 
 def test_delete_payload_must_match_job_envelope(tmp_path: Path) -> None:
@@ -960,7 +1033,12 @@ def test_other_400_and_403_are_terminal_without_subscription_change(
     cycle = _delete_runner(harness, api).run_once(now=now)
 
     assert cycle.status == "failed"
-    assert harness.job_store.get(job.job_id).status == "failed"
+    failed = harness.job_store.get(job.job_id)
+    assert failed.status == "failed"
+    assert failed.payload == {
+        "attempts": 1,
+        "last_error_class": "TelegramAPIError",
+    }
     assert harness.account_state.read(harness.account_id).subscription == before
 
 
@@ -997,7 +1075,7 @@ def test_delete_wrong_slot_waits_for_owner_slot(tmp_path: Path) -> None:
 
     assert wrong.status == "idle"
     assert owner.status == "completed"
-    assert harness.job_store.get(job.job_id).status == "completed"
+    assert all(current.job_id != job.job_id for current in harness.job_store.list_jobs())
     assert api.deleted == [(123, 101)]
 
 
