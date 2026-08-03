@@ -89,7 +89,15 @@ def test_expired_spooled_callback_is_reclaimed_rewritten_and_replayed(
     client = RecordingClient(
         [
             HistoryDispatcherProtocolError("socket unavailable"),
-            HistoryDispatcherProtocolError("claim has expired"),
+            {
+                "ok": False,
+                "error": {
+                    "code": "operation_failed",
+                    "message": "operation failed",
+                    "error_class": "ValueError",
+                    "reason_code": "claim_expired",
+                },
+            },
             _reclaim_response(),
             HistoryDispatcherProtocolError("socket unavailable after rebind"),
             _success(),

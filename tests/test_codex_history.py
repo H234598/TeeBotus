@@ -63,8 +63,10 @@ from TeeBotus.runtime.accounts import (
     INSTANCE_STATE_ACCOUNT_ID,
     AccountStore,
     StaticSecretProvider,
+    signal_identity_key,
     telegram_identity_key,
 )
+from TeeBotus.adapters.telegram_runtime import TelegramAPIError
 from TeeBotus.runtime.sqlite_memory import SQLiteAccountMemoryBackend, SQLiteMemoryConfig
 
 
@@ -1379,6 +1381,162 @@ def test_codex_history_dispatch_sends_markdown_attachment_and_marks_accepted(
     assert dispatch["status"] == "accepted"
     assert dispatch["message_ref"] == "telegram-msg-1"
     assert Path(dispatch["obsidian_path"]).name.startswith("20260619T140000_")
+
+
+def test_codex_history_dispatch_bridge_does_not_claim_signal_only_route(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AccountStore(tmp_path / "accounts", "TeeBotus_Logger", provider())
+    signal_identity = signal_identity_key(source_uuid="signal-only-admin")
+    admin_id = store.resolve_or_create_account(signal_identity, display_label="Admin")
+    store.update_identity_route(
+        signal_identity,
+        channel="signal",
+        chat_id="signal-only-admin",
+        chat_type="private",
+        adapter_slot=1,
+    )
+    authorize_codex_admin(store, admin_id)
+    calls: list[str] = []
+
+    class FakeClient:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def request(self, operation: str, _body: dict[str, object] | None = None) -> dict[str, object]:
+            calls.append(operation)
+            if operation == "history.query":
+                return {
+                    "ok": True,
+                    "data": {
+                        "items": [{
+                            "id": "signal-only-item",
+                            "kind": "codex_run_summary",
+                            "status": "queued",
+                        }],
+                    },
+                }
+            if operation == "dispatch.claim":
+                return {"ok": True, "data": {"items": []}}
+            raise AssertionError(operation)
+
+    monkeypatch.setattr(codex_history_module, "HistoryDispatcherClient", FakeClient)
+    result = asyncio.run(
+        dispatch_codex_history_outbox(
+            store,
+            instance_name="TeeBotus_Logger",
+            account_ids=(admin_id,),
+            senders={"telegram": lambda *_args, **_kwargs: "unexpected"},
+            env={"TEEBOTUS_HISTORY_DISPATCHER_MODE": "bridge", "HISTORY_DISPATCHER_SOCKET": "/tmp/dispatcher.sock"},
+        )
+    )
+
+    assert calls == ["history.query"]
+    assert result["items"][0]["reason"] == "no_private_route"
+
+
+def test_codex_history_dispatch_selects_telegram_from_signal_and_telegram_routes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AccountStore(tmp_path / "accounts", "TeeBotus_Logger", provider())
+    telegram_identity = telegram_identity_key(4242)
+    signal_identity = signal_identity_key(source_uuid="mixed-route-admin")
+    admin_id = store.resolve_or_create_account(telegram_identity, display_label="Admin")
+    store.link_identity_to_account(signal_identity, admin_id, display_label="Admin Signal")
+    store.update_identity_route(
+        telegram_identity,
+        channel="telegram",
+        chat_id="4242",
+        chat_type="private",
+        adapter_slot=1,
+    )
+    store.update_identity_route(
+        signal_identity,
+        channel="signal",
+        chat_id="mixed-route-admin",
+        chat_type="private",
+        adapter_slot=1,
+    )
+    authorize_codex_admin(store, admin_id)
+    sent_routes: list[dict[str, object]] = []
+
+    class FakeClient:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def request(self, operation: str, _body: dict[str, object] | None = None) -> dict[str, object]:
+            if operation == "dispatch.claim":
+                return {
+                    "ok": True,
+                    "data": {
+                        "items": [{
+                            "id": "mixed-route-item",
+                            "kind": "codex_run_summary",
+                            "status": "delivering",
+                            "payload": {"summary": {"text": "Telegram route required"}},
+                            "recipient_results": [],
+                        }],
+                    },
+                }
+            if operation == "dispatch.complete":
+                return {"ok": True, "data": {"ok": True, "status": "delivered"}}
+            raise AssertionError(operation)
+
+    def telegram_sender(route: dict[str, object], _action: SendAttachment, _metadata: dict[str, object]) -> str:
+        sent_routes.append(route)
+        return "telegram-message-4242"
+
+    monkeypatch.setattr(codex_history_module, "HistoryDispatcherClient", FakeClient)
+    result = asyncio.run(
+        dispatch_codex_history_outbox(
+            store,
+            instance_name="TeeBotus_Logger",
+            account_ids=(admin_id,),
+            senders={"telegram": telegram_sender},
+            env={"TEEBOTUS_HISTORY_DISPATCHER_MODE": "bridge", "HISTORY_DISPATCHER_SOCKET": "/tmp/dispatcher.sock"},
+        )
+    )
+
+    assert result["status_counts"] == {"accepted": 1}
+    assert [(route["channel"], route["chat_id"]) for route in sent_routes] == [("telegram", "4242")]
+
+
+def test_codex_history_dispatch_records_bounded_telegram_retry_metadata(tmp_path: Path) -> None:
+    store = AccountStore(tmp_path / "accounts", "TeeBotus_Logger", provider())
+    identity = telegram_identity_key(429)
+    admin_id = store.resolve_or_create_account(identity, display_label="Admin")
+    store.update_identity_route(identity, channel="telegram", chat_id="429", chat_type="private", adapter_slot=1)
+
+    def rate_limited_sender(_route: dict[str, object], _action: SendAttachment, _metadata: dict[str, object]) -> str:
+        raise TelegramAPIError(
+            "provider response contains SUPER_SECRET_TOKEN",
+            status_code=429,
+            retry_after=37,
+        )
+
+    result = asyncio.run(
+        codex_history_module._dispatch_codex_history_item_to_account(
+            store,
+            {
+                "id": "telegram-rate-limit",
+                "summary_prefix": "v1.0.0 #0001",
+                "summary": {"markdown": "# Rate limited"},
+            },
+            admin_id,
+            instance_name="TeeBotus_Logger",
+            senders={"telegram": rate_limited_sender},
+            instances_dir=None,
+            secret_provider=None,
+            now="2026-08-03T12:00:00+00:00",
+            persist_result=False,
+        )
+    )
+
+    assert result["status"] == "failed"
+    assert result["error_class"] == "TelegramAPIError"
+    assert result["retry_after_seconds"] == 37
+    assert result["status_code"] == 429
+    assert "SUPER_SECRET_TOKEN" not in json.dumps(result)
 
 
 def test_codex_history_dispatch_bridge_claims_sends_and_completes_only_open_recipients(

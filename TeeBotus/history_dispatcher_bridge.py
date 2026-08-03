@@ -74,7 +74,9 @@ class HistoryDispatcherUnavailable(HistoryDispatcherError):
 
 
 class HistoryDispatcherProtocolError(HistoryDispatcherError):
-    pass
+    def __init__(self, message: str, *, reason_code: str = "") -> None:
+        super().__init__(message)
+        self.reason_code = str(reason_code or "").strip().casefold()
 
 
 def _read_exact(connection: socket.socket, size: int) -> bytes:
@@ -159,6 +161,12 @@ def _positive_attempt_no(value: object, *, field: str) -> int:
 
 
 def _provider_reclaim_required(exc: HistoryDispatcherError) -> bool:
+    if getattr(exc, "reason_code", "") in {
+        "claim_expired",
+        "claim_unavailable",
+        "claim_max_lifetime",
+    }:
+        return True
     message = str(exc).strip().casefold()
     return any(
         marker in message
@@ -243,7 +251,7 @@ class HistoryDispatcherClient:
         if not normalized_operation or len(normalized_operation) > 128:
             raise HistoryDispatcherProtocolError("invalid dispatcher operation")
         request = {
-            "protocol_version": PROTOCOL_VERSION,
+            "protocol_version": 2 if normalized_operation in PROVIDER_V2_OPERATIONS else PROTOCOL_VERSION,
             "request_id": _request_id(request_id),
             "operation": normalized_operation,
             "body": dict(body or {}),
@@ -670,8 +678,10 @@ def _provider_response_data(
 ) -> dict[str, Any]:
     if not isinstance(response, Mapping) or response.get("ok") is not True:
         error = response.get("error") if isinstance(response, Mapping) else None
+        reason_code = str(error.get("reason_code") or "") if isinstance(error, Mapping) else ""
         raise HistoryDispatcherProtocolError(
-            str(error or f"History-Dispatcher {operation} failed")
+            str(error or f"History-Dispatcher {operation} failed"),
+            reason_code=reason_code,
         )
     data = response.get("data")
     if not isinstance(data, Mapping) or data.get("ok") is not True:
@@ -1295,4 +1305,6 @@ class HistoryDispatcherBridge:
                         break
                 self.provider_spool.discard(path)
                 delivered += 1
+            if next(self.provider_spool.root.glob("*.bin"), None) is not None:
+                failed = max(failed, 1)
             return {"delivered": delivered, "failed": failed}

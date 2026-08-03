@@ -739,7 +739,7 @@ def test_cinnamon_applet_settings_cover_visible_sections_and_safety() -> None:
     assert "dialog.contentLayout.add_child(new St.Label" in source
     assert "dialog.setButtons([" in source
     assert "key: Clutter.KEY_Escape" in source
-    assert "if (!dialog.open()) {" in source
+    assert "if (dialog.open()) {" in source
     assert "Service confirmation dialog could not be opened." in source
     assert '"zenity"' not in source
     assert schema["enable-service-actions"]["default"] is True
@@ -1580,17 +1580,49 @@ def test_cinnamon_applet_panel_status_summary_is_bounded() -> None:
     assert "…" in result
 
 
-def test_cinnamon_applet_optional_history_dispatcher_mirror_is_wired() -> None:
+def test_cinnamon_applet_optional_history_dispatcher_mirror_is_read_only() -> None:
     source = (APPLET_DIR / "applet.js").read_text(encoding="utf-8")
     schema = json.loads((APPLET_DIR / "settings-schema.json").read_text(encoding="utf-8"))
     assert schema["show-history-dispatcher-section"]["default"] is False
     assert "history-dispatcher-section" in schema["layout"]["main-page"]["sections"]
+    assert schema["layout"]["history-dispatcher-section"]["keys"] == [
+        "show-history-dispatcher-section",
+        "history-dispatcher-runtime-path",
+    ]
     assert "historyDispatcherPayload" in source
     assert "_refreshHistoryDispatcherStatus" in source
-    assert "_runHistoryDispatcherConfigApply" in source
-    assert "_confirmHistoryDispatcherDelete" in source
+    assert "Dispatcher-Status aktualisieren" in source
     assert "load_contents_async" in source
     assert "spawn_sync" not in source
+    for key in (
+        "history-dispatcher-command-path",
+        "history-dispatcher-config-path",
+        "history-dispatcher-collector-enabled",
+        "history-dispatcher-collector-interval-seconds",
+        "history-dispatcher-collector-scan-limit",
+        "history-dispatcher-log-level",
+        "history-dispatcher-status-heartbeat-seconds",
+        "history-dispatcher-dispatch-enabled",
+        "history-dispatcher-dispatch-paused",
+        "history-dispatcher-dispatch-batch-size",
+        "history-dispatcher-claim-ttl-seconds",
+        "history-dispatcher-max-attempts",
+        "history-dispatcher-completed-retention-days",
+        "history-dispatcher-audit-retention-days",
+    ):
+        assert key not in schema
+    for writable_control in (
+        "Dispatcher-Collector jetzt",
+        "Dispatcher-Konfiguration anwenden",
+        "Dispatcher-Dienst starten",
+        "Dispatcher-Dienst neu starten",
+        "Dispatcher-Dienst stoppen",
+        "_runHistoryDispatcherAction",
+        "_runHistoryDispatcherConfigApply",
+        "_confirmHistoryDispatcherDelete",
+        "_runHistoryDispatcherDelete",
+    ):
+        assert writable_control not in source
 
 
 def test_cinnamon_applet_status_refresh_keeps_previous_payload_on_error() -> None:
@@ -2108,54 +2140,6 @@ def test_cinnamon_applet_spawn_rejects_new_process_after_removal() -> None:
     assert result == {"spawned": 0, "processCount": 0, "operationCount": 0, "callbackCalls": 0}
 
 
-def test_cinnamon_applet_dispatcher_dialog_cannot_confirm_after_teardown() -> None:
-    result = _run_js_applet_expression(
-        """
-        (function() {
-          let dialogs = [];
-          let deleteCalls = 0;
-          context.imports.ui.modalDialog.ModalDialog = function() {
-            this.closed = 0;
-            this.destroyed = 0;
-            this.buttons = [];
-            this.contentLayout = {add_child: function() {}};
-            this.setButtons = function(buttons) { this.buttons = buttons; };
-            this.open = function() { return true; };
-            this.close = function() { this.closed += 1; };
-            this.destroy = function() { this.destroyed += 1; };
-            dialogs.push(this);
-          };
-          context.imports.gi.St.Label = function() {};
-          applet.appletRemoved = false;
-          applet.spawnGeneration = 0;
-          applet.spawnProcesses = [];
-          applet.spawnOperations = [];
-          applet.activeDialogs = [];
-          applet.historyDispatcherCancellable = null;
-          applet.statusTimer = 0;
-          applet.menu = null;
-          applet.menuManager = null;
-          applet.settings = null;
-          applet._runHistoryDispatcherDelete = function() { deleteCalls += 1; };
-          applet._confirmHistoryDispatcherDelete("row-1");
-          let dialog = dialogs[0];
-          let trackedBefore = applet.activeDialogs.length;
-          applet.on_applet_removed_from_panel();
-          dialog.buttons[1].action();
-          return {
-            trackedBefore: trackedBefore,
-            trackedAfter: applet.activeDialogs.length,
-            closed: dialog.closed,
-            destroyed: dialog.destroyed,
-            deleteCalls: deleteCalls
-          };
-        })()
-        """
-    )
-
-    assert result == {"trackedBefore": 1, "trackedAfter": 0, "closed": 1, "destroyed": 1, "deleteCalls": 0}
-
-
 def test_cinnamon_applet_service_dialog_cannot_complete_after_teardown() -> None:
     result = _run_js_applet_expression(
         """
@@ -2223,8 +2207,6 @@ def test_cinnamon_applet_failed_dialog_open_destroys_unmapped_actors() -> None:
           applet.appletRemoved = false;
           applet.activeDialogs = [];
           applet._setStatusText = function() {};
-          applet._runHistoryDispatcherDelete = function() {};
-          applet._confirmHistoryDispatcherDelete("row-1");
           applet._confirmServiceAction(
             "start",
             "teebotus.service",
@@ -2239,7 +2221,7 @@ def test_cinnamon_applet_failed_dialog_open_destroys_unmapped_actors() -> None:
         """
     )
 
-    assert result == {"activeDialogs": 0, "destroyed": [1, 1], "completions": [False]}
+    assert result == {"activeDialogs": 0, "destroyed": [1], "completions": [False]}
 
 
 def test_cinnamon_applet_refreshes_existing_menu_in_place() -> None:
@@ -2635,7 +2617,7 @@ def test_cinnamon_applet_reuses_project_drilldown_submenus() -> None:
     }
 
 
-def test_cinnamon_applet_reuses_history_dispatcher_items() -> None:
+def test_cinnamon_applet_reuses_read_only_history_dispatcher_items() -> None:
     result = _run_js_applet_expression(
         """
         (function() {
@@ -2657,9 +2639,6 @@ def test_cinnamon_applet_reuses_history_dispatcher_items() -> None:
           };
           applet._historyDispatcherSnapshotIsStale = function() { return false; };
           applet._historyDispatcherSnapshotHasError = function() { return false; };
-          let actions = [];
-          applet._runHistoryDispatcherAction = function(action, itemId) { actions.push([action, itemId]); };
-          applet._confirmHistoryDispatcherDelete = function(itemId) { actions.push(["delete", itemId]); };
           applet.historyDispatcherError = "";
           applet.historyDispatcherPayload = {
             version: 1,
@@ -2674,17 +2653,14 @@ def test_cinnamon_applet_reuses_history_dispatcher_items() -> None:
           applet.historyDispatcherPayload.queue_preview = [{id: "new", status: "failed"}];
           applet._populateHistoryDispatcherMenu();
           let pool = applet.historyDispatcherPool;
-          pool.preview[0].retry.activate();
-          pool.preview[0].remove.activate();
           return {
             removed: removed,
             firstAdded: firstAdded,
             finalAdded: added.length,
             previewSize: pool ? pool.preview.length : 0,
             previewText: pool ? pool.preview[0].line.label.text : "",
-            retryVisible: pool ? pool.preview[0].retry.actor.visible : false,
-            deleteVisible: pool ? pool.preview[0].remove.actor.visible : false,
-            actions: actions
+            previewKeys: pool ? Object.keys(pool.preview[0]).sort() : [],
+            actionItems: added.filter(function(item) { return typeof item.activate === "function"; }).length
           };
         })()
         """
@@ -2692,13 +2668,12 @@ def test_cinnamon_applet_reuses_history_dispatcher_items() -> None:
 
     assert result == {
         "removed": 0,
-        "firstAdded": 38,
-        "finalAdded": 38,
+        "firstAdded": 18,
+        "finalAdded": 18,
         "previewSize": 10,
         "previewText": "Eintrag new: failed",
-        "retryVisible": True,
-        "deleteVisible": True,
-        "actions": [["retry", "new"], ["delete", "new"]],
+        "previewKeys": ["itemId", "line"],
+        "actionItems": 0,
     }
 
 

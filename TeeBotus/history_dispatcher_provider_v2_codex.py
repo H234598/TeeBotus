@@ -200,4 +200,18 @@ def provider_v2_dispatch_result_to_outcome(
             reason,
             default="transport_result",
         )
+    if status == "failed":
+        status_code = result.get("status_code")
+        if isinstance(status_code, int) and not isinstance(status_code, bool) and 100 <= status_code <= 599:
+            outcome["status_code"] = status_code
+        retry_after = result.get("retry_after_seconds")
+        if isinstance(retry_after, int) and not isinstance(retry_after, bool) and retry_after > 0:
+            outcome["retry_after_seconds"] = min(retry_after, 604800)
+        raw_error_class = str(result.get("error_class") or "").strip().casefold()
+        if status_code == 429:
+            outcome["error_class"] = "rate_limited"
+        elif "timeout" in raw_error_class:
+            outcome["error_class"] = "timeout"
+        else:
+            outcome["error_class"] = "network_error"
     return outcome

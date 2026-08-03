@@ -174,6 +174,21 @@ def _normalize_send_outcome(
             reason_code,
             default="transport_result",
         )
+    error_class = str(outcome.get("error_class") or "").strip().casefold()
+    if error_class:
+        if error_class not in {"network_error", "rate_limited", "timeout"}:
+            raise ProviderV2WorkerError("transport result error_class is invalid")
+        normalized["error_class"] = error_class
+    retry_after = outcome.get("retry_after_seconds")
+    if retry_after is not None:
+        if not isinstance(retry_after, int) or isinstance(retry_after, bool) or not 1 <= retry_after <= 604800:
+            raise ProviderV2WorkerError("transport result retry_after_seconds is invalid")
+        normalized["retry_after_seconds"] = retry_after
+    status_code = outcome.get("status_code")
+    if status_code is not None:
+        if not isinstance(status_code, int) or isinstance(status_code, bool) or not 100 <= status_code <= 599:
+            raise ProviderV2WorkerError("transport result status_code is invalid")
+        normalized["status_code"] = status_code
     return normalized
 
 
@@ -332,7 +347,22 @@ async def dispatch_provider_v2_batch(
                 snapshot.get("recipient_ref"),
                 field="recipient_ref",
             )
-            states[ref] = str(snapshot.get("state") or "").strip().casefold()
+            if ref in states:
+                raise ProviderV2WorkerError(
+                    "recipient registration returned duplicate recipient"
+                )
+            state = str(snapshot.get("state") or "").strip().casefold()
+            if state not in _SUCCESS_STATES | _OPEN_STATES | {
+                "skipped", "possible_duplicate", "failed_terminal", "quarantined"
+            }:
+                raise ProviderV2WorkerError(
+                    "recipient registration returned invalid state"
+                )
+            states[ref] = state
+        if set(states) != set(normalized_recipients):
+            raise ProviderV2WorkerError(
+                "recipient registration did not return requested recipients"
+            )
 
         successful = {
             _safe_ref(value, field="successful_recipient_ref")
@@ -344,7 +374,7 @@ async def dispatch_provider_v2_batch(
         open_recipients = tuple(
             ref
             for ref in normalized_recipients
-            if ref not in successful and states.get(ref, "pending") in _OPEN_STATES
+            if ref not in successful and states[ref] in _OPEN_STATES
         )
 
         outcomes: list[dict[str, Any]] = []
@@ -428,6 +458,25 @@ async def dispatch_provider_v2_batch(
                     "status_counts": dict(sorted(status_counts.items())),
                 }
 
+        failed_outcomes = [outcome for outcome in outcomes if outcome["status"] == "failed"]
+        if failed_outcomes:
+            completion_outcome = "partial" if successful or any(
+                outcome["status"] in _SUCCESS_STATES for outcome in outcomes
+            ) else "failed_retryable"
+        elif any(state == "possible_duplicate" for state in states.values()) or any(
+            outcome["status"] == "possible_duplicate" for outcome in outcomes
+        ):
+            completion_outcome = "possible_duplicate"
+        else:
+            completion_outcome = "delivered"
+        completion_error_class = next(
+            (str(outcome.get("error_class") or "") for outcome in failed_outcomes if outcome.get("error_class")),
+            "",
+        )
+        completion_retry_after = max(
+            (int(outcome.get("retry_after_seconds") or 0) for outcome in failed_outcomes),
+            default=0,
+        )
         completed = await bridge.complete_provider_v2_claim(
             target_delivery_id=target_delivery_id,
             worker_id=normalized_worker,
@@ -439,6 +488,9 @@ async def dispatch_provider_v2_batch(
                 target_delivery_id,
                 attempt_no,
             ),
+            outcome=completion_outcome,
+            error_class=completion_error_class,
+            retry_after_seconds=completion_retry_after,
         )
         if completed.get("spooled"):
             spooled += 1

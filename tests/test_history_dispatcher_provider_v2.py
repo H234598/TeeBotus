@@ -103,7 +103,7 @@ def test_client_preserves_explicit_provider_request_id(tmp_path: Path) -> None:
         assert response["ok"] is True
         assert _RequestCaptureHandler.requests == [
             {
-                "protocol_version": 1,
+                "protocol_version": 2,
                 "request_id": "stable-claim-request",
                 "operation": "provider.v2.claim",
                 "body": {
@@ -343,3 +343,50 @@ def test_provider_callback_spool_is_encrypted_and_replays_exact_request(
     assert flushed == {"delivered": 1, "failed": 0}
     assert provider_spool.events() == []
     assert client.calls[0] == client.calls[1]
+
+
+def test_provider_callback_flush_stays_blocked_when_batch_limit_leaves_pending_file(tmp_path: Path) -> None:
+    provider_spool = _provider_spool(tmp_path)
+    token = "token_" + "d" * 40
+    for index in range(101):
+        provider_spool.enqueue({
+            "operation": "provider.v2.complete",
+            "request_id": f"complete-{index}",
+            "body": {
+                "target_delivery_id": f"target_{index:04d}",
+                "worker_id": "worker",
+                "claim_token": token,
+                "retry_after_seconds": 0,
+            },
+        })
+    client = _RecordingClient([
+        {"ok": True, "data": {"ok": True}}
+        for _index in range(100)
+    ])
+    bridge = HistoryDispatcherBridge(
+        client,  # type: ignore[arg-type]
+        CallbackSpool(tmp_path / "legacy-spool"),
+        provider_spool=provider_spool,
+    )
+
+    result = asyncio.run(bridge.flush_provider_v2_spool())
+
+    assert result == {"delivered": 100, "failed": 1}
+    assert len(list(provider_spool.root.glob("*.bin"))) == 1
+
+
+def test_provider_callback_flush_stays_blocked_on_tampered_file(tmp_path: Path) -> None:
+    provider_spool = _provider_spool(tmp_path)
+    tampered = provider_spool.root / "tampered.bin"
+    tampered.write_bytes(b"not-an-encrypted-callback")
+    client = _RecordingClient([])
+    bridge = HistoryDispatcherBridge(
+        client,  # type: ignore[arg-type]
+        CallbackSpool(tmp_path / "legacy-spool"),
+        provider_spool=provider_spool,
+    )
+
+    result = asyncio.run(bridge.flush_provider_v2_spool())
+
+    assert result == {"delivered": 0, "failed": 1}
+    assert tampered.exists()

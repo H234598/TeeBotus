@@ -68,7 +68,7 @@ from TeeBotus.runtime.accounts import (
     runtime_secret_provider,
 )
 from TeeBotus.runtime.dotenv import load_project_dotenv_for_instances
-from TeeBotus.runtime.proactive_agent import ProactiveSender, select_proactive_route
+from TeeBotus.runtime.proactive_agent import ProactiveSender
 
 CODEX_HISTORY_SCHEMA_VERSION = 1
 CODEX_HISTORY_TARGET_GROUP = "status_admins"
@@ -1078,8 +1078,9 @@ def _codex_history_dispatch_routable_account_ids(
     instance_name: str,
     instances_dir: str | Path | None,
     secret_provider: InstanceSecretProvider | None,
+    senders: Mapping[str, ProactiveSender] | None = None,
 ) -> tuple[str, ...]:
-    """Return configured recipients with a currently usable private route.
+    """Return configured recipients with a usable private Telegram route.
 
     The bridge must not claim a central item merely because an admin ID is
     configured. A configured ID can still be non-local, unlinked, or missing
@@ -1096,6 +1097,8 @@ def _codex_history_dispatch_routable_account_ids(
     )
     if not isinstance(store, AccountStore):
         return candidates
+    if _sender_for_channel(senders or {}, "telegram") is None:
+        return ()
     routable: list[str] = []
     for account_id in candidates:
         try:
@@ -1153,6 +1156,7 @@ async def _dispatch_codex_history_outbox_via_provider_v2(
         instance_name=instance_name,
         instances_dir=instances_dir,
         secret_provider=secret_provider,
+        senders=senders,
     )
     if dry_run:
         rows = [
@@ -1331,6 +1335,7 @@ async def _dispatch_codex_history_outbox_via_dispatcher(
         instance_name=instance_name,
         instances_dir=instances_dir,
         secret_provider=secret_provider,
+        senders=senders,
     )
     try:
         local_history_rows = store.read_codex_history_outbox(INSTANCE_STATE_ACCOUNT_ID) if isinstance(store, AccountStore) else []
@@ -4570,28 +4575,27 @@ async def _dispatch_codex_history_item_to_account(
             instance_name=instance_name,
             persist=persist_result,
         )
-    channel = str(route.get("channel") or "").strip().casefold()
-    chat_id = str(route.get("chat_id") or "").strip()
-    if not channel or not chat_id:
+    route = _private_telegram_route(route)
+    if route is None:
         return _record_codex_history_dispatch_result(
             store,
             item,
             account_id,
             status="skipped",
-            reason="invalid_route",
+            reason="no_private_route",
             now=now,
             instance_name=instance_name,
-            route=route,
             persist=persist_result,
         )
-    sender = _sender_for_channel(senders, channel)
+    chat_id = str(route["chat_id"])
+    sender = _sender_for_channel(senders, "telegram")
     if sender is None:
         return _record_codex_history_dispatch_result(
             store,
             item,
             account_id,
             status="failed",
-            reason=f"missing_sender:{channel}",
+            reason="missing_sender:telegram",
             now=now,
             instance_name=instance_name,
             route=route,
@@ -4611,6 +4615,7 @@ async def _dispatch_codex_history_item_to_account(
         if isawaitable(sent_ref):
             sent_ref = await sent_ref
     except Exception as exc:  # noqa: BLE001 - adapter exception types differ per channel.
+        error_class, retry_after_seconds, status_code = _codex_history_transport_error_metadata(exc)
         return _record_codex_history_dispatch_result(
             store,
             item,
@@ -4620,6 +4625,9 @@ async def _dispatch_codex_history_item_to_account(
             now=now,
             instance_name=instance_name,
             route=route,
+            error_class=error_class,
+            retry_after_seconds=retry_after_seconds,
+            status_code=status_code,
             persist=persist_result,
         )
     obsidian_path, obsidian_error = _write_codex_history_dispatch_markdown(item)
@@ -4639,11 +4647,43 @@ async def _dispatch_codex_history_item_to_account(
     )
 
 
-def _safe_select_route(store: AccountStore, account_id: str) -> dict[str, Any] | None:
+def _private_telegram_route(route: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(route, Mapping):
+        return None
+    if str(route.get("channel") or "").strip().casefold() != "telegram":
+        return None
+    if str(route.get("chat_type") or "").strip().casefold() != "private":
+        return None
+    chat_id = str(route.get("chat_id") or "").strip()
+    if not chat_id:
+        return None
+    adapter_slot = route.get("adapter_slot", 1)
+    if isinstance(adapter_slot, bool):
+        return None
     try:
-        return select_proactive_route(store, account_id)
+        normalized_slot = int(adapter_slot)
+    except (TypeError, ValueError):
+        return None
+    if normalized_slot < 1:
+        return None
+    normalized = dict(route)
+    normalized.update(channel="telegram", chat_id=chat_id, chat_type="private", adapter_slot=normalized_slot)
+    return normalized
+
+
+def _safe_select_telegram_route(store: AccountStore, account_id: str) -> dict[str, Any] | None:
+    try:
+        identity_keys = store.list_identities_for_account(account_id)
+        routes = [
+            route
+            for identity_key in identity_keys
+            if (route := _private_telegram_route(store.get_identity_route(identity_key))) is not None
+        ]
     except (AccountStoreError, OSError, ValueError):
         return None
+    if not routes:
+        return None
+    return max(routes, key=lambda route: str(route.get("last_seen_at") or ""))
 
 
 def _resolve_codex_history_dispatch_route(
@@ -4673,10 +4713,16 @@ def _resolve_codex_history_dispatch_route(
             resolution = None
         if resolution is not None:
             if resolution.route is not None:
-                return dict(resolution.route), str(resolution.reason or "")
+                route = _private_telegram_route(resolution.route)
+                if route is None and isinstance(resolution.source_store, AccountStore):
+                    route = _safe_select_telegram_route(resolution.source_store, account_id)
+                    if route is not None and resolution.route.get("route_source_instance"):
+                        route.setdefault("route_source_instance", resolution.route["route_source_instance"])
+                if route is not None:
+                    return route, str(resolution.reason or "")
             if resolution.status != "not_local":
                 return None, str(resolution.reason or resolution.status or "no_private_route")
-    route = _safe_select_route(store, account_id)
+    route = _safe_select_telegram_route(store, account_id)
     if route is not None:
         return route, ""
     return None, "no_private_route"
@@ -4688,6 +4734,23 @@ def _sender_for_channel(senders: Mapping[str, ProactiveSender], channel: str) ->
         if str(key or "").strip().casefold() == normalized_channel and callable(sender):
             return sender
     return None
+
+
+def _codex_history_transport_error_metadata(exc: Exception) -> tuple[str, int | None, int | None]:
+    error_class = type(exc).__name__[:64]
+    raw_retry_after = getattr(exc, "retry_after", None)
+    retry_after_seconds = (
+        min(raw_retry_after, 604800)
+        if isinstance(raw_retry_after, int) and not isinstance(raw_retry_after, bool) and raw_retry_after > 0
+        else None
+    )
+    raw_status_code = getattr(exc, "status_code", None)
+    status_code = (
+        raw_status_code
+        if isinstance(raw_status_code, int) and not isinstance(raw_status_code, bool) and 100 <= raw_status_code <= 599
+        else None
+    )
+    return error_class, retry_after_seconds, status_code
 
 
 def _codex_history_attachment_action(item: Mapping[str, Any], chat_id: str) -> SendAttachment:
@@ -4787,6 +4850,9 @@ def _record_codex_history_dispatch_result(
     receipt_type: str = "",
     obsidian_path: str = "",
     obsidian_error: str = "",
+    error_class: str = "",
+    retry_after_seconds: int | None = None,
+    status_code: int | None = None,
     persist: bool = True,
 ) -> dict[str, Any]:
     route = route if isinstance(route, Mapping) else {}
@@ -4826,6 +4892,13 @@ def _record_codex_history_dispatch_result(
     normalized_obsidian_error = redact_codex_history_text(obsidian_error).strip()
     if normalized_obsidian_error:
         row["obsidian_error"] = normalized_obsidian_error[:240]
+    normalized_error_class = str(error_class or "").strip()[:64]
+    if normalized_error_class:
+        row["error_class"] = normalized_error_class
+    if isinstance(retry_after_seconds, int) and not isinstance(retry_after_seconds, bool) and retry_after_seconds > 0:
+        row["retry_after_seconds"] = min(retry_after_seconds, 604800)
+    if isinstance(status_code, int) and not isinstance(status_code, bool) and 100 <= status_code <= 599:
+        row["status_code"] = status_code
     if persist:
         store.append_codex_history_dispatch_result(INSTANCE_STATE_ACCOUNT_ID, row)
     return row

@@ -1,8 +1,8 @@
 # History-Dispatcher Provider-v2-Cutover
 
-**Stand:** 30. Juli 2026  
-**Schnitte:** `TB-HD-01-provider-v2-adapter-foundation`, `TB-HD-02-provider-v2-cutover`  
-**Serververtrag:** `H234598/History-Dispatcher@0934e85e53ae03d97df57ef494cd1aec7d141ef3`  
+**Stand:** 2. August 2026
+**Schnitte:** `TB-HD-01-provider-v2-adapter-foundation`, `TB-HD-02-provider-v2-cutover`
+**Serververtrag:** `History-Dispatcher/docs/contracts/telegram-worker-v2.md`
 **Provider-Schema:** `2`
 
 ## 1. Zweck und Eigentümerschaft
@@ -35,9 +35,10 @@ capability = history-dispatcher-telegram-v2
 schema_version = 2
 ```
 
-Ein TeeBotus-Worker kann keine Delivery des Providers `history_dispatcher`
-claimen. Es gibt keinen automatischen Cross-Provider-, Bridge- oder
-Legacy-Fallback.
+Ein TeeBotus-Worker claimt ausschließlich für `target=telegram` geplante
+Deliveries über diese feste Providerbindung. Er kann weder andere Targets noch
+einen frei gewählten Provider claimen. Es gibt keinen automatischen
+Cross-Provider-, Bridge- oder Legacy-Fallback.
 
 ## 2. Aktivierung
 
@@ -72,10 +73,16 @@ provider.v2.complete
 provider.v2.heartbeat
 ```
 
-Der Unix-Socket-Client übernimmt für diese Mutationen explizite Request-IDs.
+Alle Operationen laufen ausschließlich über Socketprotokoll v2. Der
+Unix-Socket-Client übernimmt für diese Mutationen explizite Request-IDs.
 Beim Replay wird exakt dieselbe Kombination aus Operation, Body und Request-ID
 verwendet, bis ein gezielter Reclaim einen neuen Attempt und damit eine neue
 phasen- und Attempt-gebundene Request-ID erzeugt.
+
+Die Provideroperationen sind eine Kompatibilitätsfassade auf denselben
+Target-/Recipient-Zeilen wie der kanonische Telegramvertrag. Es existiert keine
+zweite Queue. Requestbodys sind digestgebunden, Replayantworten verschlüsselt
+und Claimtokens im zentralen Store nur als Digest gespeichert.
 
 ## 4. Fail-closed Batchworker
 
@@ -100,6 +107,11 @@ Vor einem neuen Claim führt der Worker folgende Reihenfolge aus:
 Der Worker verwendet stabile, phasen-, Target- und Attempt-gebundene
 Request-IDs. Ein Transportfehler wird in ein begrenztes Recipientresultat
 übersetzt und beendet nicht unkontrolliert den Workerprozess.
+
+Vor Schritt 6 prüft TeeBotus nochmals, dass mindestens eine autorisierte
+private Telegramroute existiert. Ohne Route wird keine zentrale Delivery
+geclaimt. HTTP 429 wird als `rate_limited` samt begrenztem
+`retry_after_seconds` bis zur zentralen Completion weitergereicht.
 
 ## 5. Claimprüfung
 
@@ -153,6 +165,8 @@ Eigenschaften:
 - beschädigte, fremde oder nicht authentifizierbare Dateien werden nicht
   ausgeführt;
 - erfolgreicher Replay löscht und synchronisiert die Spooldatei.
+- verbleibende `.bin`-Dateien melden den Flush weiterhin als fehlgeschlagen,
+  auch wenn die begrenzte Flush-Charge vollständig verarbeitet wurde.
 
 Damit liegt ein Claimtoken niemals im Klartext auf Platte.
 
@@ -184,6 +198,10 @@ claim maximum lifetime has elapsed
 Andere Transport-, Berechtigungs- oder Protokollfehler lösen keinen Reclaim aus
 und lassen den Spool unverändert blockierend bestehen.
 
+Protocol v2 transportiert dafür nur die stabilen Reason-Codes
+`claim_expired`, `claim_unavailable` und `claim_max_lifetime`. Interne
+Exceptiontexte bleiben an der Servergrenze maskiert.
+
 Ein erfolgreicher Reclaim muss:
 
 - dieselbe Target-Delivery zurückgeben;
@@ -204,6 +222,11 @@ Danach wird ausschließlich der ursprüngliche Recipient- oder
 Completioncallback replayt. Ein `reconciliation_only`-Claim wird niemals an den
 Sendadapter übergeben und autorisiert keinen neuen Telegram-Send.
 
+Läuft ein Telegramclaim mit bereits registriertem offenem Empfänger ab, setzt
+der zentrale Store diesen konservativ auf `possible_duplicate`. Ein normaler
+Poll kann ihn damit nicht erneut senden. Nur der exakte Reclaim dieses
+Callback-Envelopes darf den Zustand zur Reconciliation kurz claimen.
+
 Scheitert der Callback nach erfolgreichem Rebind erneut, bleibt das bereits auf
 den neuen Attempt umgeschriebene verschlüsselte Envelope bestehen. Ein späterer
 Flush setzt damit am aktuellen Attempt fort, statt den alten Token erneut zu
@@ -220,7 +243,9 @@ Ein Dry Run des Codex-History-Pfads:
 
 Die Modi `legacy`, `shadow` und `bridge` behalten ihre bisherigen Operationen
 und Semantik. Der neue Provider-v2-Worker nutzt nicht das globale
-`dispatch.claim` und fällt bei Fehlern nicht darauf zurück.
+`dispatch.claim` als Socketoperation und fällt bei Fehlern nicht darauf zurück.
+Serverintern verwendet die Providerfassade jedoch absichtlich denselben
+target-spezifischen Claimstore.
 
 ## 10. Gemeinsamer Fixture- und Fault-Korpus
 
@@ -238,6 +263,11 @@ Abgedeckte Fehlerfälle:
 - Provider-/Capability-/Binding-Mismatch;
 - erfolgreicher Empfänger wird nicht erneut gesendet;
 - `possible_duplicate` wird nicht erneut gesendet;
+- `possible_duplicate` bleibt bei Completion erhalten und wird nicht falsch zu
+  `delivered` hochgestuft;
+- Partial- und Failed-Retries enden am zentralen `max_attempts` in Quarantäne;
+- Telegram-`Retry-After` oberhalb des zentralen Backofflimits wird gekappt und
+  blockiert keinen Callback;
 - unresolved Callback-Spool blockiert neue Sends;
 - gespulter Recipientcallback verhindert Completion;
 - gespulte Completion blockiert den Batch;
@@ -249,13 +279,11 @@ Abgedeckte Fehlerfälle:
 - Worker übergibt die Attemptnummer an alle spoolbaren Callbacks;
 - kein Claimtoken im Klartext auf Platte.
 
-## 11. Bewusste Schnittgrenze
+## 11. Appletgrenze
 
-Dieser TeeBotus-Cutover implementiert nicht den nativen Telegramworker des
-History-Dispatchers und verwaltet keine History-Dispatcher-Bot-Credentials.
-TeeBotus bleibt nur einer von zwei explizit auswählbaren Providern.
+Das TeeBotus-Applet zeigt Dispatcherstatus nur lesend. Collect, Config-Apply,
+Retry, Delete und Dispatcher-Servicekontrolle sind dort entfernt. Zustands-
+änderungen bleiben bei CLI, Backend und bestätigten Adminpfaden.
 
-Der produktive Config-v2-Writer, der Cinnamon-Settingsschalter und der native
-History-Dispatcher-Telegramworker folgen in getrennten Schnitten. Der
-Provider-v2-Cutover darf erst nach vollständigen Core-, Audit-, Benchmark-,
-Plan2-, qlty- und CodeRabbit-Gates gemergt werden.
+Dieser Cutover verwaltet keine History-Dispatcher-Bot-Credentials. TeeBotus
+bleibt Besitzer privater Telegramrouten und Transportdaten.

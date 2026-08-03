@@ -102,6 +102,29 @@ def test_transport_result_exposes_only_opaque_message_reference() -> None:
     assert "message_ref" not in result
 
 
+def test_transport_rate_limit_metadata_reaches_provider_outcome() -> None:
+    result = provider_v2_dispatch_result_to_outcome(
+        {
+            "account_id": "status_admin_primary",
+            "status": "failed",
+            "reason": "send_error:TelegramAPIError",
+            "error_class": "TelegramAPIError",
+            "status_code": 429,
+            "retry_after_seconds": 37,
+        },
+        recipient_ref="status_admin_primary",
+    )
+
+    assert result == {
+        "recipient_ref": "status_admin_primary",
+        "status": "failed",
+        "reason_code": "send_error_telegramapierror",
+        "error_class": "rate_limited",
+        "retry_after_seconds": 37,
+        "status_code": 429,
+    }
+
+
 def test_provider_bridge_uses_separate_owner_only_spool_directories(tmp_path: Path) -> None:
     provider = StaticSecretProvider(b"k" * 32)
     store = AccountStore(
