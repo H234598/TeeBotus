@@ -287,9 +287,10 @@ class WirtelprimpfJobStore:
             if validated_id in payload["jobs"]:
                 raise WirtelprimpfJobStateError(f"job already exists: {validated_id}")
             active_count = sum(
-                job.status in JOB_ACTIVE_STATUSES for job in jobs.values()
+                job.status in JOB_ACTIVE_STATUSES and job.kind != "delete"
+                for job in jobs.values()
             )
-            if active_count >= capacity:
+            if active_count >= capacity and validated_kind != "delete":
                 if reclaimed:
                     self._write_payload(payload)
                 return JobAdmission(status="full")
@@ -425,8 +426,8 @@ class WirtelprimpfJobStore:
                 if _job_is_due(job, checked_now)
                 and (
                     digest_adapter_slot is None
-                    or job.kind not in {"digest", "story_export"}
-                    or job.payload.get("adapter_slot") == digest_adapter_slot
+                    or not _job_requires_adapter_slot(job)
+                    or _job_adapter_slot(job) == digest_adapter_slot
                 )
             ]
             if not candidates:
@@ -439,14 +440,21 @@ class WirtelprimpfJobStore:
                 (job for job in candidates if job not in maintenance),
                 key=lambda job: job.sequence,
             )
+            due_deletes = [job for job in maintenance if job.kind == "delete"]
             streak = cast(int, payload["maintenance_claim_streak"])
-            if maintenance and (not ordinary or streak < _MAX_MAINTENANCE_STREAK):
+            if due_deletes:
+                selected = due_deletes[0]
+                payload["maintenance_claim_streak"] = streak + 1
+            elif maintenance and (not ordinary or streak < _MAX_MAINTENANCE_STREAK):
                 selected = maintenance[0]
                 payload["maintenance_claim_streak"] = streak + 1
             else:
                 selected = ordinary[0]
                 payload["maintenance_claim_streak"] = 0
             timestamp = checked_now.isoformat()
+            claimed_payload = deepcopy(selected.payload)
+            if selected.kind == "delete":
+                claimed_payload["attempts"] = selected.attempts + 1
             claimed = _transition(
                 selected,
                 "running",
@@ -454,6 +462,7 @@ class WirtelprimpfJobStore:
                 reason=f"claimed by {checked_worker}",
                 allowed_from=frozenset({"queued", "retry_wait"}),
                 attempts=selected.attempts + 1,
+                payload=claimed_payload,
                 available_at_utc=None,
                 lease_owner=checked_worker,
                 lease_expires_at_utc=(checked_now + timedelta(seconds=lease_seconds)).isoformat(),
@@ -583,6 +592,108 @@ class WirtelprimpfJobStore:
             payload["jobs"][validated_id] = completed.to_mapping()
             self._write_payload(payload)
 
+    def complete_with_followup(
+        self,
+        job_id: str,
+        followup: WirtelprimpfJob,
+        *,
+        checkpoint: JobCheckpoint,
+    ) -> None:
+        validated_id = _validate_admission_token(job_id, "job_id")
+        checked_followup = _validated_job(followup)
+        checked_checkpoint = JobCheckpoint.from_mapping(checkpoint.to_mapping())
+        if (
+            checked_followup.kind != "delete"
+            or checked_followup.status != "queued"
+            or checked_followup.attempts != 0
+            or checked_followup.history
+        ):
+            raise WirtelprimpfJobStateError(
+                "completion follow-up must be a fresh queued delete job"
+            )
+        with self._operation_lock():
+            payload = self._read_payload()
+            jobs = self._jobs_from_payload(payload)
+            current = _required_job(jobs, validated_id)
+            indexed_id = payload["idempotency_index"].get(
+                checked_followup.idempotency_key
+            )
+            existing = jobs.get(checked_followup.job_id)
+            if indexed_id is not None and indexed_id != checked_followup.job_id:
+                raise WirtelprimpfJobStateError(
+                    "completion follow-up idempotency key conflicts"
+                )
+            if existing is None:
+                if indexed_id is not None:
+                    raise WirtelprimpfJobStateError(
+                        "completion follow-up index is inconsistent"
+                    )
+                sequence = cast(int, payload["next_sequence"])
+                timestamp = checked_checkpoint.updated_at_utc
+                queued = replace(
+                    checked_followup,
+                    sequence=sequence,
+                    history=(
+                        JobStatusEvent(
+                            status="admitting",
+                            at_utc=timestamp,
+                            reason="atomic completion follow-up",
+                        ),
+                        JobStatusEvent(
+                            status="queued",
+                            at_utc=timestamp,
+                            reason="atomic completion follow-up",
+                        ),
+                    ),
+                )
+                payload["jobs"][queued.job_id] = queued.to_mapping()
+                payload["idempotency_index"][queued.idempotency_key] = queued.job_id
+                payload["next_sequence"] = sequence + 1
+            elif existing.status == "admitting":
+                if not (
+                    existing.idempotency_key == checked_followup.idempotency_key
+                    and existing.kind == checked_followup.kind
+                    and existing.payload == checked_followup.payload
+                ):
+                    raise WirtelprimpfJobStateError(
+                        "completion follow-up admission conflicts"
+                    )
+                queued = replace(
+                    checked_followup,
+                    sequence=existing.sequence,
+                    history=existing.history
+                    + (
+                        JobStatusEvent(
+                            status="queued",
+                            at_utc=checked_checkpoint.updated_at_utc,
+                            reason="atomic completion follow-up",
+                        ),
+                    ),
+                )
+                payload["jobs"][queued.job_id] = queued.to_mapping()
+            elif not _same_immutable_job_definition(existing, checked_followup):
+                raise WirtelprimpfJobStateError(
+                    "completion follow-up definition conflicts"
+                )
+
+            if current.status in {"running", "delivering"}:
+                current = replace(current, checkpoint=checked_checkpoint)
+                completed = _transition(
+                    current,
+                    "completed",
+                    at_utc=checked_checkpoint.updated_at_utc,
+                    reason="job completed with follow-up",
+                    allowed_from=frozenset({"running", "delivering"}),
+                    lease_owner=None,
+                    lease_expires_at_utc=None,
+                )
+                payload["jobs"][validated_id] = completed.to_mapping()
+            elif current.status != "completed":
+                raise WirtelprimpfJobStateError(
+                    "completion follow-up requires running, delivering, or completed job"
+                )
+            self._write_payload(payload)
+
     def fail_or_retry(self, job_id: str, error: JobError, now: datetime) -> None:
         validated_id = _validate_admission_token(job_id, "job_id")
         checked_error = JobError.from_mapping(error.to_mapping())
@@ -596,6 +707,10 @@ class WirtelprimpfJobStore:
                     f"job failure requires running or delivering status, got {current.status}"
                 )
             retryable = checked_error.retryable and current.attempts < current.max_attempts
+            failure_payload = deepcopy(current.payload)
+            if current.kind == "delete":
+                failure_payload["attempts"] = current.attempts
+                failure_payload["last_error_class"] = checked_error.kind
             if retryable:
                 delay = checked_error.retry_after_seconds
                 if delay is None:
@@ -610,6 +725,7 @@ class WirtelprimpfJobStore:
                     lease_owner=None,
                     lease_expires_at_utc=None,
                     last_error=checked_error,
+                    payload=failure_payload,
                 )
             else:
                 updated = _transition(
@@ -621,6 +737,7 @@ class WirtelprimpfJobStore:
                     lease_owner=None,
                     lease_expires_at_utc=None,
                     last_error=checked_error,
+                    payload=failure_payload,
                 )
             payload["jobs"][validated_id] = updated.to_mapping()
             self._write_payload(payload)
@@ -823,6 +940,17 @@ def _job_is_due(job: WirtelprimpfJob, now: datetime) -> bool:
         due = _parsed_datetime(job.due_at_utc)
         return due is not None and due <= now
     return True
+
+
+def _job_adapter_slot(job: WirtelprimpfJob) -> object:
+    if job.kind != "delete":
+        return job.payload.get("adapter_slot")
+    route = job.payload.get("route")
+    return route.get("adapter_slot") if isinstance(route, Mapping) else None
+
+
+def _job_requires_adapter_slot(job: WirtelprimpfJob) -> bool:
+    return job.kind in {"delete", "digest", "story_export"} or "adapter_slot" in job.payload
 
 
 def _is_due_maintenance(job: WirtelprimpfJob, now: datetime) -> bool:

@@ -818,6 +818,116 @@ def _job_json_value(value: object, field_name: str, *, depth: int = 0) -> Any:
 
 
 @dataclass(frozen=True, slots=True)
+class DeleteMessageJob:
+    job_id: str
+    account_id: str
+    route: dict[str, Any]
+    message_id: str
+    due_at_utc: str
+    attempts: int
+    last_error_class: str | None
+
+    @classmethod
+    def from_mapping(cls, value: Mapping[str, object]) -> DeleteMessageJob:
+        if not isinstance(value, Mapping):
+            raise WirtelprimpfJobModelError("delete message job must be an object")
+        _job_exact_fields(
+            value,
+            frozenset(
+                {
+                    "job_id",
+                    "account_id",
+                    "route",
+                    "message_id",
+                    "due_at_utc",
+                    "attempts",
+                    "last_error_class",
+                }
+            ),
+            "delete message job",
+        )
+        raw_route = value["route"]
+        if not isinstance(raw_route, Mapping):
+            raise WirtelprimpfJobModelError("delete message route must be an object")
+        _job_exact_fields(
+            raw_route,
+            frozenset({"channel", "chat_id", "chat_type", "adapter_slot"}),
+            "delete message route",
+        )
+        if raw_route["channel"] != "telegram" or raw_route["chat_type"] != "private":
+            raise WirtelprimpfJobModelError("delete message route must be private Telegram")
+        chat_id = _positive_decimal_id(raw_route["chat_id"], "delete message chat_id")
+        adapter_slot = raw_route["adapter_slot"]
+        if (
+            isinstance(adapter_slot, bool)
+            or not isinstance(adapter_slot, int)
+            or adapter_slot < 0
+        ):
+            raise WirtelprimpfJobModelError(
+                "delete message adapter_slot must be non-negative"
+            )
+        attempts = value["attempts"]
+        if isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 0:
+            raise WirtelprimpfJobModelError(
+                "delete message attempts must be non-negative"
+            )
+        last_error_class = value["last_error_class"]
+        if last_error_class is not None:
+            last_error_class = _job_token(
+                last_error_class,
+                "delete message last_error_class",
+            )
+        due_at_utc = _job_datetime(value["due_at_utc"], "delete message due_at_utc")
+        assert due_at_utc is not None
+        return cls(
+            job_id=_job_token(value["job_id"], "delete message job_id"),
+            account_id=_job_token(value["account_id"], "delete message account_id"),
+            route={
+                "channel": "telegram",
+                "chat_id": chat_id,
+                "chat_type": "private",
+                "adapter_slot": adapter_slot,
+            },
+            message_id=_positive_decimal_id(
+                value["message_id"],
+                "delete message message_id",
+            ),
+            due_at_utc=due_at_utc,
+            attempts=attempts,
+            last_error_class=last_error_class,
+        )
+
+    def to_mapping(self) -> dict[str, object]:
+        checked = DeleteMessageJob.from_mapping(
+            {
+                "job_id": self.job_id,
+                "account_id": self.account_id,
+                "route": self.route,
+                "message_id": self.message_id,
+                "due_at_utc": self.due_at_utc,
+                "attempts": self.attempts,
+                "last_error_class": self.last_error_class,
+            }
+        )
+        return {
+            "job_id": checked.job_id,
+            "account_id": checked.account_id,
+            "route": deepcopy(checked.route),
+            "message_id": checked.message_id,
+            "due_at_utc": checked.due_at_utc,
+            "attempts": checked.attempts,
+            "last_error_class": checked.last_error_class,
+        }
+
+
+def _positive_decimal_id(value: object, field_name: str) -> str:
+    candidate = _job_string(value, field_name)
+    if not candidate.isdecimal() or int(candidate) < 1:
+        raise WirtelprimpfJobModelError(f"{field_name} must be a positive decimal ID")
+    return candidate
+
+
+@dataclass(frozen=True, slots=True)
 class JobStatusEvent:
     status: JobStatus
     at_utc: str

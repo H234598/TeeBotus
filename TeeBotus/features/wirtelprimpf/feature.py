@@ -840,10 +840,18 @@ class WirtelprimpfFeature:
         if not isinstance(self.job_store, WirtelprimpfJobStore):
             raise RuntimeError("Wirtelprimpf secret-agent admission requires a job store")
         job_id = f"secret-agent-{uuid5(NAMESPACE_URL, f'wirtelprimpf-secret-agent:{event.event_id}').hex}"
+        cats = ("morticia", "gomez")
+        selected_cat = self._secret_agent_rng.choice(cats)
+        if selected_cat not in cats:
+            raise RuntimeError("secret-agent RNG returned an unsupported cat")
         admission = self.job_store.try_admit(
             job_id=job_id,
             idempotency_key=event.event_id,
             capacity=self.config.queue_capacity,
+            payload={
+                "protection_mode": protection_mode,
+                "secret_agent_cat": selected_cat,
+            },
             now=now,
             admission_lease_seconds=_ADMISSION_LEASE_SECONDS,
         )
@@ -857,6 +865,10 @@ class WirtelprimpfFeature:
         placeholder = self.job_store.get(canonical_job_id)
         if not owns_admission and placeholder.status != "admitting":
             return []
+        cat = placeholder.payload.get("secret_agent_cat")
+        admitted_mode = placeholder.payload.get("protection_mode")
+        if cat not in cats or admitted_mode not in {"delete_after_60", "best_effort"}:
+            raise RuntimeError("secret-agent admission payload is invalid")
 
         timezone_name = self.account_state.read(account_id).timezone
         decision = self.secret_agent_quota.reserve(
@@ -870,10 +882,6 @@ class WirtelprimpfFeature:
                 self.job_store.cancel_admission(canonical_job_id, "secret-agent quota denied")
             return [SendText(event.chat_id, SECRET_BUSY_TEXT)]
 
-        cats = ("morticia", "gomez")
-        cat = self._secret_agent_rng.choice(cats)
-        if cat not in cats:
-            raise RuntimeError("secret-agent RNG returned an unsupported cat")
         checked_cat = cast(GeneratorCat, cat)
         request = GeneratorRequest(
             schema_version=1,
@@ -898,13 +906,13 @@ class WirtelprimpfFeature:
                 "adapter_slot": event.adapter_slot,
                 "quota_reservation_id": decision.reservation_id,
                 "timezone_name": timezone_name,
-                "protection_mode": protection_mode,
+                "protection_mode": admitted_mode,
             },
         )
         try:
             self.job_store.finalize_admission(job)
         except Exception:
-            if self.job_store.cancel_admission(
+            if owns_admission and self.job_store.cancel_admission(
                 canonical_job_id,
                 "secret-agent admission finalization failed",
             ):
@@ -1078,6 +1086,7 @@ def build_wirtelprimpf_feature(context: FeatureContext) -> WirtelprimpfFeature |
         telegram_api=context.api,
         message_tracker=context.message_tracker,
         quota=quota,
+        secret_agent_quota=secret_agent_quota,
         config=config,
     )
     return WirtelprimpfFeature(

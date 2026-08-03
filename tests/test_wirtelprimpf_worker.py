@@ -1052,7 +1052,7 @@ def test_store_rejects_image_bytes(
         job_store.finalize_admission(_job(tmp_path, payload={"image_bytes": b"secret image"}))
 
 
-def test_due_maintenance_is_prioritized_without_starving_generation(
+def test_due_deletes_have_absolute_priority_without_digest_starving_generation(
     tmp_path: Path,
     job_store: WirtelprimpfJobStore,
 ) -> None:
@@ -1079,8 +1079,7 @@ def test_due_maintenance_is_prioritized_without_starving_generation(
         assert claimed is not None
         claimed_ids.append(claimed.job_id)
 
-    assert claimed_ids[:2] == ["m3", "m2"]
-    assert claimed_ids[2] == "g1"
+    assert claimed_ids == ["m3", "m1", "g1"]
 
 
 class _LifecycleWorker:

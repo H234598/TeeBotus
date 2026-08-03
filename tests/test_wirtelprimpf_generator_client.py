@@ -25,10 +25,12 @@ from TeeBotus.features.wirtelprimpf.generator_client import (
     GeneratorProcessError,
     GeneratorTimeoutError,
     WirtelprimpfGeneratorClient,
+    _RuntimePaths,
     validate_generator_result,
 )
 from TeeBotus.features.wirtelprimpf.models import (
     GeneratorArtifact,
+    GeneratorCapabilities,
     GeneratorPublication,
     GeneratorRequest,
     GeneratorResult,
@@ -787,6 +789,71 @@ def test_artifact_kind_must_match_operation(tmp_path: Path) -> None:
             expected_request_id=REQUEST_ID,
             allowed_local_root=local_root,
             allowed_repo_root=tmp_path,
+        )
+
+
+def test_secret_agent_artifact_requires_dedicated_local_root(tmp_path: Path) -> None:
+    local_root = tmp_path / "local"
+    local_root.mkdir()
+    artifact = local_root / "agent.png"
+    artifact.write_bytes(b"private-agent-image")
+    result = _artifact_result(artifact, operation="secret_agent")
+
+    with pytest.raises(GeneratorContractError, match="dedicated secret-agent root"):
+        validate_generator_result(
+            result,
+            expected_request_id=REQUEST_ID,
+            allowed_local_root=local_root,
+            allowed_repo_root=tmp_path,
+        )
+
+
+def test_private_secret_agent_request_rejects_repository_artifacts(tmp_path: Path) -> None:
+    local_root = tmp_path / "local"
+    secret_root = local_root / "secret-agents"
+    secret_root.mkdir(parents=True)
+    artifact = secret_root / "agent.png"
+    artifact.write_bytes(b"private-agent-image")
+    repo = tmp_path / "repo"
+    repo_artifact = repo / "Wirtelprimpf" / "secret-agents" / "agent.png"
+    repo_artifact.parent.mkdir(parents=True)
+    repo_artifact.write_bytes(artifact.read_bytes())
+    result = _artifact_result(
+        artifact,
+        operation="secret_agent",
+        repo_path="Wirtelprimpf/secret-agents/agent.png",
+    )
+    request = replace(
+        _secret_agent_request(),
+        secret_agent_cat="morticia",
+        publish=False,
+    )
+    capabilities = GeneratorCapabilities(
+        contract_schema_versions=(1,),
+        generator_version="1.0.0",
+        operations=("story", "secret_agent"),
+        cats=("morticia", "gomez"),
+        metadata_schema_versions=(1,),
+        modes=("classic", "story", "both"),
+    )
+    paths = _RuntimePaths(
+        python=tmp_path / "python",
+        script=tmp_path / "generator.py",
+        env_file=tmp_path / ".env",
+        source_repo=repo,
+    )
+
+    with pytest.raises(GeneratorContractError, match="private secret-agent"):
+        WirtelprimpfGeneratorClient._validate_result(
+            result,
+            request=request,
+            capabilities=capabilities,
+            paths=paths,
+            clean_env={
+                "HOME": str(tmp_path),
+                "WIRTELPRIMPF_LOCAL_OUTDIR": str(local_root),
+                "WIRTELPRIMPF_REPO_PATH": str(repo),
+            },
         )
 
 

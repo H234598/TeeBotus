@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from time import monotonic
 from typing import Any, Protocol
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 try:
     import fcntl
@@ -29,9 +29,14 @@ from TeeBotus.features.wirtelprimpf.exports import (
     StoryExportTooLargeError,
     parse_story_volume_id,
 )
-from TeeBotus.features.wirtelprimpf.media import build_digest_markdown, story_delivery_actions
+from TeeBotus.features.wirtelprimpf.media import (
+    build_digest_markdown,
+    prepare_photo_delivery,
+    story_delivery_actions,
+)
 from TeeBotus.features.wirtelprimpf.models import (
     CatalogRecord,
+    DeleteMessageJob,
     DigestCheckpoint,
     DigestJobKey,
     GeneratorRequest,
@@ -50,7 +55,7 @@ from TeeBotus.features.wirtelprimpf.scheduling import (
     parse_local_time,
 )
 from TeeBotus.features.wirtelprimpf.state import WirtelprimpfAccountStateStore, WirtelprimpfJobStore
-from TeeBotus.features.wirtelprimpf.quota import StoryQuotaService
+from TeeBotus.features.wirtelprimpf.quota import SecretAgentQuotaService, StoryQuotaService
 from TeeBotus.adapters.telegram import send_telegram_actions
 from TeeBotus.adapters.telegram_runtime import TelegramAPIError, TelegramNetworkError
 from TeeBotus.runtime.accounts import AccountStoreError
@@ -64,6 +69,8 @@ _DIGEST_CHECKPOINT_STAGE = "digest_progress"
 _DIGEST_MAX_ELEMENT_RETRIES = 3
 _STORY_EXPORT_CHECKPOINT_STAGE = "story_export_sent"
 _STORY_EXPORT_ERROR_CHECKPOINT_STAGE = "story_export_error_sent"
+_SECRET_AGENT_SENT_STAGE = "secret_agent_sent_pending_delete"
+_SECRET_AGENT_DELETE_STAGE = "secret_agent_delete_scheduled"
 _EXPORT_TEMP_RE = re.compile(r"[0-9a-f]{32}\.(?:md|zip)\Z")
 _IMAGE_CONTENT_TYPES = {
     ".jpg": "image/jpeg",
@@ -133,6 +140,7 @@ class WirtelprimpfJobRunner:
         telegram_api: Any | None = None,
         message_tracker: Any | None = None,
         quota: StoryQuotaService | None = None,
+        secret_agent_quota: SecretAgentQuotaService | None = None,
         account_state: WirtelprimpfAccountStateStore | None = None,
         config: WirtelprimpfConfig | None = None,
     ) -> None:
@@ -153,7 +161,14 @@ class WirtelprimpfJobRunner:
         self.telegram_api = telegram_api
         self.message_tracker = message_tracker
         self.quota = quota
-        self.account_state = account_state or (quota.store if quota is not None else None)
+        self.secret_agent_quota = secret_agent_quota
+        self.account_state = account_state or (
+            quota.store
+            if quota is not None
+            else secret_agent_quota.store
+            if secret_agent_quota is not None
+            else None
+        )
         self.config = config or WirtelprimpfConfig()
         self.worker_dir = self.job_store.runtime_dir / "workers" / f"slot-{slot}"
         self.worker_lock_path = self.worker_dir / "worker.lock"
@@ -235,6 +250,9 @@ class WirtelprimpfJobRunner:
             return self._run_digest_job(prepared, cycle_now, recovered)
         if job.kind == "story_export":
             return self._run_story_export_job(job, cycle_now, recovered)
+        if job.kind == "delete":
+            return self._run_delete_job(job, cycle_now, recovered)
+        attempt_started = monotonic()
         try:
             request = _required_request(job)
             result = self.generator_client.recover(request, Path(job.job_dir))
@@ -255,7 +273,8 @@ class WirtelprimpfJobRunner:
                         recovered_job_ids=recovered,
                     )
                 result = self.generator_client.run(request, Path(job.job_dir))
-            self._finalize_quota(job, result.provider_request_started, cycle_now)
+            attempt_now = _elapsed_utc(cycle_now, attempt_started)
+            self._finalize_quota(job, result.provider_request_started, attempt_now)
             if not result.is_deliverable:
                 self.job_store.fail_or_retry(
                     job.job_id,
@@ -274,7 +293,11 @@ class WirtelprimpfJobRunner:
 
             checkpoint_data = _checkpoint_data(job, result)
             self._checkpoint(job.job_id, "result_validated", checkpoint_data, cycle_now)
-            if self.catalog is not None and not checkpoint_data.get("catalog_upserted", False):
+            if (
+                request.operation == "story"
+                and self.catalog is not None
+                and not checkpoint_data.get("catalog_upserted", False)
+            ):
                 try:
                     self.catalog.upsert_metadata(_metadata_path_for_result(result))
                 except Exception as exc:  # noqa: BLE001 - catalog is rebuildable; delivery must continue.
@@ -288,6 +311,15 @@ class WirtelprimpfJobRunner:
                 else:
                     checkpoint_data["catalog_upserted"] = True
                 self._checkpoint(job.job_id, "catalog_processed", checkpoint_data, cycle_now)
+            if request.operation == "secret_agent":
+                return self._deliver_secret_agent(
+                    job,
+                    request,
+                    result,
+                    checkpoint_data,
+                    _elapsed_utc(cycle_now, attempt_started),
+                    recovered,
+                )
             if self.delivery_handler is not None:
                 self.delivery_handler(job, result)
                 self.job_store.complete(job.job_id)
@@ -369,6 +401,291 @@ class WirtelprimpfJobRunner:
         if failed.status == "retry_wait":
             return WorkerCycleResult(status="retry_wait", job_id=job.job_id, recovered_job_ids=recovered)
         return WorkerCycleResult(status="failed", job_id=job.job_id, recovered_job_ids=recovered)
+
+    def _deliver_secret_agent(
+        self,
+        job: WirtelprimpfJob,
+        request: GeneratorRequest,
+        result: GeneratorResult,
+        checkpoint_data: dict[str, Any],
+        now: datetime,
+        recovered_job_ids: tuple[str, ...],
+    ) -> WorkerCycleResult:
+        if self.telegram_api is None or self.account_state is None:
+            raise GeneratorContractError("secret-agent delivery runtime is unavailable")
+        if (
+            result.operation != "secret_agent"
+            or result.cat_identity != request.secret_agent_cat
+        ):
+            raise GeneratorContractError("secret-agent result does not match request")
+        delivery = checkpoint_data.get("secret_agent_delivery")
+        if delivery is None:
+            delivery_started = monotonic()
+            if not self._digest_route_is_current(job):
+                raise GeneratorContractError("secret-agent private route changed")
+            image_artifact = next(
+                (artifact for artifact in result.artifacts if artifact.kind == "image"),
+                None,
+            )
+            if image_artifact is None:
+                raise GeneratorContractError("secret-agent result has no image")
+            image_path = Path(image_artifact.local_path)
+            if image_path.parent.name != "secret-agents":
+                raise GeneratorContractError(
+                    "secret-agent image is outside the dedicated artifact root"
+                )
+            prepared = prepare_photo_delivery(
+                image_path,
+                max_bytes=self.config.max_photo_bytes,
+            )
+            try:
+                if prepared.as_document:
+                    raise GeneratorContractError(
+                        "secret-agent image cannot be sent with Telegram protection"
+                    )
+                mode = _required_payload_text(job, "protection_mode")
+                if mode not in {"delete_after_60", "best_effort"}:
+                    raise GeneratorContractError("secret-agent protection mode is invalid")
+                refs = send_telegram_actions(
+                    self.telegram_api,
+                    [
+                        SendPhoto(
+                            _required_payload_text(job, "chat_id"),
+                            prepared.data,
+                            prepared.filename,
+                            prepared.content_type,
+                            protect_content=True,
+                            has_spoiler=mode == "best_effort",
+                            track=False,
+                        )
+                    ],
+                )
+            finally:
+                prepared.cleanup()
+            if not refs or refs[0] is None:
+                raise GeneratorContractError(
+                    "secret-agent Telegram response has no message ID"
+                )
+            message_id = str(refs[0])
+            if not message_id.isdecimal() or int(message_id) < 1:
+                raise GeneratorContractError(
+                    "secret-agent Telegram response has an invalid message ID"
+                )
+            delete_job_id = _secret_delete_job_id(job.job_id, message_id)
+            sent_at = _elapsed_utc(now, delivery_started)
+            delivery = {
+                "message_id": message_id,
+                "sent_at_utc": sent_at.isoformat(),
+                "delete_job_id": delete_job_id,
+                "delete_scheduled": False,
+            }
+            checkpoint_data["secret_agent_delivery"] = delivery
+            try:
+                self._checkpoint(
+                    job.job_id,
+                    _SECRET_AGENT_SENT_STAGE,
+                    checkpoint_data,
+                    sent_at,
+                    lease_seconds=min(
+                        self.lease_seconds,
+                        self.config.delete_after_seconds,
+                    ),
+                )
+            except Exception as exc:
+                self._delete_secret_synchronously(job, message_id)
+                LOGGER.critical(
+                    "Wirtelprimpf secret-agent send checkpoint failed job_id=%s error_type=%s",
+                    job.job_id,
+                    type(exc).__name__,
+                )
+                raise GeneratorContractError(
+                    "secret-agent send checkpoint failed"
+                ) from exc
+        elif not _valid_secret_delivery_checkpoint(delivery):
+            raise GeneratorContractError("secret-agent delivery checkpoint is invalid")
+
+        assert isinstance(delivery, dict)
+        if not delivery["delete_scheduled"]:
+            try:
+                self._complete_with_secret_delete(job, checkpoint_data, delivery)
+            except Exception as exc:
+                self._delete_secret_synchronously(job, str(delivery["message_id"]))
+                LOGGER.critical(
+                    "Wirtelprimpf secret-agent delete persistence failed job_id=%s error_type=%s",
+                    job.job_id,
+                    type(exc).__name__,
+                )
+                raise GeneratorContractError(
+                    "secret-agent delete persistence failed"
+                ) from exc
+        elif self.job_store.get(job.job_id).status != "completed":
+            raise GeneratorContractError(
+                "secret-agent delete checkpoint is inconsistent with parent status"
+            )
+        return WorkerCycleResult("completed", job.job_id, recovered_job_ids)
+
+    def _complete_with_secret_delete(
+        self,
+        generation_job: WirtelprimpfJob,
+        checkpoint_data: dict[str, Any],
+        delivery: dict[str, Any],
+    ) -> None:
+        sent_at = _aware_utc(
+            datetime.fromisoformat(str(delivery["sent_at_utc"]).replace("Z", "+00:00"))
+        )
+        delete_job_id = str(delivery["delete_job_id"])
+        due_at = sent_at + timedelta(seconds=self.config.delete_after_seconds)
+        delete = DeleteMessageJob(
+            job_id=delete_job_id,
+            account_id=_required_payload_text(generation_job, "account_id"),
+            route={
+                "channel": "telegram",
+                "chat_id": _required_payload_text(generation_job, "chat_id"),
+                "chat_type": "private",
+                "adapter_slot": _required_payload_int(generation_job, "adapter_slot"),
+            },
+            message_id=str(delivery["message_id"]),
+            due_at_utc=due_at.isoformat(),
+            attempts=0,
+            last_error_class=None,
+        )
+        payload = delete.to_mapping()
+        queued_job = WirtelprimpfJob(
+            job_id=delete.job_id,
+            idempotency_key=f"secret-agent-delete:{generation_job.job_id}",
+            kind="delete",
+            created_at_utc=sent_at.isoformat(),
+            due_at_utc=delete.due_at_utc,
+            max_attempts=self.config.delete_max_age_seconds + 1,
+            payload=payload,
+        )
+        delivery["delete_scheduled"] = True
+        checkpoint_data["secret_agent_delivery"] = delivery
+        self.job_store.complete_with_followup(
+            generation_job.job_id,
+            queued_job,
+            checkpoint=JobCheckpoint(
+                stage=_SECRET_AGENT_DELETE_STAGE,
+                data=checkpoint_data,
+                updated_at_utc=sent_at.isoformat(),
+            ),
+        )
+
+    def _delete_secret_synchronously(
+        self,
+        generation_job: WirtelprimpfJob,
+        message_id: str,
+    ) -> None:
+        api = self.telegram_api
+        if api is None:
+            LOGGER.critical(
+                "Wirtelprimpf synchronous secret-agent delete has no Telegram API job_id=%s",
+                generation_job.job_id,
+            )
+            return
+        try:
+            api.delete_message(
+                int(_required_payload_text(generation_job, "chat_id")),
+                int(message_id),
+            )
+        except Exception as exc:  # noqa: BLE001 - critical path still becomes terminal.
+            LOGGER.critical(
+                "Wirtelprimpf synchronous secret-agent delete failed job_id=%s error_type=%s",
+                generation_job.job_id,
+                type(exc).__name__,
+            )
+
+    def _run_delete_job(
+        self,
+        job: WirtelprimpfJob,
+        now: datetime,
+        recovered_job_ids: tuple[str, ...],
+    ) -> WorkerCycleResult:
+        try:
+            persisted = DeleteMessageJob.from_mapping(job.payload)
+        except (TypeError, ValueError):
+            self.job_store.fail_or_retry(
+                job.job_id,
+                JobError("DeleteJobInvalid", "delete job is invalid", False),
+                now,
+            )
+            return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
+        if self.telegram_api is None:
+            self.job_store.fail_or_retry(
+                job.job_id,
+                JobError("DeleteConfigurationError", "delete runtime is unavailable", False),
+                now,
+            )
+            return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
+        created_at = _aware_utc(
+            datetime.fromisoformat(job.created_at_utc.replace("Z", "+00:00"))
+        )
+        deadline = created_at + timedelta(seconds=self.config.delete_max_age_seconds)
+        if now >= deadline:
+            LOGGER.error(
+                "Wirtelprimpf secret-agent delete expired job_id=%s",
+                job.job_id,
+            )
+            self.job_store.fail_or_retry(
+                job.job_id,
+                JobError("DeleteExpired", "delete job exceeded maximum age", False),
+                now,
+            )
+            return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
+        attempt_started = monotonic()
+        try:
+            self.telegram_api.delete_message(
+                int(persisted.route["chat_id"]),
+                int(persisted.message_id),
+            )
+        except TelegramAPIError as exc:
+            failure_now = _elapsed_utc(now, attempt_started)
+            detail = str(exc).casefold()
+            if exc.status_code == 400 and (
+                "message to delete not found" in detail or "message not found" in detail
+            ):
+                self.job_store.complete(job.job_id)
+                return WorkerCycleResult("completed", job.job_id, recovered_job_ids)
+            if failure_now >= deadline:
+                LOGGER.error(
+                    "Wirtelprimpf secret-agent delete expired after attempt job_id=%s",
+                    job.job_id,
+                )
+                self.job_store.fail_or_retry(
+                    job.job_id,
+                    JobError("DeleteExpired", "delete job exceeded maximum age", False),
+                    failure_now,
+                )
+                return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
+            transient = (
+                isinstance(exc, TelegramNetworkError)
+                or exc.status_code == 429
+                or (exc.status_code is not None and exc.status_code >= 500)
+            )
+            exponent = min(max(job.attempts - 1, 0), 6)
+            exponential = min(60 * (2**exponent), 3600)
+            requested_retry = (
+                exc.retry_after
+                if exc.status_code == 429 and exc.retry_after is not None
+                else exponential
+            )
+            remaining = max(1, int((deadline - failure_now).total_seconds()))
+            retry_after = min(requested_retry, remaining)
+            self.job_store.fail_or_retry(
+                job.job_id,
+                JobError(
+                    type(exc).__name__,
+                    "secret-agent Telegram delete failed",
+                    transient,
+                    retry_after if transient else None,
+                ),
+                failure_now,
+            )
+            current = self.job_store.get(job.job_id)
+            status = "retry_wait" if current.status == "retry_wait" else "failed"
+            return WorkerCycleResult(status, job.job_id, recovered_job_ids)  # type: ignore[arg-type]
+        self.job_store.complete(job.job_id)
+        return WorkerCycleResult("completed", job.job_id, recovered_job_ids)
 
     def _schedule_due_digest_jobs(self, now: datetime) -> None:
         if self.account_state is None or self.catalog is None:
@@ -1076,11 +1393,23 @@ class WirtelprimpfJobRunner:
         provider_request_started: bool | None,
         now: datetime,
     ) -> None:
-        if self.quota is None:
-            return
         account_id = job.payload.get("account_id")
         reservation_id = job.payload.get("quota_reservation_id")
         if not isinstance(account_id, str) or not account_id or not isinstance(reservation_id, str) or not reservation_id:
+            return
+        if job.request is not None and job.request.operation == "secret_agent":
+            timezone_name = job.payload.get("timezone_name")
+            if self.secret_agent_quota is None or not isinstance(timezone_name, str):
+                return
+            self.secret_agent_quota.finalize(
+                account_id,
+                reservation_id,
+                provider_request_started=provider_request_started,
+                timezone_name=timezone_name,
+                now=now,
+            )
+            return
+        if self.quota is None:
             return
         self.quota.finalize(
             account_id,
@@ -1090,12 +1419,25 @@ class WirtelprimpfJobRunner:
         )
 
     def _provider_start_allowed(self, job: WirtelprimpfJob, now: datetime) -> bool:
-        if self.quota is None:
+        is_secret_agent = (
+            job.request is not None and job.request.operation == "secret_agent"
+        )
+        if not is_secret_agent and self.quota is None:
             return True
         account_id = job.payload.get("account_id")
         reservation_id = job.payload.get("quota_reservation_id")
         if not isinstance(account_id, str) or not account_id or not isinstance(reservation_id, str) or not reservation_id:
             return False
+        if is_secret_agent:
+            if self.secret_agent_quota is None:
+                return False
+            return self.secret_agent_quota.is_reserved(
+                account_id,
+                reservation_id,
+                idempotency_key=job.idempotency_key,
+                now=now,
+            )
+        assert self.quota is not None
         return self.quota.is_reserved(
             account_id,
             reservation_id,
@@ -1109,12 +1451,14 @@ class WirtelprimpfJobRunner:
         stage: str,
         data: dict[str, Any],
         now: datetime,
+        *,
+        lease_seconds: int | None = None,
     ) -> None:
         self.job_store.checkpoint(
             job_id,
             JobCheckpoint(stage=stage, data=data, updated_at_utc=now.isoformat()),
             worker_id=self.worker_id,
-            lease_seconds=self.lease_seconds,
+            lease_seconds=lease_seconds or self.lease_seconds,
         )
 
     def _record_message(self, job: WirtelprimpfJob, message_ref: str, *, track: bool) -> None:
@@ -1227,6 +1571,36 @@ def _required_request(job: WirtelprimpfJob) -> GeneratorRequest:
     if job.kind != "generation" or job.request is None or not job.job_dir:
         raise GeneratorContractError("job has no supported generator request")
     return GeneratorRequest.from_mapping(job.request.to_mapping())
+
+
+def _secret_delete_job_id(generation_job_id: str, message_id: str) -> str:
+    return f"delete-{uuid5(NAMESPACE_URL, f'wirtelprimpf-delete:{generation_job_id}:{message_id}').hex}"
+
+
+def _valid_secret_delivery_checkpoint(value: object) -> bool:
+    if not isinstance(value, dict) or set(value) != {
+        "message_id",
+        "sent_at_utc",
+        "delete_job_id",
+        "delete_scheduled",
+    }:
+        return False
+    if (
+        not isinstance(value["message_id"], str)
+        or not value["message_id"].isdecimal()
+        or int(value["message_id"]) < 1
+        or not isinstance(value["delete_job_id"], str)
+        or not value["delete_job_id"]
+        or not isinstance(value["delete_scheduled"], bool)
+    ):
+        return False
+    try:
+        sent_at = datetime.fromisoformat(
+            str(value["sent_at_utc"]).replace("Z", "+00:00")
+        )
+    except ValueError:
+        return False
+    return sent_at.tzinfo is not None and sent_at.utcoffset() is not None
 
 
 def _checkpoint_data(job: WirtelprimpfJob, result: GeneratorResult) -> dict[str, Any]:

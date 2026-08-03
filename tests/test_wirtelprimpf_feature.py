@@ -1281,5 +1281,6 @@ def test_factory_wires_current_catalog_generator_and_runner_contracts(
         "telegram_api": harness.context.api,
         "message_tracker": harness.context.message_tracker,
         "quota": feature.quota,
+        "secret_agent_quota": feature.secret_agent_quota,
         "config": config,
     }

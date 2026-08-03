@@ -377,7 +377,12 @@ class SecretAgentQuotaService:
                 idempotency_key,
                 "idempotency_key",
             )
-            and _parsed_utc(active["expires_at_utc"]) > checked_now
+            and (
+                _parsed_utc(active["expires_at_utc"]) > checked_now
+                or self._reservation_is_active(
+                    cast(str, active["idempotency_key"])
+                )
+            )
         )
 
     def _reservation_is_active(self, idempotency_key: str) -> bool:

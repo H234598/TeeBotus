@@ -226,12 +226,25 @@ class WirtelprimpfGeneratorClient:
         if result.generator_version != capabilities.generator_version:
             raise GeneratorContractError("generator result version does not match capability version")
         allowed_local_root, allowed_repo_root = _artifact_roots(clean_env, paths.source_repo)
-        return validate_generator_result(
+        validated = validate_generator_result(
             result,
             expected_request_id=request.request_id,
             allowed_local_root=allowed_local_root,
             allowed_repo_root=allowed_repo_root,
         )
+        if (
+            request.operation == "secret_agent"
+            and not request.publish
+            and (
+                any(artifact.repo_path is not None for artifact in validated.artifacts)
+                or validated.publication.repository_updated
+                or validated.publication.push_status != "not_requested"
+            )
+        ):
+            raise GeneratorContractError(
+                "private secret-agent result must not contain repository publication"
+            )
+        return validated
 
     def _capabilities(
         self,
@@ -306,6 +319,13 @@ def validate_generator_result(
             label="local artifact",
             require_relative=False,
         )
+        if (
+            checked.operation == "secret_agent"
+            and local_path.parent != local_root / "secret-agents"
+        ):
+            raise GeneratorContractError(
+                "secret-agent artifact is outside the dedicated secret-agent root"
+            )
         if local_path in seen_local_paths:
             raise GeneratorContractError("generator result contains duplicate local artifact paths")
         seen_local_paths.add(local_path)
