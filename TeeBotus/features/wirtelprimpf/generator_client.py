@@ -25,6 +25,7 @@ from TeeBotus.llm.hf_pool.redaction import redact_hf_secrets
 
 MAX_ARTIFACT_BYTES = 80 * 1024 * 1024
 _ENV_FILE_LIMIT_BYTES = 1024 * 1024
+_REQUEST_FILE_LIMIT_BYTES = 64 * 1024
 _RESULT_FILE_LIMIT_BYTES = 1024 * 1024
 _OUTPUT_CAPTURE_LIMIT_BYTES = 64 * 1024
 _ERROR_STREAM_LIMIT_BYTES = 3072
@@ -146,14 +147,14 @@ class WirtelprimpfGeneratorClient:
     def run(self, request: GeneratorRequest, job_dir: Path) -> GeneratorResult:
         generation = self._processes.begin_call()
         paths = _runtime_paths(self._config)
+        checked_request = _checked_generator_request(request)
         private_job = _prepare_job_directory(Path(job_dir))
+        request_path = private_job / "request.json"
+        _write_or_validate_private_request(request_path, checked_request)
         clean_env = _load_generator_environment(paths.env_file)
         capabilities = self._capabilities(paths, clean_env, generation)
-        checked_request = _checked_generator_request(request)
 
-        request_path = private_job / "request.json"
         result_path = private_job / "result.json"
-        _write_private_json_atomically(request_path, checked_request.to_mapping())
         argv = [
             str(paths.python),
             str(paths.script),
@@ -198,13 +199,16 @@ class WirtelprimpfGeneratorClient:
         paths = _runtime_paths(self._config)
         clean_env = _load_generator_environment(paths.env_file)
         capabilities = self._capabilities(paths, clean_env, generation)
-        return self._validate_result(
+        validated = self._validate_result(
             _read_generator_result(result_path),
             request=_checked_generator_request(request),
             capabilities=capabilities,
             paths=paths,
             clean_env=clean_env,
         )
+        if not validated.is_deliverable:
+            raise GeneratorContractError("recovered generator result is not deliverable")
+        return validated
 
     @staticmethod
     def _validate_result(
@@ -398,9 +402,8 @@ def _is_stripped_environment_key(key: str) -> bool:
 
 def _prepare_job_directory(job_dir: Path) -> Path:
     job_dir = _private_job_directory(job_dir, create=True)
-    for filename in ("request.json", "result.json"):
-        if os.path.lexists(job_dir / filename):
-            raise GeneratorContractError(f"generator job {filename} must not already exist")
+    if os.path.lexists(job_dir / "result.json"):
+        raise GeneratorContractError("generator job result.json must not already exist")
     return job_dir
 
 
@@ -457,6 +460,30 @@ def _write_private_json_atomically(path: Path, value: Mapping[str, object]) -> N
             temporary.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def _write_or_validate_private_request(path: Path, request: GeneratorRequest) -> None:
+    expected_mapping = request.to_mapping()
+    expected_bytes = (json.dumps(expected_mapping, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+    if not os.path.lexists(path):
+        _write_private_json_atomically(path, expected_mapping)
+        return
+    raw = _read_private_file(
+        path,
+        maximum_bytes=_REQUEST_FILE_LIMIT_BYTES,
+        label="existing generator request",
+        error_type=GeneratorContractError,
+        allowed_modes=frozenset({0o600}),
+    )
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, Mapping):
+            raise GeneratorModelError("generator request must be an object")
+        existing = GeneratorRequest.from_mapping(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError, GeneratorModelError) as exc:
+        raise GeneratorContractError("existing generator request violates contract") from exc
+    if raw != expected_bytes or existing.to_mapping() != expected_mapping:
+        raise GeneratorContractError("existing generator request does not match retry request")
 
 
 def _execute_generator(

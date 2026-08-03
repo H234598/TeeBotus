@@ -522,6 +522,71 @@ def test_cancel_terminates_active_process_group_without_blocking_caller(
     assert not _process_exists(blocking["child_pid"])
 
 
+def test_run_reuses_identical_private_request_after_missing_result(
+    generator_runtime: GeneratorRuntime,
+    tmp_path: Path,
+) -> None:
+    _write_environment(generator_runtime, "WIRTELPRIMPF_TEST_MODE=missing_result")
+    client = WirtelprimpfGeneratorClient(generator_runtime.config)
+    request = _story_request()
+    job_dir = tmp_path / "job"
+
+    with pytest.raises(GeneratorContractError, match="result"):
+        client.run(request, job_dir)
+    request_path = job_dir / "request.json"
+    original_bytes = request_path.read_bytes()
+    original_stat = request_path.stat()
+
+    _write_environment(generator_runtime)
+    result = client.run(request, job_dir)
+
+    assert result.status == "succeeded"
+    assert request_path.read_bytes() == original_bytes
+    assert request_path.stat().st_ino == original_stat.st_ino
+    assert request_path.stat().st_mtime_ns == original_stat.st_mtime_ns
+    assert [record["phase"] for record in _records(generator_runtime)] == [
+        "capabilities",
+        "run",
+        "capabilities",
+        "run",
+    ]
+
+
+@pytest.mark.parametrize("unsafe_case", ["different", "invalid", "mode", "symlink"])
+def test_run_rejects_unsafe_or_different_existing_request(
+    generator_runtime: GeneratorRuntime,
+    tmp_path: Path,
+    unsafe_case: str,
+) -> None:
+    _write_environment(generator_runtime, "WIRTELPRIMPF_TEST_MODE=missing_result")
+    client = WirtelprimpfGeneratorClient(generator_runtime.config)
+    request = _story_request()
+    job_dir = tmp_path / "job"
+    with pytest.raises(GeneratorContractError, match="result"):
+        client.run(request, job_dir)
+    request_path = job_dir / "request.json"
+    if unsafe_case == "different":
+        changed = request.to_mapping()
+        changed["request_id"] = "22222222-2222-4222-8222-222222222222"
+        request_path.write_text(json.dumps(changed, sort_keys=True) + "\n", encoding="utf-8")
+        request_path.chmod(0o600)
+    elif unsafe_case == "invalid":
+        request_path.write_text("{invalid", encoding="utf-8")
+        request_path.chmod(0o600)
+    elif unsafe_case == "mode":
+        request_path.chmod(0o644)
+    else:
+        identical = tmp_path / "linked-request.json"
+        identical.write_bytes(request_path.read_bytes())
+        identical.chmod(0o600)
+        request_path.unlink()
+        request_path.symlink_to(identical)
+    _write_environment(generator_runtime)
+
+    with pytest.raises(GeneratorContractError, match="request"):
+        client.run(request, job_dir)
+
+
 def test_recover_reuses_strict_validation_and_rejects_outside_root(
     generator_runtime: GeneratorRuntime,
     tmp_path: Path,
@@ -537,6 +602,27 @@ def test_recover_reuses_strict_validation_and_rejects_outside_root(
 
     with pytest.raises(GeneratorContractError, match="outside.*root"):
         client.recover(_story_request(), job_dir)
+
+    assert [record["phase"] for record in _records(generator_runtime)] == ["capabilities"]
+
+
+def test_recover_rejects_non_deliverable_result(
+    generator_runtime: GeneratorRuntime,
+    tmp_path: Path,
+) -> None:
+    job_dir = tmp_path / "job"
+    job_dir.mkdir(mode=0o700)
+    failed = replace(
+        _artifact_result(generator_runtime.local_root / "missing.png"),
+        status="failed_generation",
+        artifacts=(),
+    )
+    result_path = job_dir / "result.json"
+    result_path.write_text(json.dumps(failed.to_mapping()), encoding="utf-8")
+    result_path.chmod(0o600)
+
+    with pytest.raises(GeneratorContractError, match="deliverable"):
+        WirtelprimpfGeneratorClient(generator_runtime.config).recover(_story_request(), job_dir)
 
     assert [record["phase"] for record in _records(generator_runtime)] == ["capabilities"]
 
