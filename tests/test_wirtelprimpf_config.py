@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import os
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 
@@ -37,10 +37,20 @@ def _enabled_env(**values: str) -> dict[str, str]:
     }
 
 
-@pytest.fixture
-def valid_runtime(tmp_path: Path) -> tuple[dict[str, str], dict[str, Path]]:
-    repo = tmp_path / "Wirtelprimpf-generator"
-    (repo / ".git").mkdir(parents=True)
+def _run_git(*args: str, cwd: Path | None = None) -> None:
+    subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=10,
+    )
+
+
+def _write_repo_runtime_files(repo: Path) -> dict[str, Path]:
+    repo.mkdir(parents=True, exist_ok=True)
     generator_python = repo / "runtime" / "bin" / "python"
     generator_python.parent.mkdir(parents=True)
     generator_python.write_text("#!/bin/sh\n", encoding="utf-8")
@@ -49,25 +59,32 @@ def valid_runtime(tmp_path: Path) -> tuple[dict[str, str], dict[str, Path]]:
     generator_script.parent.mkdir()
     generator_script.write_text("# fixture\n", encoding="utf-8")
     generator_script.chmod(0o600)
+    return {
+        "repo": repo,
+        "generator_python": generator_python,
+        "generator_script": generator_script,
+    }
+
+
+@pytest.fixture
+def valid_runtime(tmp_path: Path) -> tuple[dict[str, str], dict[str, Path]]:
+    repo = tmp_path / "Wirtelprimpf-generator"
+    _run_git("init", "--quiet", str(repo))
+    paths = _write_repo_runtime_files(repo)
     generator_env_file = tmp_path / "private" / "generator.env"
     generator_env_file.parent.mkdir()
     generator_env_file.write_text("OPENAI_API_KEY=fixture\n", encoding="utf-8")
     generator_env_file.chmod(0o600)
     env = {
         _key("ENABLED"): "true",
-        _key("GENERATOR_PYTHON"): str(generator_python),
-        _key("GENERATOR_SCRIPT"): str(generator_script),
+        _key("GENERATOR_PYTHON"): str(paths["generator_python"]),
+        _key("GENERATOR_SCRIPT"): str(paths["generator_script"]),
         _key("GENERATOR_ENV_FILE"): str(generator_env_file),
         _key("REPO_PATH"): str(repo),
         _key("REPO_URL"): GENERATOR_REPO_URL,
         _key("WEBSITE_URL"): HUB_URL,
     }
-    return env, {
-        "repo": repo,
-        "generator_python": generator_python,
-        "generator_script": generator_script,
-        "generator_env_file": generator_env_file,
-    }
+    return env, {**paths, "generator_env_file": generator_env_file}
 
 
 def test_config_is_disabled_by_default() -> None:
@@ -122,7 +139,9 @@ def test_config_rejects_feature_on_wrong_instance(valid_runtime: tuple[dict[str,
         WirtelprimpfConfig.from_env("Depressionsbot", env)
 
 
-def test_config_accepts_valid_generator_runtime(valid_runtime: tuple[dict[str, str], dict[str, Path]]) -> None:
+def test_config_accepts_valid_generator_runtime_in_real_git_main_worktree(
+    valid_runtime: tuple[dict[str, str], dict[str, Path]],
+) -> None:
     env, paths = valid_runtime
 
     config = WirtelprimpfConfig.from_env(WIRTELPRIMPF_INSTANCE_NAME, env)
@@ -402,13 +421,58 @@ def test_generator_script_must_be_inside_generator_repo(
 
 def test_repo_path_must_be_generator_git_worktree(
     valid_runtime: tuple[dict[str, str], dict[str, Path]],
+    tmp_path: Path,
 ) -> None:
-    env, paths = valid_runtime
+    env, _paths = valid_runtime
     config = WirtelprimpfConfig.from_env(WIRTELPRIMPF_INSTANCE_NAME, env)
-    os.rmdir(paths["repo"] / ".git")
+    repo = tmp_path / "not-a-repository" / "Wirtelprimpf-generator"
+    paths = _write_repo_runtime_files(repo)
 
     with pytest.raises(ValueError, match="Git worktree"):
-        config.validate_runtime_paths()
+        replace(
+            config,
+            repo_path=repo,
+            generator_python=paths["generator_python"],
+            generator_script=paths["generator_script"],
+        ).validate_runtime_paths()
+
+
+def test_repo_path_rejects_fake_git_directory(
+    valid_runtime: tuple[dict[str, str], dict[str, Path]],
+    tmp_path: Path,
+) -> None:
+    env, _paths = valid_runtime
+    config = WirtelprimpfConfig.from_env(WIRTELPRIMPF_INSTANCE_NAME, env)
+    repo = tmp_path / "fake-directory" / "Wirtelprimpf-generator"
+    paths = _write_repo_runtime_files(repo)
+    (repo / ".git").mkdir()
+
+    with pytest.raises(ValueError, match="Git worktree"):
+        replace(
+            config,
+            repo_path=repo,
+            generator_python=paths["generator_python"],
+            generator_script=paths["generator_script"],
+        ).validate_runtime_paths()
+
+
+def test_repo_path_rejects_fake_git_file(
+    valid_runtime: tuple[dict[str, str], dict[str, Path]],
+    tmp_path: Path,
+) -> None:
+    env, _paths = valid_runtime
+    config = WirtelprimpfConfig.from_env(WIRTELPRIMPF_INSTANCE_NAME, env)
+    repo = tmp_path / "fake-file" / "Wirtelprimpf-generator"
+    paths = _write_repo_runtime_files(repo)
+    (repo / ".git").write_text("gitdir: /safe/fixture/path\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Git worktree"):
+        replace(
+            config,
+            repo_path=repo,
+            generator_python=paths["generator_python"],
+            generator_script=paths["generator_script"],
+        ).validate_runtime_paths()
 
 
 def test_repo_path_rejects_legacy_katzenbilder_checkout(
@@ -425,15 +489,58 @@ def test_repo_path_rejects_legacy_katzenbilder_checkout(
         replace(config, repo_path=legacy_repo).validate_runtime_paths()
 
 
-def test_repo_accepts_git_worktree_file_marker(
+def test_repo_accepts_real_git_linked_worktree(
     valid_runtime: tuple[dict[str, str], dict[str, Path]],
+    tmp_path: Path,
 ) -> None:
     env, paths = valid_runtime
     config = WirtelprimpfConfig.from_env(WIRTELPRIMPF_INSTANCE_NAME, env)
-    os.rmdir(paths["repo"] / ".git")
-    (paths["repo"] / ".git").write_text("gitdir: /safe/fixture/path\n", encoding="utf-8")
+    _run_git(
+        "-C",
+        str(paths["repo"]),
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "fixture",
+    )
+    linked_repo = tmp_path / "linked" / "Wirtelprimpf-generator"
+    linked_repo.parent.mkdir()
+    _run_git("-C", str(paths["repo"]), "worktree", "add", "--quiet", "--detach", str(linked_repo))
+    linked_paths = _write_repo_runtime_files(linked_repo)
 
-    config.validate_runtime_paths()
+    replace(
+        config,
+        repo_path=linked_repo,
+        generator_python=linked_paths["generator_python"],
+        generator_script=linked_paths["generator_script"],
+    ).validate_runtime_paths()
+
+
+def test_repo_path_rejects_subdirectory_of_foreign_worktree(
+    valid_runtime: tuple[dict[str, str], dict[str, Path]],
+    tmp_path: Path,
+) -> None:
+    env, _paths = valid_runtime
+    config = WirtelprimpfConfig.from_env(WIRTELPRIMPF_INSTANCE_NAME, env)
+    foreign_repo = tmp_path / "foreign-worktree"
+    _run_git("init", "--quiet", str(foreign_repo))
+    nested_repo = foreign_repo / "nested" / "Wirtelprimpf-generator"
+    nested_paths = _write_repo_runtime_files(nested_repo)
+
+    with pytest.raises(ValueError, match="Git worktree"):
+        replace(
+            config,
+            repo_path=nested_repo,
+            generator_python=nested_paths["generator_python"],
+            generator_script=nested_paths["generator_script"],
+        ).validate_runtime_paths()
 
 
 def test_copy_contract_is_complete_and_honest() -> None:

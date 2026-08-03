@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import os
 import stat
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -16,6 +17,8 @@ HUB_URL = "https://wirtelprimpf.telacore.org/"
 
 _ENV_PREFIX = "TEEBOTUS_WIRTELPRIMPF_"
 _ENV_SUFFIX = "_WIRTELPRIMPFBOT"
+_GIT_TIMEOUT_SECONDS = 5
+_GIT_OUTPUT_LIMIT_BYTES = 8192
 
 
 def _env_key(name: str) -> str:
@@ -107,10 +110,7 @@ class WirtelprimpfConfig:
         _validate_directory(repo_path, "REPO_PATH")
         if repo_path.name != GENERATOR_REPO_NAME:
             raise ValueError(f"{_env_key('REPO_PATH')} must point to {GENERATOR_REPO_NAME}")
-        git_marker = repo_path / ".git"
-        _reject_symlink_components(git_marker, "REPO_PATH")
-        if not git_marker.exists() or not (git_marker.is_dir() or git_marker.is_file()):
-            raise ValueError(f"{_env_key('REPO_PATH')} must be a Git worktree")
+        _validate_git_worktree(repo_path)
 
         _validate_regular_file(generator_python, "GENERATOR_PYTHON")
         if not os.access(generator_python, os.X_OK):
@@ -214,6 +214,32 @@ def _validate_directory(path: Path, name: str) -> None:
     if not stat.S_ISDIR(directory_stat.st_mode):
         raise ValueError(f"{_env_key(name)} must be an existing directory")
     _reject_group_or_other_write(path, name)
+
+
+def _validate_git_worktree(repo_path: Path) -> None:
+    error = f"{_env_key('REPO_PATH')} must be a Git worktree"
+    _reject_symlink_components(repo_path / ".git", "REPO_PATH")
+    try:
+        resolved_repo = repo_path.resolve(strict=True)
+        result = subprocess.run(
+            ["git", "-C", str(resolved_repo), "rev-parse", "--show-toplevel"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            shell=False,
+            timeout=_GIT_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(error) from exc
+    if result.returncode != 0 or not result.stdout or len(result.stdout) > _GIT_OUTPUT_LIMIT_BYTES:
+        raise ValueError(error)
+    try:
+        top_level = Path(result.stdout.decode("utf-8").rstrip("\r\n")).resolve(strict=True)
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(error) from exc
+    if top_level != resolved_repo:
+        raise ValueError(error)
 
 
 def _reject_symlink_components(path: Path, name: str) -> None:
