@@ -7,6 +7,7 @@ import pytest
 
 from TeeBotus.runtime.accounts import (
     ACCOUNT_MEMORY_KEY_PURPOSE,
+    AGENT_STATE_FILENAME,
     AccountStore,
     AccountStoreError,
     StaticSecretProvider,
@@ -95,6 +96,27 @@ def test_mutate_agent_state_exception_does_not_write_partial_state(tmp_path: Pat
         store.mutate_agent_state(account_id, fail_after_mutating_copy)
 
     assert store.read_agent_state(account_id) == {"nested": {"value": "original"}}
+
+
+def test_mutation_failure_never_replaces_primary_with_empty_state(tmp_path: Path) -> None:
+    store = _store(tmp_path / "accounts")
+    account_id = store.resolve_or_create_account(telegram_identity_key(47))
+    store.write_agent_state(account_id, {"nested": {"value": "original"}})
+    primary = store.account_dir(account_id) / AGENT_STATE_FILENAME
+    before = primary.read_bytes()
+    before_state = store.read_agent_state(account_id)
+    assert before
+    assert before_state
+
+    def fail_after_clearing_copy(state: dict[str, object]) -> tuple[dict[str, object], None]:
+        state.clear()
+        raise RuntimeError("mutator failed")
+
+    with pytest.raises(RuntimeError, match="mutator failed"):
+        store.mutate_agent_state(account_id, fail_after_clearing_copy)
+
+    assert primary.read_bytes() == before
+    assert store.read_agent_state(account_id) == before_state
 
 
 @pytest.mark.parametrize(

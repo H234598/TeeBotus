@@ -1,10 +1,11 @@
 ---
 title: TeeBotus – Wirtelprimpf Telegram Bot Ausführungsplan
 date: 2026-07-30
-updated: 2026-08-01
-status: in-progress-with-accepted-legacy-baseline
-branch: agent/wirtelprimpf-bot
-baseline: 75917fa99a1b0992370882ea0b2796538a38b79c
+updated: 2026-08-03
+status: in-progress-current-main-integration
+worktree: /home/teladi/codex_worktrees/TeeBotus-wirtelprimpf-integration
+branch: agent/wirtelprimpf-bot-current-main
+baseline: 9c7971c811b33a669431454ed40927481ecaec5b
 master_plan: /home/teladi/Dokumente/Obsidian_Vaults/Teladi_Programming/Projekte/Wirtelprimpf (Katzenbilder)/Baupläne!/Wirtelprimpf-Telegram-Bot-Implementierungsplan.md
 master_plan_priority_section: 24
 repository: H234598/TeeBotus
@@ -49,9 +50,9 @@ requirements:
 
 ## 1. Ausführungsrahmen
 
-- Arbeitsort: `/home/teladi/codex_worktrees/TeeBotus-wirtelprimpf-bot`.
-- Branch: `agent/wirtelprimpf-bot`.
-- Ausgangspunkt: `origin/main@75917fa99a1b0992370882ea0b2796538a38b79c`.
+- Arbeitsort: `/home/teladi/codex_worktrees/TeeBotus-wirtelprimpf-integration`.
+- Branch: `agent/wirtelprimpf-bot-current-main`.
+- Ausgangspunkt: lokales `main@9c7971c811b33a669431454ed40927481ecaec5b`; das frisch geprüfte `origin/main@75917fa99a1b0992370882ea0b2796538a38b79c` liegt 197 Commits dahinter.
 - Die Originalarbeitskopie `/home/teladi/TeeBotus` bleibt unangetastet.
 - Keine echten Telegram-, OpenAI-, GitHub- oder Cloudflare-Aufrufe.
 - Keine vorhandenen Secrets lesen oder ausgeben.
@@ -86,7 +87,14 @@ requirements:
 - Geheimagentenmedien haben einen getrennten Manifest-/Release-Namensraum und gelangen nie in Zufall, Hub oder normalen Digest.
 - Ein Releaseupload mit anschließendem Manifest-/Storycommitfehler bleibt idempotent wiederaufnehmbar; kein Asset und keine Telegramnachricht werden absichtlich dupliziert.
 
-## 3. Rebaseline-Befunde vor Ausführung
+## 3. Historische Rebaseline-Befunde vor der ersten Ausführung
+
+> [!note] Historischer Snapshot vom 1. August 2026
+> Dieser Abschnitt beschreibt ausschließlich den damaligen Worktree
+> `/home/teladi/codex_worktrees/TeeBotus-wirtelprimpf-bot`, den Branch
+> `agent/wirtelprimpf-bot` und die Basis `75917fa99a1b0992370882ea0b2796538a38b79c`.
+> Er ist keine aktuelle Ausführungssicht; verbindlich sind Frontmatter, Abschnitt 1,
+> die aktuelle Taskstatusmatrix und die Ledgerzeilen vom 3. August 2026.
 
 | Bereich | Beobachteter Stand in `75917fa9` | Konsequenz |
 |---|---|---|
@@ -107,8 +115,8 @@ requirements:
 
 | Mastertask | TeeBotus-Anteil | Status | Gate/Evidenz |
 |---:|---|---|---|
-| 1 | Worktree/Plan/Baseline | `gate_red` | Pytest: 4670 bestanden, 3 übersprungen, 17 Subtests; Ruff: 52 bestehende Fehler; mypy/pip-audit nicht verfügbar. |
-| 7 | Atomare Account-State-Mutation | `implemented-awaiting-commit` | 7 neue Tests + 631 Nachbartests grün; zieldateibezogenes Ruff grün. |
+| 1 | Worktree/Plan/Baseline | `complete-local` | Basis `9c7971c8`; Fullsuite: 5032 passed, 3 skipped, 17 subtests, Exit 0 in 478.18 s; lokales `origin/main` liegt 197 Commits zurück. |
+| 7 | Atomare Account-State-Mutation | `complete-local-root-review-pending` | Replaycommits `248d5412` und `96ffbbd7`; 433 geforderte Tests plus expliziter Primary-Bytevertragstest sowie zieldateibezogenes Ruff grün. |
 | 8 | Fotoaction, Kommandos, Callback-Idempotenz | `pending` | Early-Ack teilweise vorhanden; übrige Fähigkeiten fehlen. |
 | 9 | Generischer RuntimeFeature-Hook | `pending` | Keine Produktimplementation vorhanden. |
 | 10 | Config, State, Models, Copy, Beispielinstanz | `pending` | Keine Produktimplementation vorhanden. |
@@ -194,18 +202,27 @@ Fixture-Invarianten:
 
 ### Block A – Task 1: Plan und Baseline
 
-- [x] Worktreepfad, Branch und SHA gegen `origin/main` verifiziert.
+- [x] Integrationsworktree, Branch und Basis gegen lokales `main@9c7971c8` verifiziert; `origin/main` liegt 197 Commits zurück.
 - [x] Masterplan vollständig gelesen, einschließlich Abschnitt 24.
 - [x] Keine zusätzlichen Repo-Anweisungsdateien im Worktree gefunden.
 - [x] Repo-Ausführungsplan auf aktuelle Architektur rebaselined.
-- [x] Abhängigkeiten/virtuelle Umgebung nur mit vorhandenem Projektsetup geprüft; keine Installation vorgenommen.
-- [x] `python -m pytest -q` über vorhandenen Python-3.13-Venv: grün.
-- [x] Repositoryweites Ruff-Gate ausgeführt: rot mit 52 bereits auf der unveränderten Basis vorhandenen Befunden.
+- [x] Dedizierte ignorierte `.venv` mit System-Site-Packages und editable TeeBotus `1.10.0` ohne Dependency-/Netzinstallation eingerichtet.
+- [x] `.venv/bin/python -m pytest -q -p no:cacheprovider`: 5032 passed, 3 skipped, 17 subtests, Exit 0 in 478.18 s.
+- [x] Historischen repositoryweiten Ruff-Lauf vom 1. August mit 52 bereits damals vorhandenen Befunden unten unverändert dokumentiert.
 - [ ] `python -m mypy TeeBotus`.
 - [ ] `python -m pip_audit`.
 - [x] Baselinezahlen, Laufzeiten und Befunde hier eingetragen.
 
-> [!warning] Baseline-Gate vom 1. August 2026
+> [!success] Aktuelle Integrationsbaseline vom 3. August 2026
+> Der netzisolierte Lauf im aktuellen Integrationsworktree bestand mit
+> **5032 passed, 3 skipped, 17 subtests passed in 478.18 s**, Exitcode 0.
+> Basis war das lokale `main@9c7971c811b33a669431454ed40927481ecaec5b`;
+> das frisch geprüfte `origin/main` lag zu diesem Zeitpunkt 197 Commits zurück.
+
+> [!warning] Historische Baseline-/Gateentscheidung vom 1. August 2026
+> Die folgende Evidenz gehört zum alten Worktree und zur alten Basis; sie bleibt als
+> unveränderte Ausführungshistorie erhalten und ist nicht die aktuelle Baseline.
+>
 > `python -m pytest -q` lief mit dem vorhandenen `/home/teladi/TeeBotus/.venv-py313/bin/python`
 > vollständig durch: **4670 passed, 3 skipped, 17 subtests passed in 769.31 s**.
 >
@@ -231,8 +248,9 @@ Fixture-Invarianten:
 - [x] GREEN: `_read_agent_state_unlocked()` und `_write_agent_state_unlocked()` extrahiert.
 - [x] GREEN: `mutate_agent_state()` unter bestehendem Account- und Backendlock.
 - [x] REFACTOR: keine Wirtelprimpf-Fachlogik in `accounts.py`.
-- [x] Vollständige AccountStore- und benannte Nachbarregressionsgruppen sowie zieldateibezogenes Ruff grün; mypy gemäß Gateentscheidung nicht installiert.
-- [ ] Kleiner Commit mit Evidenz.
+- [x] Geforderte AccountStore-/Migrations-/Runtime-State-Matrix: 433 passed; zieldateibezogenes Ruff grün.
+- [x] Review-Fixrunde 1: expliziter Test belegt, dass ein Mutationsfehler weder den nichtleeren Primary ersetzt noch dessen entschlüsselten State verändert; 1 passed, Ruff grün.
+- [x] Replaycommits `248d5412` und `96ffbbd7` mit Evidenz; Rootreview ausstehend.
 
 ### Block C – Task 8: Telegram-Primitiven
 
@@ -293,6 +311,12 @@ Fixture-Invarianten:
 
 ## 7. Evidenzledger
 
+> [!note] Historische Ledgergrenze
+> Alle Zeilen vom 1. August 2026 gehören zum alten Worktree
+> `/home/teladi/codex_worktrees/TeeBotus-wirtelprimpf-bot`, Branch
+> `agent/wirtelprimpf-bot`, Basis `75917fa9`. Sie bleiben erhalten; die aktuelle
+> Integrationsausführung beginnt mit den Zeilen vom 3. August 2026.
+
 | Zeitpunkt | Block | Befehl/Test | Ergebnis | Commit/Befund |
 |---|---|---|---|---|
 | 2026-08-01 | Worktree | `git rev-parse HEAD`, `git rev-parse origin/main`, `git status --short --branch` | identisch bei `75917fa9`, sauber | Planstart |
@@ -306,6 +330,12 @@ Fixture-Invarianten:
 | 2026-08-01 | Task 7 Regression | `pytest tests/test_account_store.py -q` | 331 passed | AccountStore |
 | 2026-08-01 | Task 7 Regression | Engine-/Migration-/SQLite-Backup-Nachbartests | 300 passed, 1 skipped | keine Regression sichtbar |
 | 2026-08-01 | Task 7 Ruff | `ruff check TeeBotus/runtime/accounts.py tests/test_wirtelprimpf_state.py` | Exit 0 | keine neue Ruff-Schuld |
+| 2026-08-03 | Integrationsbasis | Fetch, Branch-/Worktree- und Divergenzprüfung | Basis `9c7971c8`; `origin/main@75917fa9` liegt 197 Commits zurück | Worktree `/home/teladi/codex_worktrees/TeeBotus-wirtelprimpf-integration`; Branch `agent/wirtelprimpf-bot-current-main` |
+| 2026-08-03 | Aktuelle Baseline | `.venv/bin/python -m pytest -q -p no:cacheprovider` | Exit 0; 5032 passed, 3 skipped, 17 subtests; 478.18 s | netzisoliert; TeeBotus-Metadaten `1.10.0` |
+| 2026-08-03 | Task 7 Replay | Cherry-pick `12d3e2b3`, danach `c84d6c60` | konfliktfrei; stabiler Task-7-Patch-ID unverändert | `248d5412`, `96ffbbd7` |
+| 2026-08-03 | Task 7 Regression | `pytest` für Wirtelprimpf-State, AccountStore, Account-Migration und Runtime-State | Exit 0; 433 passed; 33.97 s | `complete-local-root-review-pending` |
+| 2026-08-03 | Task 7 Review-Fixrunde 1 | `pytest -q tests/test_wirtelprimpf_state.py::test_mutation_failure_never_replaces_primary_with_empty_state` | Exit 0; 1 passed | Primary bleibt nach Mutatorausnahme bytegleich, nichtleer und logisch unverändert; kein Produktionscode nötig |
+| 2026-08-03 | Task 7 Qualität | targeted Ruff und `git diff --check` | Exit 0; getrackter Status sauber | keine neue Ruff-Schuld; Rootreview ausstehend |
 
 ## 8. Stop- und Eskalationsbedingungen
 
