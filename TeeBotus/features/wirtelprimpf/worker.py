@@ -484,6 +484,17 @@ class WirtelprimpfJobRunner:
                 raise ValueError("digest catalog snapshot changed")
             frozen_records = tuple(by_id[generation_id] for generation_id in generation_ids)
             if not frozen_records:
+                if not self._digest_is_still_due(
+                    account_id,
+                    subscription_version,
+                    local_date,
+                    cycle_now,
+                ):
+                    self.job_store.cancel_claimed_digest(
+                        job.job_id,
+                        "digest subscription changed before empty-day completion",
+                    )
+                    return WorkerCycleResult("failed", job.job_id, recovered_job_ids)
                 self.account_state.complete_digest_day(account_id, local_date)
                 self.job_store.complete(job.job_id)
                 return WorkerCycleResult("completed", job.job_id, recovered_job_ids)
@@ -1014,7 +1025,7 @@ def _aware_utc(value: datetime) -> datetime:
 
 
 def _elapsed_utc(base: datetime, started_monotonic: float) -> datetime:
-    elapsed_seconds = max(0, int(monotonic() - started_monotonic))
+    elapsed_seconds = max(0.0, monotonic() - started_monotonic)
     return base + timedelta(seconds=elapsed_seconds)
 
 

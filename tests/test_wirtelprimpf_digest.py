@@ -33,6 +33,11 @@ NOW = datetime(2026, 8, 3, 10, 0, tzinfo=timezone.utc)
 LOCAL_DAY = date(2026, 8, 2)
 
 
+@pytest.fixture(autouse=True)
+def _deterministic_monotonic(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(worker_module, "monotonic", lambda: 0.0)
+
+
 class _IdleGenerator:
     def recover(self, request: object, job_dir: Path) -> None:
         del request, job_dir
@@ -269,6 +274,51 @@ def test_no_image_day_marks_complete_without_telegram_send(tmp_path: Path) -> No
     assert account_state.read(account_id).subscription["last_completed_local_date"] == "2026-08-02"
 
 
+def test_empty_day_does_not_complete_after_subscription_changes_during_catalog_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner, account_state, job_store, account_id, _identity = _runner(
+        tmp_path,
+        [],
+        _Telegram(),
+    )
+    runner._schedule_due_digest_jobs(NOW)
+    claimed = job_store.claim_next(worker_id="test", now=NOW, lease_seconds=120)
+    assert claimed is not None
+    prepared = job_store.prepare_digest_attempt(claimed.job_id)
+    catalog = runner.catalog
+    assert catalog is not None
+
+    def disable_during_read(
+        _start_utc: datetime,
+        _end_utc: datetime,
+    ) -> tuple[CatalogRecord, ...]:
+        account_state.mutate(
+            account_id,
+            lambda state: (
+                replace(
+                    state,
+                    subscription={
+                        **state.subscription,
+                        "enabled": False,
+                        "version": 5,
+                    },
+                ),
+                None,
+            ),
+        )
+        return ()
+
+    monkeypatch.setattr(catalog, "story_artifacts_for_utc_interval", disable_during_read)
+
+    result = runner._run_digest_job(prepared, NOW)
+
+    assert result.status == "failed"
+    assert job_store.get(prepared.job_id).status == "cancelled"
+    assert account_state.read(account_id).subscription["last_completed_local_date"] is None
+
+
 def test_same_local_date_and_subscription_version_is_idempotent(tmp_path: Path) -> None:
     runner, _state, job_store, _account, _identity = _runner(
         tmp_path,
@@ -370,6 +420,25 @@ def test_retry_delay_starts_when_slow_telegram_call_returns(
     assert result.status == "retry_wait"
     assert job_store.list_jobs()[0].available_at_utc == (
         NOW + timedelta(seconds=135)
+    ).isoformat()
+
+
+def test_retry_delay_preserves_fractional_elapsed_time(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ticks = iter((100.0, 175.25))
+    monkeypatch.setattr(worker_module, "monotonic", lambda: next(ticks))
+    runner, _state, job_store, _account, _identity = _runner(
+        tmp_path,
+        [_record(tmp_path, 1)],
+        _Telegram([TelegramAPIError("server", status_code=500)]),
+    )
+
+    runner.run_once(NOW)
+
+    assert job_store.list_jobs()[0].available_at_utc == (
+        NOW + timedelta(seconds=135.25)
     ).isoformat()
 
 
