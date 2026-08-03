@@ -161,24 +161,63 @@ class WirtelprimpfJobStore:
             secret_provider=secret_provider,
         )
 
-    def try_admit(self, *, job_id: str, idempotency_key: str, capacity: int) -> JobAdmission:
+    def try_admit(
+        self,
+        *,
+        job_id: str,
+        idempotency_key: str,
+        capacity: int,
+        now: datetime | None = None,
+        admission_lease_seconds: int = 300,
+    ) -> JobAdmission:
         validated_id = _validate_admission_token(job_id, "job_id")
         validated_key = _validate_idempotency_key(idempotency_key)
         if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity < 0:
             raise WirtelprimpfJobModelError("job capacity must be a non-negative integer")
+        if (
+            isinstance(admission_lease_seconds, bool)
+            or not isinstance(admission_lease_seconds, int)
+            or admission_lease_seconds < 1
+        ):
+            raise WirtelprimpfJobModelError("admission lease seconds must be a positive integer")
+        checked_now = _aware_datetime(now or datetime.now(timezone.utc), "admission now")
         with self._operation_lock():
             payload = self._read_payload()
+            jobs = self._jobs_from_payload(payload)
+            reclaimed = False
+            for current in jobs.values():
+                created_at = _parsed_datetime(current.created_at_utc)
+                if (
+                    current.status != "admitting"
+                    or created_at is None
+                    or created_at + timedelta(seconds=admission_lease_seconds) > checked_now
+                ):
+                    continue
+                cancelled = _transition(
+                    current,
+                    "cancelled",
+                    at_utc=checked_now.isoformat(),
+                    reason="expired admission recovered",
+                    allowed_from=frozenset({"admitting"}),
+                )
+                payload["jobs"][current.job_id] = cancelled.to_mapping()
+                jobs[current.job_id] = cancelled
+                reclaimed = True
             existing_id = payload["idempotency_index"].get(validated_key)
             if existing_id is not None:
+                if reclaimed:
+                    self._write_payload(payload)
                 return JobAdmission(status="duplicate", existing_job_id=cast(str, existing_id))
             if validated_id in payload["jobs"]:
                 raise WirtelprimpfJobStateError(f"job already exists: {validated_id}")
             active_count = sum(
-                job.status in JOB_ACTIVE_STATUSES for job in self._jobs_from_payload(payload).values()
+                job.status in JOB_ACTIVE_STATUSES for job in jobs.values()
             )
             if active_count >= capacity:
+                if reclaimed:
+                    self._write_payload(payload)
                 return JobAdmission(status="full")
-            timestamp = job_utc_now()
+            timestamp = checked_now.isoformat()
             sequence = cast(int, payload["next_sequence"])
             placeholder = WirtelprimpfJob(
                 job_id=validated_id,
@@ -203,8 +242,12 @@ class WirtelprimpfJobStore:
             payload = self._read_payload()
             jobs = self._jobs_from_payload(payload)
             current = jobs.get(checked.job_id)
-            if current is None or current.status != "admitting":
+            if current is None:
                 raise WirtelprimpfJobStateError("job admission is missing or no longer admitting")
+            if current.status != "admitting":
+                if _same_immutable_job_definition(current, checked):
+                    return
+                raise WirtelprimpfJobStateError("existing job definition does not match admission")
             if current.idempotency_key != checked.idempotency_key:
                 raise WirtelprimpfJobStateError("job admission idempotency key does not match")
             queued = replace(
@@ -222,13 +265,15 @@ class WirtelprimpfJobStore:
             payload["jobs"][queued.job_id] = queued.to_mapping()
             self._write_payload(payload)
 
-    def cancel_admission(self, job_id: str, reason: str) -> None:
+    def cancel_admission(self, job_id: str, reason: str) -> bool:
         validated_id = _validate_admission_token(job_id, "job_id")
         safe_reason = _safe_reason(reason)
         with self._operation_lock():
             payload = self._read_payload()
             jobs = self._jobs_from_payload(payload)
             current = _required_job(jobs, validated_id)
+            if current.status != "admitting":
+                return False
             cancelled = _transition(
                 current,
                 "cancelled",
@@ -237,6 +282,7 @@ class WirtelprimpfJobStore:
             )
             payload["jobs"][validated_id] = cancelled.to_mapping()
             self._write_payload(payload)
+            return True
 
     def claim_next(
         self,
@@ -402,6 +448,16 @@ class WirtelprimpfJobStore:
         validated_id = _validate_admission_token(job_id, "job_id")
         with self._operation_lock():
             return _required_job(self._jobs_from_payload(self._read_payload()), validated_id)
+
+    def is_active_idempotency_key(self, idempotency_key: str) -> bool:
+        validated_key = _validate_idempotency_key(idempotency_key)
+        with self._operation_lock():
+            payload = self._read_payload()
+            existing_id = payload["idempotency_index"].get(validated_key)
+            if existing_id is None:
+                return False
+            current = self._jobs_from_payload(payload).get(cast(str, existing_id))
+            return current is not None and current.status in JOB_ACTIVE_STATUSES
 
     def list_jobs(self) -> tuple[WirtelprimpfJob, ...]:
         with self._operation_lock():
@@ -571,6 +627,20 @@ def _parsed_datetime(value: str | None) -> datetime | None:
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise WirtelprimpfJobModelError("persisted job timestamp must include a UTC offset")
     return parsed
+
+
+def _same_immutable_job_definition(current: WirtelprimpfJob, candidate: WirtelprimpfJob) -> bool:
+    return (
+        current.job_id == candidate.job_id
+        and current.idempotency_key == candidate.idempotency_key
+        and current.kind == candidate.kind
+        and current.request == candidate.request
+        and current.job_dir == candidate.job_dir
+        and current.created_at_utc == candidate.created_at_utc
+        and current.due_at_utc == candidate.due_at_utc
+        and current.max_attempts == candidate.max_attempts
+        and current.payload == candidate.payload
+    )
 
 
 def _aware_datetime(value: datetime, field_name: str) -> datetime:

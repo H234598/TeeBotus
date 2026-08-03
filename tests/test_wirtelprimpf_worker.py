@@ -6,6 +6,7 @@ import multiprocessing
 import os
 import stat
 import threading
+from io import BytesIO
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from TeeBotus.features.wirtelprimpf.generator_client import GeneratorContractError
+from TeeBotus.features.wirtelprimpf.generator_client import GeneratorClientError, GeneratorContractError
 from TeeBotus.features.wirtelprimpf.models import (
     GeneratorArtifact,
     GeneratorPublication,
@@ -25,12 +26,22 @@ from TeeBotus.features.wirtelprimpf.models import (
     WirtelprimpfJobModelError,
     WirtelprimpfJobStateError,
 )
+from TeeBotus.features.wirtelprimpf.config import WirtelprimpfConfig
+from TeeBotus.features.wirtelprimpf.media import prepare_photo_delivery, story_delivery_actions
+from TeeBotus.features.wirtelprimpf.quota import StoryQuotaService
 from TeeBotus.features.wirtelprimpf.state import WirtelprimpfJobStore
 from TeeBotus.features.wirtelprimpf.worker import (
     WirtelprimpfJobRunner,
     WirtelprimpfWorkerLockError,
 )
-from TeeBotus.runtime.accounts import AccountStoreError, StaticSecretProvider
+from TeeBotus.features.wirtelprimpf.state import WirtelprimpfAccountStateStore
+from TeeBotus.runtime.accounts import (
+    AccountStore,
+    AccountStoreError,
+    StaticSecretProvider,
+    telegram_identity_key,
+)
+from TeeBotus.runtime.actions import SendAttachment, SendPhoto, SendText
 from TeeBotus.runtime.telegram_runner import TelegramRuntimeBridge
 
 
@@ -104,6 +115,87 @@ def test_try_admit_is_idempotent_and_capacity_safe(job_store: WirtelprimpfJobSto
     assert duplicate.existing_job_id == "j1"
     assert full.status == "full"
     assert job_store.get("j1").status == "admitting"
+
+
+def test_try_admit_reclaims_only_expired_admission_capacity(job_store: WirtelprimpfJobStore) -> None:
+    first = job_store.try_admit(
+        job_id="j1",
+        idempotency_key="event-1",
+        capacity=1,
+        now=UTC_NOW,
+        admission_lease_seconds=60,
+    )
+    still_full = job_store.try_admit(
+        job_id="j2",
+        idempotency_key="event-2",
+        capacity=1,
+        now=UTC_NOW + timedelta(seconds=59),
+        admission_lease_seconds=60,
+    )
+    reclaimed = job_store.try_admit(
+        job_id="j3",
+        idempotency_key="event-3",
+        capacity=1,
+        now=UTC_NOW + timedelta(seconds=61),
+        admission_lease_seconds=60,
+    )
+
+    assert first.status == "admitted"
+    assert still_full.status == "full"
+    assert reclaimed.status == "admitted"
+    assert job_store.get("j1").status == "cancelled"
+    assert job_store.get("j3").status == "admitting"
+
+
+def test_finalize_admission_is_idempotent_only_for_same_immutable_job(
+    tmp_path: Path,
+    job_store: WirtelprimpfJobStore,
+) -> None:
+    job = _job(tmp_path)
+    _queue(job_store, job)
+
+    job_store.finalize_admission(job)
+
+    assert job_store.get(job.job_id).status == "queued"
+    with pytest.raises(WirtelprimpfJobStateError, match="definition"):
+        job_store.finalize_admission(_job(tmp_path, payload={"different": True}))
+
+
+def test_two_store_instances_finalize_same_admission_without_cancelling_winner(tmp_path: Path) -> None:
+    runtime_dir = tmp_path / "instances" / INSTANCE_NAME / "data" / "runtime" / "wirtelprimpf"
+    stores = [
+        WirtelprimpfJobStore(
+            runtime_dir,
+            instance_name=INSTANCE_NAME,
+            secret_provider=StaticSecretProvider(VAULT_SECRET),
+        )
+        for _index in range(2)
+    ]
+    job = _job(tmp_path)
+    admission = stores[0].try_admit(
+        job_id=job.job_id,
+        idempotency_key=job.idempotency_key,
+        capacity=1,
+    )
+    assert admission.status == "admitted"
+    barrier = threading.Barrier(2)
+    failures: list[Exception] = []
+
+    def finalize(store: WirtelprimpfJobStore) -> None:
+        barrier.wait()
+        try:
+            store.finalize_admission(job)
+        except Exception as exc:  # pragma: no cover - asserted empty below.
+            failures.append(exc)
+
+    threads = [threading.Thread(target=finalize, args=(store,)) for store in stores]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+
+    assert failures == []
+    assert stores[0].get(job.job_id).status == "queued"
 
 
 class _RecordingSecretProvider:
@@ -253,6 +345,417 @@ def _result(request: GeneratorRequest, image_path: Path) -> GeneratorResult:
         ),
         warnings=(),
     )
+
+
+def _write_png(path: Path, *, size: tuple[int, int] = (32, 24), metadata: bool = False) -> bytes:
+    image_module = pytest.importorskip("PIL.Image")
+    png_module = pytest.importorskip("PIL.PngImagePlugin")
+    image = image_module.new("RGB", size, (47, 91, 133))
+    info = None
+    if metadata:
+        info = png_module.PngInfo()
+        info.add_text("secret", "strip-me")
+    image.save(path, format="PNG", pnginfo=info)
+    return path.read_bytes()
+
+
+def _story_result(request: GeneratorRequest, image_path: Path, story_path: Path) -> GeneratorResult:
+    image_bytes = image_path.read_bytes()
+    story_bytes = story_path.read_bytes()
+    return GeneratorResult(
+        schema_version=1,
+        request_id=request.request_id,
+        generator_version="test-generator",
+        status="succeeded",
+        provider_request_started=True,
+        generation_id="generation-story",
+        operation="story",
+        cat_identity=None,
+        created_at_utc=UTC_NOW.isoformat(),
+        story_volume=7,
+        story_title="Emoji-Nacht",
+        artifacts=(
+            GeneratorArtifact(
+                kind="image",
+                local_path=str(image_path),
+                repo_path=None,
+                sha256=hashlib.sha256(image_bytes).hexdigest(),
+                bytes=len(image_bytes),
+            ),
+            GeneratorArtifact(
+                kind="story",
+                local_path=str(story_path),
+                repo_path=None,
+                sha256=hashlib.sha256(story_bytes).hexdigest(),
+                bytes=len(story_bytes),
+            ),
+        ),
+        publication=GeneratorPublication(
+            repository_updated=False,
+            commit_sha="",
+            push_status="not_requested",
+        ),
+        warnings=(),
+    )
+
+
+def test_photo_delivery_strips_metadata_in_private_copy_without_touching_original(tmp_path: Path) -> None:
+    source = tmp_path / "source.png"
+    original = _write_png(source, metadata=True)
+
+    prepared = prepare_photo_delivery(source, max_bytes=9_500_000)
+
+    image_module = pytest.importorskip("PIL.Image")
+    with image_module.open(BytesIO(prepared.data)) as delivered:
+        assert "secret" not in delivered.info
+    assert source.read_bytes() == original
+    assert prepared.as_document is False
+    assert prepared.content_type == "image/png"
+    assert prepared.cleanup_path is not None
+    assert stat.S_IMODE(prepared.cleanup_path.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(prepared.cleanup_path.stat().st_mode) == 0o600
+    prepared.cleanup()
+    assert not prepared.cleanup_path.parent.exists()
+
+
+def test_photo_delivery_uses_document_when_quality_floor_cannot_hit_limit(tmp_path: Path) -> None:
+    image_module = pytest.importorskip("PIL.Image")
+    source = tmp_path / "large.png"
+    image = image_module.effect_noise((900, 900), 100).convert("RGB")
+    image.save(source, format="PNG")
+
+    prepared = prepare_photo_delivery(source, max_bytes=1_000)
+
+    assert prepared.as_document is True
+    assert prepared.data
+    assert "Dokument" in prepared.caption
+    prepared.cleanup()
+
+
+def test_photo_delivery_rejects_extension_format_mismatch(tmp_path: Path) -> None:
+    source = tmp_path / "wrong.jpg"
+    _write_png(source)
+
+    with pytest.raises(ValueError, match="extension"):
+        prepare_photo_delivery(source, max_bytes=9_500_000)
+
+
+def test_photo_delivery_rejects_symlinks_animation_and_unsafe_aspect_ratio(tmp_path: Path) -> None:
+    image_module = pytest.importorskip("PIL.Image")
+    source = tmp_path / "source.png"
+    _write_png(source)
+    symlink = tmp_path / "link.png"
+    symlink.symlink_to(source)
+    with pytest.raises(ValueError, match="symlink"):
+        prepare_photo_delivery(symlink, max_bytes=9_500_000)
+
+    animated = tmp_path / "animated.webp"
+    frames = [image_module.new("RGB", (10, 10), color) for color in ("black", "white")]
+    frames[0].save(animated, format="WEBP", save_all=True, append_images=frames[1:], duration=20)
+    with pytest.raises(ValueError, match="animated"):
+        prepare_photo_delivery(animated, max_bytes=9_500_000)
+
+    panoramic = tmp_path / "panoramic.png"
+    image_module.new("RGB", (100, 1), "black").save(panoramic, format="PNG")
+    with pytest.raises(ValueError, match="aspect ratio"):
+        prepare_photo_delivery(panoramic, max_bytes=9_500_000)
+
+
+def test_story_delivery_actions_are_utf16_safe_and_attach_long_markdown(tmp_path: Path) -> None:
+    image_path = tmp_path / "image.png"
+    _write_png(image_path)
+    story_path = tmp_path / "story.md"
+    story_text = ("🦇 Nacht über Telacore. " * 900).strip()
+    story_path.write_text(story_text, encoding="utf-8")
+    result = _story_result(_request(), image_path, story_path)
+
+    actions = story_delivery_actions(
+        "123",
+        result,
+        WirtelprimpfConfig(max_photo_bytes=9_500_000, max_export_bytes=45_000_000),
+    )
+
+    assert isinstance(actions[0], SendPhoto)
+    chunks = [action.text for action in actions if isinstance(action, SendText)]
+    assert len(chunks) > 2
+    assert all(len(chunk.encode("utf-16-le")) // 2 <= 3900 for chunk in chunks)
+    markdown = [action for action in actions if isinstance(action, SendAttachment)]
+    assert len(markdown) == 1
+    assert markdown[0].filename.endswith(".md")
+    assert markdown[0].data.decode("utf-8") == story_text
+
+
+def test_publish_pending_story_adds_one_short_warning(tmp_path: Path) -> None:
+    image_path = tmp_path / "image.png"
+    _write_png(image_path)
+    story_path = tmp_path / "story.md"
+    story_path.write_text("Kurze Geschichte", encoding="utf-8")
+    result = _story_result(_request(), image_path, story_path)
+    result = GeneratorResult.from_mapping({**result.to_mapping(), "status": "succeeded_publish_pending"})
+
+    actions = story_delivery_actions("123", result, WirtelprimpfConfig())
+
+    warnings = [
+        action.text
+        for action in actions
+        if isinstance(action, SendText) and "Veröffentlichung" in action.text
+    ]
+    assert warnings == [
+        "Miau. Das Bild ist da; die Veröffentlichung im Repository wird später erneut versucht."
+    ]
+
+
+class _RecordingTelegramAPI:
+    def __init__(self, *, fail_first_message: bool = False) -> None:
+        self.calls: list[str] = []
+        self.fail_first_message = fail_first_message
+
+    def send_photo(self, *_args: object, **_kwargs: object) -> int:
+        self.calls.append("photo")
+        return 101
+
+    def send_message(self, *_args: object, **_kwargs: object) -> int:
+        self.calls.append("text")
+        if self.fail_first_message:
+            self.fail_first_message = False
+            raise RuntimeError("telegram unavailable")
+        return 102
+
+    def send_document(self, *_args: object, **_kwargs: object) -> int:
+        self.calls.append("document")
+        return 103
+
+
+class _RecordingCatalog:
+    def __init__(self) -> None:
+        self.paths: list[Path] = []
+
+    def upsert_metadata(self, metadata_path: Path) -> object:
+        self.paths.append(metadata_path)
+        return object()
+
+
+class _RecordingMessageTracker:
+    def __init__(self) -> None:
+        self.refs: list[object] = []
+
+    def record(self, ref: object) -> None:
+        self.refs.append(ref)
+
+    def rebuild(self) -> object:
+        return object()
+
+
+def _quota_job(
+    tmp_path: Path,
+    job_store: WirtelprimpfJobStore,
+    *,
+    max_attempts: int = 3,
+) -> tuple[WirtelprimpfJob, StoryQuotaService, WirtelprimpfAccountStateStore, str, str]:
+    account_store = AccountStore(
+        tmp_path / "accounts",
+        INSTANCE_NAME,
+        StaticSecretProvider(b"a" * 32),
+    )
+    account_id = account_store.resolve_or_create_account(telegram_identity_key(42))
+    account_state = WirtelprimpfAccountStateStore(account_store)
+    quota = StoryQuotaService(
+        account_state,
+        max_count=6,
+        window=timedelta(hours=1),
+        active_idempotency_key=job_store.is_active_idempotency_key,
+    )
+    reservation = quota.reserve(account_id, idempotency_key="event-1", now=UTC_NOW)
+    job = _job(
+        tmp_path,
+        max_attempts=max_attempts,
+        payload={
+            "account_id": account_id,
+            "chat_id": "123",
+            "quota_reservation_id": reservation.reservation_id,
+        },
+    )
+    _queue(job_store, job)
+    return job, quota, account_state, account_id, reservation.reservation_id
+
+
+def _quota_status(account_state: WirtelprimpfAccountStateStore, account_id: str, reservation_id: str) -> str:
+    entries = account_state.read(account_id).story_quota["reservations"]
+    return next(entry["status"] for entry in entries if entry["reservation_id"] == reservation_id)
+
+
+def test_worker_delivers_and_checkpoints_each_telegram_action_after_quota_finalization(
+    tmp_path: Path,
+    job_store: WirtelprimpfJobStore,
+) -> None:
+    job, quota, account_state, account_id, reservation_id = _quota_job(tmp_path, job_store)
+    image_path = tmp_path / "image.png"
+    _write_png(image_path)
+    story_path = tmp_path / "story.md"
+    story_path.write_text("Kurze Geschichte", encoding="utf-8")
+    result = _story_result(job.request or _request(), image_path, story_path)
+    api = _RecordingTelegramAPI()
+    catalog = _RecordingCatalog()
+    tracker = _RecordingMessageTracker()
+    runner = WirtelprimpfJobRunner(
+        job_store=job_store,
+        generator_client=_NoProviderClient(result),
+        slot=1,
+        worker_id="worker-1",
+        quota=quota,
+        config=WirtelprimpfConfig(),
+        catalog=catalog,
+        telegram_api=api,
+        message_tracker=tracker,
+    )
+
+    cycle = runner.run_once(now=UTC_NOW)
+
+    completed = job_store.get(job.job_id)
+    assert cycle.status == "completed"
+    assert completed.status == "completed"
+    assert _quota_status(account_state, account_id, reservation_id) == "provider_started"
+    assert api.calls == ["photo", "text"]
+    assert completed.checkpoint is not None
+    assert completed.checkpoint.data["delivery"]["sent_indices"] == [0, 1]
+    assert completed.checkpoint.data["delivery"]["message_ids"] == {"0": "101", "1": "102"}
+    assert len(catalog.paths) == 1
+    assert [getattr(ref, "message_ref") for ref in tracker.refs] == ["101", "102"]
+
+
+def test_worker_restart_skips_checkpointed_photo(
+    tmp_path: Path,
+    job_store: WirtelprimpfJobStore,
+) -> None:
+    job, quota, _state, _account_id, _reservation_id = _quota_job(tmp_path, job_store)
+    image_path = tmp_path / "image.png"
+    _write_png(image_path)
+    story_path = tmp_path / "story.md"
+    story_path.write_text("Kurze Geschichte", encoding="utf-8")
+    result = _story_result(job.request or _request(), image_path, story_path)
+    api = _RecordingTelegramAPI(fail_first_message=True)
+    runner = WirtelprimpfJobRunner(
+        job_store=job_store,
+        generator_client=_NoProviderClient(result),
+        slot=1,
+        worker_id="worker-1",
+        quota=quota,
+        config=WirtelprimpfConfig(),
+        telegram_api=api,
+    )
+
+    first = runner.run_once(now=UTC_NOW)
+    second = runner.run_once(now=UTC_NOW + timedelta(seconds=5))
+
+    assert first.status == "retry_wait"
+    assert second.status == "completed"
+    assert api.calls == ["photo", "text", "text"]
+
+
+def test_failed_preflight_releases_quota_without_catalog_or_telegram(
+    tmp_path: Path,
+    job_store: WirtelprimpfJobStore,
+) -> None:
+    job, quota, account_state, account_id, reservation_id = _quota_job(tmp_path, job_store)
+    unused_image = tmp_path / "unused.png"
+    _write_png(unused_image)
+    result = GeneratorResult.from_mapping(
+        {
+            **_result(job.request or _request(), unused_image).to_mapping(),
+            "status": "failed_preflight",
+            "provider_request_started": False,
+            "artifacts": [],
+        }
+    )
+    api = _RecordingTelegramAPI()
+    catalog = _RecordingCatalog()
+    runner = WirtelprimpfJobRunner(
+        job_store=job_store,
+        generator_client=_NoProviderClient(result),
+        slot=1,
+        worker_id="worker-1",
+        quota=quota,
+        config=WirtelprimpfConfig(),
+        catalog=catalog,
+        telegram_api=api,
+    )
+
+    cycle = runner.run_once(now=UTC_NOW)
+
+    assert cycle.status == "failed"
+    assert _quota_status(account_state, account_id, reservation_id) == "released"
+    assert api.calls == []
+    assert catalog.paths == []
+
+
+class _UnknownProviderFailureClient:
+    def recover(self, request: GeneratorRequest, job_dir: Path) -> GeneratorResult | None:
+        del request, job_dir
+        return None
+
+    def run(self, request: GeneratorRequest, job_dir: Path) -> GeneratorResult:
+        del request, job_dir
+        raise GeneratorClientError("subprocess disappeared")
+
+
+class _ProviderMustNotStartClient:
+    def recover(self, request: GeneratorRequest, job_dir: Path) -> GeneratorResult | None:
+        del request, job_dir
+        return None
+
+    def run(self, request: GeneratorRequest, job_dir: Path) -> GeneratorResult:
+        raise AssertionError((request, job_dir))
+
+
+def test_worker_does_not_start_provider_after_reservation_was_released(
+    tmp_path: Path,
+    job_store: WirtelprimpfJobStore,
+) -> None:
+    job, quota, _state, account_id, reservation_id = _quota_job(tmp_path, job_store)
+    quota.finalize(
+        account_id,
+        reservation_id,
+        provider_request_started=False,
+        now=UTC_NOW,
+    )
+    runner = WirtelprimpfJobRunner(
+        job_store=job_store,
+        generator_client=_ProviderMustNotStartClient(),
+        slot=1,
+        worker_id="worker-1",
+        quota=quota,
+        config=WirtelprimpfConfig(),
+    )
+
+    cycle = runner.run_once(now=UTC_NOW)
+
+    assert cycle.status == "failed"
+    assert job_store.get(job.job_id).last_error is not None
+    assert job_store.get(job.job_id).last_error.kind == "QuotaReservationMissing"
+
+
+def test_unknown_generator_failure_counts_quota_conservatively(
+    tmp_path: Path,
+    job_store: WirtelprimpfJobStore,
+) -> None:
+    _job_value, quota, account_state, account_id, reservation_id = _quota_job(
+        tmp_path,
+        job_store,
+        max_attempts=1,
+    )
+    runner = WirtelprimpfJobRunner(
+        job_store=job_store,
+        generator_client=_UnknownProviderFailureClient(),
+        slot=1,
+        worker_id="worker-1",
+        quota=quota,
+        config=WirtelprimpfConfig(),
+    )
+
+    cycle = runner.run_once(now=UTC_NOW)
+
+    assert cycle.status == "failed"
+    assert _quota_status(account_state, account_id, reservation_id) == "indeterminate_started"
 
 
 class _NoProviderClient:

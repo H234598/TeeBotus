@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import math
 import os
 import random
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from uuid import NAMESPACE_URL, uuid5
 
 from TeeBotus.adapters.telegram import telegram_update_callback_query_id
 from TeeBotus.features.base import FeatureContext, FeatureResult
@@ -15,7 +17,6 @@ from TeeBotus.features.wirtelprimpf.config import WIRTELPRIMPF_INSTANCE_NAME, Wi
 from TeeBotus.features.wirtelprimpf.copy import (
     EXPIRED_SELECTION_TEXT,
     HELP_TEXT,
-    IMAGE_MENU_TEXT,
     MENU_TEXT,
     NO_DIALOG_TEXT,
     NOTIFICATIONS_MENU_TEXT,
@@ -31,7 +32,8 @@ from TeeBotus.features.wirtelprimpf.copy import (
     WEBSITE_TEXT,
 )
 from TeeBotus.features.wirtelprimpf.generator_client import WirtelprimpfGeneratorClient
-from TeeBotus.features.wirtelprimpf.models import WirtelprimpfAccountState
+from TeeBotus.features.wirtelprimpf.models import GeneratorRequest, WirtelprimpfAccountState, WirtelprimpfJob
+from TeeBotus.features.wirtelprimpf.quota import StoryQuotaService
 from TeeBotus.features.wirtelprimpf.state import WirtelprimpfAccountStateStore, WirtelprimpfJobStore
 from TeeBotus.features.wirtelprimpf.worker import WirtelprimpfJobRunner
 from TeeBotus.runtime.actions import AnswerCallbackQuery, MessageButton, SendText
@@ -39,6 +41,9 @@ from TeeBotus.runtime.events import IncomingEvent
 
 
 _MENU_TOKEN_TTL = timedelta(minutes=15)
+_ADMISSION_LEASE_SECONDS = 300
+_STORY_ACCEPTED_TEXT = "Schnurr … ich setze Morticia und Gomez in Bewegung."
+_QUEUE_FULL_TEXT = "Miau. Die Zeichenstube ist gerade voll. Versuche es später erneut."
 _MENU_ACTION_COMMANDS = {
     "menu.image": "bild",
     "menu.notifications": "benachrichtigungen",
@@ -86,6 +91,7 @@ class WirtelprimpfFeature:
         account_state: WirtelprimpfAccountStateStore,
         callback_tokens: CallbackTokenStore,
         job_store: WirtelprimpfJobStore | object,
+        quota: StoryQuotaService,
         catalog: WirtelprimpfCatalog | object,
         job_runner: WirtelprimpfJobRunner | object,
         clock: Callable[[], datetime] | None = None,
@@ -96,6 +102,7 @@ class WirtelprimpfFeature:
         self.account_state = account_state
         self.callback_tokens = callback_tokens
         self.job_store = job_store
+        self.quota = quota
         self.catalog = catalog
         self.job_runner = job_runner
         self._clock = clock or (lambda: datetime.now(timezone.utc))
@@ -172,7 +179,8 @@ class WirtelprimpfFeature:
             now,
             callback_navigation=True,
         )
-        actions = [AnswerCallbackQuery(callback_query_id, "Schnurr"), *actions]
+        ack_text = "" if command == "bild" else "Schnurr"
+        actions = [AnswerCallbackQuery(callback_query_id, ack_text), *actions]
         return FeatureResult(tuple(self._with_petting(actions, event.chat_id, account_id, now, petting_eligible)))
 
     def _command_actions(
@@ -191,7 +199,7 @@ class WirtelprimpfFeature:
         if command == "help":
             return [SendText(event.chat_id, HELP_TEXT)], False
         if command == "bild":
-            return [SendText(event.chat_id, IMAGE_MENU_TEXT)], True
+            return self._admit_story_image(event, account_id, now), False
         if command == "benachrichtigungen":
             actions = [SendText(event.chat_id, NOTIFICATIONS_MENU_TEXT)]
             if not callback_navigation:
@@ -227,6 +235,81 @@ class WirtelprimpfFeature:
                 return [SendText(event.chat_id, NO_DIALOG_TEXT)], False
             return [SendText(event.chat_id, f"{PURR_TEXT} Dialog abgebrochen.")], True
         raise ValueError(f"unsupported Wirtelprimpf command: {command}")
+
+    def _admit_story_image(
+        self,
+        event: IncomingEvent,
+        account_id: str,
+        now: datetime,
+    ) -> list[Any]:
+        if not isinstance(self.job_store, WirtelprimpfJobStore):
+            raise RuntimeError("Wirtelprimpf story admission requires a job store")
+        job_id = f"story-{uuid5(NAMESPACE_URL, f'wirtelprimpf-job:{event.event_id}').hex}"
+        admission = self.job_store.try_admit(
+            job_id=job_id,
+            idempotency_key=event.event_id,
+            capacity=self.config.queue_capacity,
+            now=now,
+            admission_lease_seconds=_ADMISSION_LEASE_SECONDS,
+        )
+        if admission.status == "full":
+            return [SendText(event.chat_id, _QUEUE_FULL_TEXT)]
+
+        owns_admission = admission.status == "admitted"
+        canonical_job_id = admission.job_id if owns_admission else admission.existing_job_id
+        if canonical_job_id is None:
+            raise RuntimeError("Wirtelprimpf admission returned no job ID")
+        placeholder = self.job_store.get(canonical_job_id)
+        if not owns_admission and placeholder.status != "admitting":
+            return []
+
+        decision = self.quota.reserve(
+            account_id,
+            idempotency_key=event.event_id,
+            now=now,
+        )
+        if not decision.allowed:
+            if owns_admission:
+                self.job_store.cancel_admission(canonical_job_id, "story quota denied")
+            return [SendText(event.chat_id, _quota_denied_text(decision.next_allowed_at, now))]
+
+        request_id = str(uuid5(NAMESPACE_URL, f"wirtelprimpf-request:{canonical_job_id}"))
+        request = GeneratorRequest(
+            schema_version=1,
+            request_id=request_id,
+            operation="story",
+            secret_agent_cat=None,
+            requested_at_utc=placeholder.created_at_utc,
+            publish=True,
+        )
+        job = WirtelprimpfJob(
+            job_id=canonical_job_id,
+            idempotency_key=event.event_id,
+            request=request,
+            job_dir=str(self.job_store.runtime_dir / "requests" / canonical_job_id),
+            created_at_utc=placeholder.created_at_utc,
+            payload={
+                "account_id": account_id,
+                "chat_id": event.chat_id,
+                "quota_reservation_id": decision.reservation_id,
+            },
+        )
+        try:
+            self.job_store.finalize_admission(job)
+        except Exception:
+            if owns_admission and self.job_store.cancel_admission(
+                canonical_job_id,
+                "story admission finalization failed",
+            ):
+                self.quota.finalize(
+                    account_id,
+                    decision.reservation_id,
+                    provider_request_started=False,
+                    now=now,
+                )
+            raise
+        self.job_runner.wake()  # type: ignore[union-attr]
+        return [SendText(event.chat_id, _STORY_ACCEPTED_TEXT)]
 
     def _menu_action(self, chat_id: str, account_id: str, now: datetime, text: str) -> SendText:
         def token(label: str, action: str) -> MessageButton:
@@ -290,6 +373,15 @@ def build_wirtelprimpf_feature(context: FeatureContext) -> WirtelprimpfFeature |
 
     callback_tokens = CallbackTokenStore(account_state, clock=clock)
     job_store = WirtelprimpfJobStore.from_context(context)
+    active_idempotency_key = getattr(job_store, "is_active_idempotency_key", None)
+    quota = StoryQuotaService(
+        account_state,
+        max_count=config.max_per_hour,
+        window=timedelta(seconds=config.rate_window_seconds),
+        active_idempotency_key=(
+            active_idempotency_key if callable(active_idempotency_key) else None
+        ),
+    )
     runtime_dir = context.instance_dir / "data" / "runtime" / "wirtelprimpf"
     catalog = WirtelprimpfCatalog(config.repo_path, runtime_dir / "catalog.sqlite3")
     generator_client = WirtelprimpfGeneratorClient(config)
@@ -301,6 +393,8 @@ def build_wirtelprimpf_feature(context: FeatureContext) -> WirtelprimpfFeature |
         catalog=catalog,
         telegram_api=context.api,
         message_tracker=context.message_tracker,
+        quota=quota,
+        config=config,
     )
     return WirtelprimpfFeature(
         context=context,
@@ -308,6 +402,7 @@ def build_wirtelprimpf_feature(context: FeatureContext) -> WirtelprimpfFeature |
         account_state=account_state,
         callback_tokens=callback_tokens,
         job_store=job_store,
+        quota=quota,
         catalog=catalog,
         job_runner=job_runner,
         clock=clock,
@@ -339,3 +434,11 @@ def _aware_utc(value: datetime) -> datetime:
     if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("Wirtelprimpf feature clock must be timezone-aware")
     return value.astimezone(timezone.utc)
+
+
+def _quota_denied_text(next_allowed_at: datetime | None, now: datetime) -> str:
+    if next_allowed_at is None:
+        return "Miau. Sechs Storybilder sind belegt. Versuche es später erneut."
+    seconds = max(0.0, (next_allowed_at - now).total_seconds())
+    minutes = max(1, math.ceil(seconds / 60))
+    return f"Miau. Deine sechs Storybilder sind belegt. Versuche es in {minutes} Minuten erneut."

@@ -19,6 +19,8 @@ from TeeBotus.features.wirtelprimpf.generator_client import (
     GeneratorClientError,
     GeneratorContractError,
 )
+from TeeBotus.features.wirtelprimpf.config import WirtelprimpfConfig
+from TeeBotus.features.wirtelprimpf.media import story_delivery_actions
 from TeeBotus.features.wirtelprimpf.models import (
     GeneratorRequest,
     GeneratorResult,
@@ -28,7 +30,10 @@ from TeeBotus.features.wirtelprimpf.models import (
     WorkerCycleResult,
 )
 from TeeBotus.features.wirtelprimpf.state import WirtelprimpfJobStore
+from TeeBotus.features.wirtelprimpf.quota import StoryQuotaService
+from TeeBotus.adapters.telegram import send_telegram_actions
 from TeeBotus.runtime.accounts import AccountStoreError
+from TeeBotus.runtime.message_tracking import SentMessageRef
 
 
 LOGGER = logging.getLogger("TeeBotus.wirtelprimpf.worker")
@@ -70,6 +75,8 @@ class WirtelprimpfJobRunner:
         catalog: CatalogLike | None = None,
         telegram_api: Any | None = None,
         message_tracker: Any | None = None,
+        quota: StoryQuotaService | None = None,
+        config: WirtelprimpfConfig | None = None,
     ) -> None:
         if isinstance(slot, bool) or not isinstance(slot, int) or slot < 0:
             raise ValueError("Wirtelprimpf worker slot must be a non-negative integer")
@@ -87,6 +94,8 @@ class WirtelprimpfJobRunner:
         self.catalog = catalog
         self.telegram_api = telegram_api
         self.message_tracker = message_tracker
+        self.quota = quota
+        self.config = config or WirtelprimpfConfig()
         self.worker_dir = self.job_store.runtime_dir / "workers" / f"slot-{slot}"
         self.worker_lock_path = self.worker_dir / "worker.lock"
         self._condition = threading.Condition()
@@ -158,9 +167,42 @@ class WirtelprimpfJobRunner:
             request = _required_request(job)
             result = self.generator_client.recover(request, Path(job.job_dir))
             if result is None:
+                if not self._provider_start_allowed(job, cycle_now):
+                    self.job_store.fail_or_retry(
+                        job.job_id,
+                        JobError(
+                            kind="QuotaReservationMissing",
+                            message="story quota reservation is unavailable",
+                            retryable=False,
+                        ),
+                        cycle_now,
+                    )
+                    return WorkerCycleResult(
+                        status="failed",
+                        job_id=job.job_id,
+                        recovered_job_ids=recovered,
+                    )
                 result = self.generator_client.run(request, Path(job.job_dir))
-            checkpoint_data: dict[str, Any] = {"result": result.to_mapping()}
-            if self.catalog is not None:
+            self._finalize_quota(job, result.provider_request_started, cycle_now)
+            if not result.is_deliverable:
+                self.job_store.fail_or_retry(
+                    job.job_id,
+                    JobError(
+                        kind="GeneratorResultFailure",
+                        message=f"generator returned {result.status}",
+                        retryable=False,
+                    ),
+                    cycle_now,
+                )
+                return WorkerCycleResult(
+                    status="failed",
+                    job_id=job.job_id,
+                    recovered_job_ids=recovered,
+                )
+
+            checkpoint_data = _checkpoint_data(job, result)
+            self._checkpoint(job.job_id, "result_validated", checkpoint_data, cycle_now)
+            if self.catalog is not None and not checkpoint_data.get("catalog_upserted", False):
                 try:
                     self.catalog.upsert_metadata(_metadata_path_for_result(result))
                 except Exception as exc:  # noqa: BLE001 - catalog is rebuildable; delivery must continue.
@@ -171,19 +213,46 @@ class WirtelprimpfJobRunner:
                     self._catalog_rebuild_pending = True
                     checkpoint_data["health_warnings"] = ["catalog_update_failed"]
                     checkpoint_data["catalog_rebuild_required"] = True
-            checkpoint = JobCheckpoint(
-                stage="result_validated",
-                data=checkpoint_data,
-                updated_at_utc=cycle_now.isoformat(),
-            )
-            self.job_store.checkpoint(job.job_id, checkpoint)
-            if self.delivery_handler is None:
+                else:
+                    checkpoint_data["catalog_upserted"] = True
+                self._checkpoint(job.job_id, "catalog_processed", checkpoint_data, cycle_now)
+            if self.delivery_handler is not None:
+                self.delivery_handler(job, result)
+                self.job_store.complete(job.job_id)
+                return WorkerCycleResult(
+                    status="completed",
+                    job_id=job.job_id,
+                    recovered_job_ids=recovered,
+                )
+            if self.telegram_api is None:
                 return WorkerCycleResult(
                     status="delivering",
                     job_id=job.job_id,
                     recovered_job_ids=recovered,
                 )
-            self.delivery_handler(job, result)
+
+            actions = story_delivery_actions(_required_payload_text(job, "chat_id"), result, self.config)
+            delivery = checkpoint_data.setdefault(
+                "delivery",
+                {"sent_indices": [], "message_ids": {}},
+            )
+            if not isinstance(delivery, dict):
+                raise GeneratorContractError("job delivery checkpoint is invalid")
+            raw_sent = delivery.setdefault("sent_indices", [])
+            raw_ids = delivery.setdefault("message_ids", {})
+            if not isinstance(raw_sent, list) or not isinstance(raw_ids, dict):
+                raise GeneratorContractError("job delivery checkpoint is invalid")
+            sent_indices = {int(index) for index in raw_sent}
+            for index, action in enumerate(actions):
+                if index in sent_indices:
+                    continue
+                refs = send_telegram_actions(self.telegram_api, [action])
+                sent_indices.add(index)
+                delivery["sent_indices"] = sorted(sent_indices)
+                if refs and refs[0] is not None:
+                    raw_ids[str(index)] = str(refs[0])
+                    self._record_message(job, str(refs[0]), track=bool(getattr(action, "track", True)))
+                self._checkpoint(job.job_id, f"delivery_{index}", checkpoint_data, cycle_now)
             self.job_store.complete(job.job_id)
             return WorkerCycleResult(
                 status="completed",
@@ -191,6 +260,7 @@ class WirtelprimpfJobRunner:
                 recovered_job_ids=recovered,
             )
         except GeneratorContractError:
+            self._finalize_quota(job, None, cycle_now)
             self.job_store.fail_or_retry(
                 job.job_id,
                 JobError(
@@ -201,6 +271,7 @@ class WirtelprimpfJobRunner:
                 cycle_now,
             )
         except GeneratorClientError as exc:
+            self._finalize_quota(job, None, cycle_now)
             self.job_store.fail_or_retry(
                 job.job_id,
                 JobError(
@@ -216,6 +287,7 @@ class WirtelprimpfJobRunner:
                 job.job_id,
                 type(exc).__name__,
             )
+            self._finalize_quota(job, None, cycle_now)
             self.job_store.fail_or_retry(
                 job.job_id,
                 JobError(kind="WorkerError", message="worker attempt failed", retryable=True),
@@ -225,6 +297,72 @@ class WirtelprimpfJobRunner:
         if failed.status == "retry_wait":
             return WorkerCycleResult(status="retry_wait", job_id=job.job_id, recovered_job_ids=recovered)
         return WorkerCycleResult(status="failed", job_id=job.job_id, recovered_job_ids=recovered)
+
+    def _finalize_quota(
+        self,
+        job: WirtelprimpfJob,
+        provider_request_started: bool | None,
+        now: datetime,
+    ) -> None:
+        if self.quota is None:
+            return
+        account_id = job.payload.get("account_id")
+        reservation_id = job.payload.get("quota_reservation_id")
+        if not isinstance(account_id, str) or not account_id or not isinstance(reservation_id, str) or not reservation_id:
+            return
+        self.quota.finalize(
+            account_id,
+            reservation_id,
+            provider_request_started=provider_request_started,
+            now=now,
+        )
+
+    def _provider_start_allowed(self, job: WirtelprimpfJob, now: datetime) -> bool:
+        if self.quota is None:
+            return True
+        account_id = job.payload.get("account_id")
+        reservation_id = job.payload.get("quota_reservation_id")
+        if not isinstance(account_id, str) or not account_id or not isinstance(reservation_id, str) or not reservation_id:
+            return False
+        return self.quota.is_reserved(
+            account_id,
+            reservation_id,
+            idempotency_key=job.idempotency_key,
+            now=now,
+        )
+
+    def _checkpoint(
+        self,
+        job_id: str,
+        stage: str,
+        data: dict[str, Any],
+        now: datetime,
+    ) -> None:
+        self.job_store.checkpoint(
+            job_id,
+            JobCheckpoint(stage=stage, data=data, updated_at_utc=now.isoformat()),
+        )
+
+    def _record_message(self, job: WirtelprimpfJob, message_ref: str, *, track: bool) -> None:
+        if self.message_tracker is None or not track:
+            return
+        try:
+            self.message_tracker.record(
+                SentMessageRef(
+                    channel="telegram",
+                    instance_name=self.job_store.instance_name,
+                    account_id=_required_payload_text(job, "account_id"),
+                    chat_id=_required_payload_text(job, "chat_id"),
+                    message_ref=message_ref,
+                    ref_kind="telegram_message_id",
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - delivery checkpoint remains authoritative.
+            LOGGER.error(
+                "Wirtelprimpf message tracking failed job_id=%s error_type=%s",
+                job.job_id,
+                type(exc).__name__,
+            )
 
     def _run_loop(self) -> None:
         try:
@@ -315,6 +453,20 @@ def _required_request(job: WirtelprimpfJob) -> GeneratorRequest:
     if job.kind != "generation" or job.request is None or not job.job_dir:
         raise GeneratorContractError("job has no supported generator request")
     return GeneratorRequest.from_mapping(job.request.to_mapping())
+
+
+def _checkpoint_data(job: WirtelprimpfJob, result: GeneratorResult) -> dict[str, Any]:
+    result_mapping = result.to_mapping()
+    if job.checkpoint is None or job.checkpoint.data.get("result") != result_mapping:
+        return {"result": result_mapping}
+    return dict(job.checkpoint.data)
+
+
+def _required_payload_text(job: WirtelprimpfJob, field: str) -> str:
+    value = job.payload.get(field)
+    if not isinstance(value, str) or not value:
+        raise GeneratorContractError(f"job payload has no {field}")
+    return value
 
 
 def _metadata_path_for_result(result: GeneratorResult) -> Path:

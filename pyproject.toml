@@ -14,6 +14,10 @@ dev = [
     "ruff",
     "mypy",
     "pip-audit",
+    "Pillow==12.2.0",
+]
+wirtelprimpf = [
+    "Pillow==12.2.0",
 ]
 llm = [
     "litellm==1.89.2",

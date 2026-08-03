@@ -18,7 +18,8 @@ from TeeBotus.features.wirtelprimpf.callbacks import CallbackTokenStore
 from TeeBotus.features.wirtelprimpf.config import GENERATOR_REPO_URL, HUB_URL, WirtelprimpfConfig
 from TeeBotus.features.wirtelprimpf.copy import EXPIRED_SELECTION_TEXT, HELP_TEXT, WEBSITE_MISSING_TEXT
 from TeeBotus.features.wirtelprimpf.feature import WirtelprimpfFeature, build_wirtelprimpf_feature
-from TeeBotus.features.wirtelprimpf.state import WirtelprimpfAccountStateStore
+from TeeBotus.features.wirtelprimpf.quota import StoryQuotaService
+from TeeBotus.features.wirtelprimpf.state import WirtelprimpfAccountStateStore, WirtelprimpfJobStore
 from TeeBotus.runtime.accounts import AccountStore, StaticSecretProvider, telegram_identity_key
 from TeeBotus.runtime.actions import AnswerCallbackQuery, SendText
 from TeeBotus.runtime.events import IncomingEvent
@@ -66,6 +67,9 @@ class RecordingRunner:
     def stop(self, timeout_seconds: float = 10.0) -> None:
         self.events.append("runner:stop")
 
+    def wake(self) -> None:
+        self.events.append("runner:wake")
+
 
 @dataclass
 class FeatureHarness:
@@ -73,6 +77,8 @@ class FeatureHarness:
     context: FeatureContext
     account_state: WirtelprimpfAccountStateStore
     callback_tokens: CallbackTokenStore
+    job_store: WirtelprimpfJobStore
+    quota: StoryQuotaService
     account_id: str
     clock: MutableClock
     lifecycle: list[str]
@@ -113,6 +119,17 @@ def _harness(
     clock = MutableClock()
     callback_tokens = CallbackTokenStore(account_state, clock=clock)
     lifecycle: list[str] = []
+    job_store = WirtelprimpfJobStore(
+        data_dir / "runtime" / "wirtelprimpf",
+        instance_name="WirtelprimpfBot",
+        secret_provider=account_store.secret_provider,
+    )
+    quota = StoryQuotaService(
+        account_state,
+        max_count=6,
+        window=timedelta(hours=1),
+        active_idempotency_key=job_store.is_active_idempotency_key,
+    )
     feature = WirtelprimpfFeature(
         context=context,
         config=WirtelprimpfConfig(
@@ -124,7 +141,8 @@ def _harness(
         ),
         account_state=account_state,
         callback_tokens=callback_tokens,
-        job_store=object(),
+        job_store=job_store,
+        quota=quota,
         catalog=RecordingCatalog(lifecycle),
         job_runner=RecordingRunner(lifecycle),
         clock=clock,
@@ -135,6 +153,8 @@ def _harness(
         context=context,
         account_state=account_state,
         callback_tokens=callback_tokens,
+        job_store=job_store,
+        quota=quota,
         account_id=account_id,
         clock=clock,
         lifecycle=lifecycle,
@@ -249,7 +269,7 @@ def test_each_action_button_resolves_to_its_own_allowlisted_action(tmp_path: Pat
         ("/start", "Wirtelprimpf"),
         ("/menu", "Menü"),
         ("/help", "Datenschutz"),
-        ("/bild", "Bild"),
+        ("/bild", "Morticia"),
         ("/benachrichtigungen", "Benachrichtig"),
         ("/story", "Story"),
         ("/zufall", "zufäll"),
@@ -267,6 +287,46 @@ def test_supported_commands_reach_their_domain_route(tmp_path: Path, command: st
 
     assert result is not None
     assert needle.casefold() in "\n".join(action.text for action in _texts(result)).casefold()
+
+
+def test_story_image_admission_persists_job_before_purring(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+
+    result = harness.feature.process(_event("/bild", event_id="telegram:story:1"), harness.account_id)
+
+    assert result is not None
+    assert [action.text for action in _texts(result)] == [
+        "Schnurr … ich setze Morticia und Gomez in Bewegung."
+    ]
+    jobs = harness.job_store.list_jobs()
+    assert len(jobs) == 1
+    assert jobs[0].status == "queued"
+    assert jobs[0].request is not None
+    assert jobs[0].request.operation == "story"
+    assert jobs[0].payload["account_id"] == harness.account_id
+    assert jobs[0].payload["chat_id"] == "123"
+    assert jobs[0].payload["quota_reservation_id"]
+    assert harness.lifecycle == ["runner:wake"]
+
+
+def test_full_queue_consumes_no_story_quota(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    harness.feature.config = replace(harness.feature.config, queue_capacity=1)
+    occupied = harness.job_store.try_admit(
+        job_id="occupied",
+        idempotency_key="other-event",
+        capacity=1,
+        now=NOW,
+    )
+    assert occupied.status == "admitted"
+
+    result = harness.feature.process(_event("/bild", event_id="telegram:story:2"), harness.account_id)
+
+    assert result is not None
+    assert [action.text for action in _texts(result)] == [
+        "Miau. Die Zeichenstube ist gerade voll. Versuche es später erneut."
+    ]
+    assert harness.account_state.read(harness.account_id).story_quota["reservations"] == []
 
 
 def test_help_is_full_copy_without_success_purr(tmp_path: Path) -> None:
@@ -382,6 +442,28 @@ def test_callback_navigation_acks_schnurr_without_duplicate_chat_purr(tmp_path: 
     assert result.actions[0] == AnswerCallbackQuery("cb-1", "Schnurr")
     assert _purrs(result) == []
     assert "Benachrichtig" in "\n".join(action.text for action in _texts(result))
+
+
+def test_story_image_callback_has_one_acceptance_purr_total(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    menu = harness.feature.process(_event("/menu"), harness.account_id)
+    assert menu is not None
+    token = next(
+        button.text
+        for button in _texts(menu)[0].buttons
+        if button.label == "🎨 Erzeuge ein neues Bild"
+    )
+
+    result = harness.feature.process(
+        _event(token, callback_query_id="cb-story", event_id="telegram:callback:cb-story"),
+        harness.account_id,
+    )
+
+    assert result is not None
+    assert result.actions[0] == AnswerCallbackQuery("cb-story", "")
+    assert [action.text for action in _texts(result)] == [
+        "Schnurr … ich setze Morticia und Gomez in Bewegung."
+    ]
 
 
 def test_token_shaped_chat_message_without_callback_id_is_not_resolved_or_consumed(tmp_path: Path) -> None:
@@ -668,4 +750,6 @@ def test_factory_wires_current_catalog_generator_and_runner_contracts(
         "catalog": catalog,
         "telegram_api": harness.context.api,
         "message_tracker": harness.context.message_tracker,
+        "quota": feature.quota,
+        "config": config,
     }
