@@ -1720,6 +1720,24 @@ def test_telegram_send_text_passes_inline_buttons_when_supported():
     }
 
 
+def test_telegram_answer_callback_query_action_preserves_id_and_text():
+    from TeeBotus.runtime.actions import AnswerCallbackQuery
+
+    class API:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str]] = []
+
+        def answer_callback_query(self, callback_query_id: str, text: str = "") -> None:
+            self.calls.append((callback_query_id, text))
+
+    api = API()
+
+    sent = send_telegram_actions(api, [AnswerCallbackQuery("cb-1", "Schnurr")])
+
+    assert sent == [None]
+    assert api.calls == [("cb-1", "Schnurr")]
+
+
 def test_telegram_send_text_appends_button_fallback_when_reply_markup_is_not_supported():
     class API:
         def __init__(self) -> None:

@@ -55,7 +55,7 @@ from TeeBotus.llm.base import LLMAPIError
 from TeeBotus.openai_client import OpenAIAPIError, OpenAIClient
 from TeeBotus.runtime.accounts import AccountStore, AccountStoreError, InstanceSecretProvider, runtime_secret_provider, telegram_identity_key
 from TeeBotus.runtime.action_buttons import MEMORY_RESET_BUTTONS, YOUTUBE_LOCAL_OPTIONS_BUTTONS, legal_consent_buttons
-from TeeBotus.runtime.actions import DeleteTrackedMessages, ExportFile, MessageButton, NotifyLinkedIdentity, SendAttachment, SendEdit, SendPhoto, SendPoll, SendText
+from TeeBotus.runtime.actions import AnswerCallbackQuery, DeleteTrackedMessages, ExportFile, MessageButton, NotifyLinkedIdentity, SendAttachment, SendEdit, SendPhoto, SendPoll, SendText
 from TeeBotus.runtime.admin_accounts import is_runtime_admin_account
 from TeeBotus.runtime.engine import EngineResult, TeeBotusEngine, account_bot_address_names
 from TeeBotus.runtime.jobs import YouTubeTranscriptionJobRunner
@@ -1193,6 +1193,39 @@ def _complete_telegram_dispatch_journal_key(context: Any, key: str) -> bool:
     return True
 
 
+def _defer_wirtelprimpf_callback_answer(context: TelegramRuntimeContext, update: dict[str, Any]) -> bool:
+    callback_query = update.get("callback_query")
+    if not isinstance(callback_query, dict) or not str(callback_query.get("data") or "").strip().startswith("wp1:"):
+        return False
+    runtime_features = getattr(getattr(context, "engine", None), "runtime_features", ())
+    return any(str(getattr(feature, "name", "") or "").casefold() == "wirtelprimpf" for feature in runtime_features)
+
+
+def _answer_telegram_callback_query(context: TelegramRuntimeContext, callback_query_id: str, text: str = "") -> None:
+    try:
+        context.api.answer_callback_query(callback_query_id, text)
+        LOGGER.debug(
+            "Telegram callback query answered instance=%s callback_query_id=%s slot=%s",
+            context.instance_name,
+            callback_query_id,
+            context.adapter_slot,
+        )
+    except (TelegramAPIError, TelegramNetworkError, OSError, ValueError):
+        LOGGER.exception("Telegram callback_query answer failed instance=%s callback_query_id=%s.", context.instance_name, callback_query_id)
+
+
+def _normalize_deferred_callback_answer(actions: list[Any], callback_query_id: str) -> list[Any]:
+    matching_answer = next(
+        (
+            action
+            for action in actions
+            if isinstance(action, AnswerCallbackQuery) and action.callback_query_id == callback_query_id
+        ),
+        AnswerCallbackQuery(callback_query_id),
+    )
+    return [matching_answer, *(action for action in actions if not isinstance(action, AnswerCallbackQuery))]
+
+
 def _handle_update_with_runtime_context(context: TelegramRuntimeContext, update: dict[str, Any], chat_state: ChatState) -> bool:
     message = telegram_update_message(update)
     if not isinstance(message, dict):
@@ -1204,19 +1237,13 @@ def _handle_update_with_runtime_context(context: TelegramRuntimeContext, update:
         )
         return False
     callback_query_id = telegram_update_callback_query_id(update)
-    if callback_query_id:
-        try:
-            context.api.answer_callback_query(callback_query_id)
-            LOGGER.debug(
-                "Telegram callback query answered instance=%s callback_query_id=%s slot=%s",
-                context.instance_name,
-                callback_query_id,
-                context.adapter_slot,
-            )
-        except (TelegramAPIError, TelegramNetworkError, OSError, ValueError):
-            LOGGER.exception("Telegram callback_query answer failed instance=%s callback_query_id=%s.", context.instance_name, callback_query_id)
+    defer_callback_answer = bool(callback_query_id and _defer_wirtelprimpf_callback_answer(context, update))
+    if callback_query_id and not defer_callback_answer:
+        _answer_telegram_callback_query(context, callback_query_id)
     chat = message.get("chat")
     if not isinstance(chat, dict) or "id" not in chat:
+        if defer_callback_answer:
+            _answer_telegram_callback_query(context, callback_query_id)
         LOGGER.info(
             "Telegram runtime update missing chat payload instance=%s slot=%s message_id=%s",
             context.instance_name,
@@ -1259,10 +1286,14 @@ def _handle_update_with_runtime_context(context: TelegramRuntimeContext, update:
     if retry_state is None:
         status_auth = _telegram_status_auth_pre_gate(context.account_store, event)
         if status_auth is not None:
+            if defer_callback_answer:
+                _answer_telegram_callback_query(context, callback_query_id)
             return _dispatch_telegram_status_auth_pre_gate(context.api, event, status_auth)
         try:
             should_ignore = context.engine.should_ignore_without_account(event)
         except (AccountStoreError, OSError, ValueError, AttributeError):
+            if defer_callback_answer:
+                _answer_telegram_callback_query(context, callback_query_id)
             LOGGER.exception(
                 "Telegram account lookup failed before routing instance=%s chat_id=%s message_id=%s.",
                 context.instance_name,
@@ -1279,6 +1310,8 @@ def _handle_update_with_runtime_context(context: TelegramRuntimeContext, update:
                 )
             return True
         if should_ignore:
+            if defer_callback_answer:
+                _answer_telegram_callback_query(context, callback_query_id)
             LOGGER.info(
                 "Ignoring Telegram message chat_id=%s message_id=%s reason=not_addressed_to_bot",
                 chat_id,
@@ -1310,6 +1343,8 @@ def _handle_update_with_runtime_context(context: TelegramRuntimeContext, update:
                 adapter_slot=event.adapter_slot,
             )
         except (AccountStoreError, OSError, ValueError, AttributeError):
+            if defer_callback_answer:
+                _answer_telegram_callback_query(context, callback_query_id)
             LOGGER.exception(
                 "Telegram account resolution failed instance=%s chat_id=%s message_id=%s.",
                 context.instance_name,
@@ -1380,6 +1415,8 @@ def _handle_update_with_runtime_context(context: TelegramRuntimeContext, update:
                     timeout_seconds=process_timeout,
                 )
             if timeout_hit or engine_result is None:
+                if defer_callback_answer:
+                    _answer_telegram_callback_query(context, callback_query_id)
                 LOGGER.warning(
                     "Telegram runtime processing timed out instance=%s slot=%s event_id=%s chat_id=%s message_id=%s elapsed_ms=%s timeout_seconds=%s",
                     context.instance_name,
@@ -1399,6 +1436,11 @@ def _handle_update_with_runtime_context(context: TelegramRuntimeContext, update:
                         chat_id,
                     )
                 return True
+            if defer_callback_answer:
+                engine_result = replace(
+                    engine_result,
+                    actions=_normalize_deferred_callback_answer(engine_result.actions, callback_query_id),
+                )
             # Expand before journal creation so every Telegram chunk has its own
             # durable action index and can retry without duplicating prior chunks.
             engine_result = replace(
@@ -1422,6 +1464,8 @@ def _handle_update_with_runtime_context(context: TelegramRuntimeContext, update:
                 event.event_id,
             )
         except Exception:
+            if defer_callback_answer:
+                _answer_telegram_callback_query(context, callback_query_id)
             LOGGER.exception(
                 "Telegram engine processing failed instance=%s chat_id=%s message_id=%s.",
                 context.instance_name,

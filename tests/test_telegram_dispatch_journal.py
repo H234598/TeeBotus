@@ -115,3 +115,33 @@ def test_telegram_dispatch_journal_round_trips_protected_photo(tmp_path: Path) -
     assert restored is not None
     assert restored.event.event_id == "telegram:callback:cb-1"
     assert restored.engine_result.actions == [action]
+
+
+def test_telegram_dispatch_journal_round_trips_callback_answer(tmp_path: Path) -> None:
+    from TeeBotus.runtime.actions import AnswerCallbackQuery
+
+    journal = TelegramDispatchJournal(
+        "WirtelprimpfBot",
+        tmp_path,
+        StaticSecretProvider(b"j" * 32),
+    )
+    event = IncomingEvent(
+        event_id="telegram:callback:cb-1",
+        instance="WirtelprimpfBot",
+        channel="telegram",
+        adapter_slot=1,
+        account_id="a" * 128,
+        identity_key=telegram_identity_key(42),
+        chat_id="123",
+        chat_type="private",
+        sender_id="42",
+        text="wp1:token",
+        message_ref="9",
+    )
+    action = AnswerCallbackQuery("cb-1", "Schnurr")
+    journal.create("event-1", event, EngineResult(event.account_id, [action], handled=True))
+
+    restored = journal.load("event-1")
+
+    assert restored is not None
+    assert restored.engine_result.actions == [action]

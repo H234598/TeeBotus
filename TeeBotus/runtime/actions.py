@@ -12,6 +12,12 @@ class MessageButton:
 
 
 @dataclass(frozen=True)
+class AnswerCallbackQuery:
+    callback_query_id: str
+    text: str = ""
+
+
+@dataclass(frozen=True)
 class SendText:
     chat_id: str
     text: str
@@ -149,7 +155,8 @@ class NotifyLinkedIdentity:
 
 
 OutgoingAction = (
-    SendText
+    AnswerCallbackQuery
+    | SendText
     | SendAttachment
     | SendPhoto
     | DeleteTrackedMessages

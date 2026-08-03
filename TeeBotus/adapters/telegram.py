@@ -6,6 +6,7 @@ from typing import Any
 from TeeBotus.runtime.accounts import telegram_identity_key
 from TeeBotus.runtime.action_buttons import text_with_button_fallback
 from TeeBotus.runtime.actions import (
+    AnswerCallbackQuery,
     DelaySeconds,
     DeleteTrackedMessages,
     ExportFile,
@@ -177,7 +178,10 @@ def _find_split_index(text: str, chunk_size: int) -> int:
 def send_telegram_actions(api: Any, actions: list[Any]) -> list[int | None]:
     sent: list[int | None] = []
     for action in actions:
-        if isinstance(action, SendText):
+        if isinstance(action, AnswerCallbackQuery):
+            api.answer_callback_query(action.callback_query_id, action.text)
+            sent.append(None)
+        elif isinstance(action, SendText):
             sent.append(
                 _send_telegram_text(
                     api,

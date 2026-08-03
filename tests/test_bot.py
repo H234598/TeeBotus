@@ -2674,6 +2674,136 @@ class BotTests(unittest.TestCase):
         self.assertEqual(operation_order[:2], ["ack", "engine"])
         self.assertEqual(captured_event_ids, ["telegram:callback:cb-1"])
 
+    def test_wirtelprimpf_callback_ack_is_deferred_only_for_active_feature(self) -> None:
+        from TeeBotus.runtime.actions import AnswerCallbackQuery
+        from TeeBotus.runtime.engine import EngineResult
+
+        class InstructionBox:
+            def get(self):
+                return BotInstructions()
+
+        class ActiveWirtelprimpfFeature:
+            name = "wirtelprimpf"
+
+            def start(self) -> None:
+                return None
+
+            def stop(self) -> None:
+                return None
+
+            def process(self, _event, _account_id):  # noqa: ANN001 - complete runtime feature test double.
+                return None
+
+            def status_lines(self, _account_id: str) -> tuple[str, ...]:
+                return ()
+
+            def telegram_commands(self) -> tuple[tuple[str, str], ...]:
+                return ()
+
+        scenarios = (
+            (
+                "valid active token",
+                "wp1:valid",
+                (ActiveWirtelprimpfFeature(),),
+                (AnswerCallbackQuery("cb-1", "Schnurr"),),
+                [("cb-1", "Schnurr")],
+                ["engine", "ack"],
+            ),
+            (
+                "invalid active token",
+                "wp1:invalid",
+                (ActiveWirtelprimpfFeature(),),
+                (),
+                [("cb-1", "")],
+                ["engine", "ack"],
+            ),
+            (
+                "duplicate matching answers",
+                "wp1:duplicate",
+                (ActiveWirtelprimpfFeature(),),
+                (
+                    AnswerCallbackQuery("cb-1", "Schnurr"),
+                    AnswerCallbackQuery("cb-1", "doppelt"),
+                ),
+                [("cb-1", "Schnurr")],
+                ["engine", "ack"],
+            ),
+            (
+                "mismatched answer id",
+                "wp1:mismatched",
+                (ActiveWirtelprimpfFeature(),),
+                (AnswerCallbackQuery("cb-other", "Schnurr"),),
+                [("cb-1", "")],
+                ["engine", "ack"],
+            ),
+            (
+                "stale token without feature",
+                "wp1:stale",
+                (),
+                (),
+                [("cb-1", "")],
+                ["ack", "engine"],
+            ),
+        )
+
+        for name, callback_data, runtime_features, actions, expected_answers, expected_order in scenarios:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                api = FakeAPI()
+                operation_order: list[str] = []
+                original_answer_callback_query = api.answer_callback_query
+
+                def answer_callback_query(callback_query_id: str, text: str = "") -> None:
+                    operation_order.append("ack")
+                    original_answer_callback_query(callback_query_id, text)
+
+                api.answer_callback_query = answer_callback_query  # type: ignore[method-assign]
+                root = Path(directory)
+                account_store = AccountStore(root / "accounts", "Demo", StaticSecretProvider(b"e" * 32))
+                state_store = RuntimeStateStore(root / "data", instance_name="Demo", secret_provider=StaticSecretProvider(b"e" * 32))
+                message_tracker = MessageTracker(root / "runtime" / "Sent_Message_Refs.json")
+                context = build_telegram_runtime_context(
+                    api=api,
+                    instance_name="Demo",
+                    adapter_slot=1,
+                    instruction_store=InstructionBox(),
+                    account_store=account_store,
+                    state_store=state_store,
+                    message_tracker=message_tracker,
+                    openai_client=None,
+                    working_memory_store=None,
+                    bibliothekar_store=None,
+                    youtube_job_runner=None,
+                    bot_identity=BotIdentity(first_name="Mondbot", username="MondBot"),
+                    runtime_features=runtime_features,
+                )
+
+                def process_result(event):  # noqa: ANN001 - test double mirrors runtime boundary.
+                    operation_order.append("engine")
+                    return EngineResult(event.account_id, list(actions), handled=True)
+
+                context.engine.process_result = process_result  # type: ignore[method-assign]
+
+                handle_update(
+                    api,
+                    {
+                        "callback_query": {
+                            "id": "cb-1",
+                            "from": {"id": 456, "first_name": "Ada"},
+                            "data": callback_data,
+                            "message": {
+                                "message_id": 1,
+                                "chat": {"id": 123, "type": "private"},
+                                "text": "Bitte waehlen",
+                            },
+                        }
+                    },
+                    chat_state=ChatState(),
+                    runtime_context=context,
+                )
+
+                self.assertEqual(api.callback_answers, expected_answers)
+                self.assertEqual(operation_order, expected_order)
+
     def test_handle_update_with_runtime_context_logs_tracking_errors(self) -> None:
         from TeeBotus.runtime.actions import SendText
         from TeeBotus.runtime.engine import EngineResult

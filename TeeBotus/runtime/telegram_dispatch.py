@@ -15,6 +15,7 @@ except ImportError:  # pragma: no cover - fcntl is unavailable on non-POSIX plat
 
 from TeeBotus.runtime.accounts import EncryptedJsonVault, INSTANCE_MAPPING_KEY_PURPOSE, InstanceSecretProvider
 from TeeBotus.runtime.actions import (
+    AnswerCallbackQuery,
     DelaySeconds,
     DeleteTrackedMessages,
     ExportFile,
@@ -44,6 +45,7 @@ _JOURNAL_LOCK = threading.RLock()
 _ACTION_TYPES = {
     action_type.__name__: action_type
     for action_type in (
+        AnswerCallbackQuery,
         DelaySeconds,
         DeleteTrackedMessages,
         ExportFile,
