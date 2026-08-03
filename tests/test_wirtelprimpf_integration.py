@@ -104,6 +104,8 @@ def _fixture_generator_runtime(
     local_root.mkdir(mode=0o700)
     jobs_root = private_root / "jobs"
     jobs_root.mkdir(mode=0o700)
+    archive_root = private_root / "archives"
+    archive = archive_root / "Wirtelprimpf-0001"
     env_file = private_root / "generator.env"
     env_file.write_text(
         "\n".join(
@@ -112,14 +114,13 @@ def _fixture_generator_runtime(
                 f"HOME={home}",
                 f"WIRTELPRIMPF_LOCAL_OUTDIR={local_root}",
                 f"WIRTELPRIMPF_CONTRACT_FIXTURE_ROOT={FIXTURE_ROOT}",
+                f"WIRTELPRIMPF_REPO_PATH={archive}",
             )
         )
         + "\n",
         encoding="utf-8",
     )
     env_file.chmod(0o600)
-    archive_root = private_root / "archives"
-    archive = archive_root / "Wirtelprimpf-0001"
     subprocess.run(
         ["git", "init", "--quiet", str(archive)],
         check=True,
@@ -261,8 +262,12 @@ def _publish_release_fixture(config: WirtelprimpfConfig) -> None:
     tag = "archive-0001-media-0001"
     original_name = f"{stem}--original.png"
     variant_name = f"{stem}--variant.w640.webp"
+    source_path = f"{stem}.png"
     record = {
-        "asset_id": f"archive-0001-{original_sha[:16]}-12345678",
+        "asset_id": (
+            f"archive-0001-{original_sha[:16]}-"
+            f"{hashlib.sha256(source_path.encode()).hexdigest()[:8]}"
+        ),
         "byte_size": int(image["bytes"]),
         "height": 1024,
         "kind": "story",
@@ -274,7 +279,7 @@ def _publish_release_fixture(config: WirtelprimpfConfig) -> None:
         "prompt_path": prompt,
         "release_tag": tag,
         "sha256": original_sha,
-        "source_path": f"{stem}.png",
+        "source_path": source_path,
         "story_part_path": part,
         "variants": [
             {
@@ -301,7 +306,7 @@ def _publish_release_fixture(config: WirtelprimpfConfig) -> None:
                 "schema_version": "1.0.0",
                 "shards": [
                     {
-                        "asset_count": 3,
+                        "asset_count": 2,
                         "index": 1,
                         "open": True,
                         "record_count": 1,

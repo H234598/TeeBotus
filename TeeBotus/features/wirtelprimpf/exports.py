@@ -155,6 +155,13 @@ class StoryExportBuilder:
         if checked.full_story_path is None:
             raise StoryExportError("canonical story file is unavailable")
         data = _read_story(checked.full_story_path, self.story_root, self.max_export_bytes)
+        if (
+            checked.full_story_sha256 is None
+            or checked.full_story_bytes is None
+            or len(data) != checked.full_story_bytes
+            or hashlib.sha256(data).hexdigest() != checked.full_story_sha256
+        ):
+            raise StoryExportError("canonical story changed after catalog selection")
         return ExportArtifact(
             data=data,
             filename=_export_filename(checked, ".md"),

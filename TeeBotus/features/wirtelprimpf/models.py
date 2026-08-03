@@ -666,6 +666,9 @@ class CatalogRecord:
     archive_repository: str | None = None
     asset_name: str | None = None
     original_sha256: str | None = None
+    original_bytes: int | None = None
+    full_story_sha256: str | None = None
+    full_story_bytes: int | None = None
 
 
 
@@ -675,6 +678,8 @@ class StoryVolume:
     title: str
     full_story_path: Path | None
     artifact_count: int
+    full_story_sha256: str | None = None
+    full_story_bytes: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

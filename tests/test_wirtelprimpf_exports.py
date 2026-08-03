@@ -43,7 +43,15 @@ def _volume(root: Path, number: int, *, title: str | None = None) -> StoryVolume
         f"# {title or f'Band {number}'}\n\nKanonischer Inhalt {number}.\n",
         encoding="utf-8",
     )
-    return StoryVolume(number, title or f"Band {number}", story, 2)
+    data = story.read_bytes()
+    return StoryVolume(
+        number,
+        title or f"Band {number}",
+        story,
+        2,
+        sha256(data).hexdigest(),
+        len(data),
+    )
 
 
 def _record(root: Path, index: int, *, generation_id: str | None = None) -> CatalogRecord:
@@ -124,6 +132,25 @@ def test_without_images_uses_canonical_story_markdown(tmp_path: Path) -> None:
     assert artifact.content_type == "text/markdown"
 
 
+def test_full_story_cache_change_is_rejected(tmp_path: Path) -> None:
+    volume = _volume(tmp_path, 1)
+    assert volume.full_story_path is not None
+    original = volume.full_story_path.read_bytes()
+    volume.full_story_path.write_bytes(b"x" * len(original))
+    builder = StoryExportBuilder(tmp_path, _image_reader, _story_reader)
+
+    with pytest.raises(StoryExportError, match="changed"):
+        builder.markdown_export(volume)
+
+
+def test_full_story_without_integrity_metadata_is_rejected(tmp_path: Path) -> None:
+    volume = _volume(tmp_path, 1)
+    builder = StoryExportBuilder(tmp_path, _image_reader, _story_reader)
+
+    with pytest.raises(StoryExportError, match="changed"):
+        builder.markdown_export(replace(volume, full_story_sha256=None))
+
+
 def test_full_story_symlink_must_resolve_inside_allowed_root(tmp_path: Path) -> None:
     story_root = tmp_path / "stories"
     story_root.mkdir()
@@ -143,7 +170,10 @@ def test_full_story_symlink_must_resolve_inside_allowed_root(tmp_path: Path) -> 
     secret_link.symlink_to(secret)
     builder = StoryExportBuilder(story_root, _image_reader, _story_reader)
 
-    safe = builder.markdown_export(StoryVolume(1, "Sicher", inside, 1))
+    safe_data = target.read_bytes()
+    safe = builder.markdown_export(
+        StoryVolume(1, "Sicher", inside, 1, sha256(safe_data).hexdigest(), len(safe_data))
+    )
 
     assert safe.data == b"# Sicher\n"
     with pytest.raises(StoryExportError, match="root"):

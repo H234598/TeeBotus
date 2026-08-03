@@ -45,8 +45,13 @@ def _git(repo: Path, *args: str) -> str:
 def _record(repository: str = "Wirtelprimpf-0001") -> dict[str, object]:
     tag = "archive-0001-media-0001"
     stem = "wirtelprimpf_2026-08-03_12-35-01-000001_story-01"
+    source_path = f"{stem}.png"
+    original_sha = hashlib.sha256(ORIGINAL).hexdigest()
     return {
-        "asset_id": "archive-0001-" + hashlib.sha256(ORIGINAL).hexdigest()[:16] + "-12345678",
+        "asset_id": (
+            f"archive-0001-{original_sha[:16]}-"
+            f"{hashlib.sha256(source_path.encode()).hexdigest()[:8]}"
+        ),
         "byte_size": len(ORIGINAL),
         "height": 1024,
         "kind": "story",
@@ -57,8 +62,8 @@ def _record(repository: str = "Wirtelprimpf-0001") -> dict[str, object]:
         },
         "prompt_path": f"{stem}.txt",
         "release_tag": tag,
-        "sha256": hashlib.sha256(ORIGINAL).hexdigest(),
-        "source_path": f"{stem}.png",
+        "sha256": original_sha,
+        "source_path": source_path,
         "story_part_path": f"{stem}.md",
         "variants": [
             {
@@ -115,7 +120,7 @@ def _archive(tmp_path: Path) -> tuple[Path, dict[str, object]]:
         "schema_version": "1.0.0",
         "shards": [
             {
-                "asset_count": 3,
+                "asset_count": 2,
                 "index": 1,
                 "open": True,
                 "record_count": 1,
@@ -141,6 +146,25 @@ def _archive(tmp_path: Path) -> tuple[Path, dict[str, object]]:
     )
     _git(archive, "update-ref", "refs/remotes/origin/main", "HEAD")
     return archive, record
+
+
+def _publish_manifest(archive: Path, payload: dict[str, object], message: str) -> None:
+    (archive / "media-manifest.json").write_text(json.dumps(payload), encoding="utf-8")
+    _git(archive, "add", "media-manifest.json")
+    _git(
+        archive,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        message,
+    )
+    _git(archive, "update-ref", "refs/remotes/origin/main", "HEAD")
 
 
 def test_release_manifest_rebuild_selects_w640_and_reads_verified_assets(tmp_path: Path) -> None:
@@ -185,6 +209,95 @@ def test_rebuild_reads_remote_tracking_manifest_not_uncommitted_worktree(tmp_pat
     catalog = WirtelprimpfCatalog(archive, tmp_path / "private" / "catalog.sqlite3")
 
     assert catalog.rebuild().indexed == 1
+
+
+def test_duplicate_raw_asset_id_is_rejected_before_database_upsert(tmp_path: Path) -> None:
+    archive, _record_payload = _archive(tmp_path)
+    payload = json.loads(_git(archive, "show", "refs/remotes/origin/main:media-manifest.json"))
+    payload["media"].append(dict(payload["media"][0]))
+    payload["media_count"] = 2
+    payload["shards"][0]["record_count"] = 2
+    payload["shards"][0]["asset_count"] = 4
+    _publish_manifest(archive, payload, "duplicate asset id")
+    catalog = WirtelprimpfCatalog(archive, tmp_path / "private" / "catalog.sqlite3")
+
+    with pytest.raises(CatalogValidationError, match="duplicate media asset_id"):
+        catalog.rebuild()
+
+
+def test_asset_id_must_match_source_path_and_original_hash(tmp_path: Path) -> None:
+    archive, _record_payload = _archive(tmp_path)
+    payload = json.loads(_git(archive, "show", "refs/remotes/origin/main:media-manifest.json"))
+    payload["media"][0]["asset_id"] = "archive-0001-" + "0" * 16 + "-" + "0" * 8
+    _publish_manifest(archive, payload, "invalid asset id")
+    catalog = WirtelprimpfCatalog(archive, tmp_path / "private" / "catalog.sqlite3")
+
+    with pytest.raises(CatalogValidationError, match="derived media asset_id"):
+        catalog.rebuild()
+
+
+def test_record_asset_cannot_reuse_fixed_shard_asset_name(tmp_path: Path) -> None:
+    archive, _record_payload = _archive(tmp_path)
+    payload = json.loads(_git(archive, "show", "refs/remotes/origin/main:media-manifest.json"))
+    tag = payload["shards"][0]["tag"]
+    bundle_name = f"{tag}-originals.zip"
+    payload["media"][0]["original"] = {
+        "asset_name": bundle_name,
+        "url": (
+            f"https://github.com/H234598/Wirtelprimpf-0001/releases/download/"
+            f"{tag}/{bundle_name}"
+        ),
+    }
+    payload["shards"][0].update(
+        {
+            "asset_count": 4,
+            "bundle_asset_name": bundle_name,
+            "bundle_sha256": "a" * 64,
+            "manifest_asset_name": f"{tag}-manifest.json",
+            "manifest_sha256": "b" * 64,
+            "open": False,
+        }
+    )
+    _publish_manifest(archive, payload, "duplicate fixed shard asset")
+    catalog = WirtelprimpfCatalog(archive, tmp_path / "private" / "catalog.sqlite3")
+
+    with pytest.raises(CatalogValidationError, match="duplicate media release asset name"):
+        catalog.rebuild()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("asset_count", 999_999),
+        ("open", "yes"),
+        ("bundle_asset_name", "wrong.zip"),
+    ],
+)
+def test_shard_metadata_must_match_raw_release_assets(
+    tmp_path: Path,
+    field: str,
+    value: object,
+) -> None:
+    archive, _record_payload = _archive(tmp_path)
+    payload = json.loads(_git(archive, "show", "refs/remotes/origin/main:media-manifest.json"))
+    payload["shards"][0][field] = value
+    _publish_manifest(archive, payload, f"invalid shard {field}")
+    catalog = WirtelprimpfCatalog(archive, tmp_path / "private" / "catalog.sqlite3")
+
+    with pytest.raises(CatalogValidationError, match="shard"):
+        catalog.rebuild()
+
+
+@pytest.mark.parametrize("field", ["archive_index", "media_count"])
+def test_manifest_integer_identity_fields_reject_booleans(tmp_path: Path, field: str) -> None:
+    archive, _record_payload = _archive(tmp_path)
+    payload = json.loads(_git(archive, "show", "refs/remotes/origin/main:media-manifest.json"))
+    payload[field] = True
+    _publish_manifest(archive, payload, f"boolean {field}")
+    catalog = WirtelprimpfCatalog(archive, tmp_path / "private" / "catalog.sqlite3")
+
+    with pytest.raises(CatalogValidationError, match="identity or count"):
+        catalog.rebuild()
 
 
 def test_invalid_release_url_never_enters_catalog(tmp_path: Path) -> None:
@@ -271,10 +384,10 @@ def _result(
     *,
     pushed: bool,
     commit_sha: str = "a" * 40,
-    byte_size: int | None = None,
+    artifact_bytes: int | None = None,
 ) -> GeneratorResult:
-    byte_size = record["byte_size"]
-    assert isinstance(byte_size, int)
+    manifest_bytes = record["byte_size"]
+    assert isinstance(manifest_bytes, int)
     return GeneratorResult(
         schema_version=1,
         request_id="11111111-1111-4111-8111-111111111111",
@@ -293,7 +406,7 @@ def _result(
                 local_path="/private/image.png",
                 repo_path=None,
                 sha256=str(record["sha256"]),
-                bytes=byte_size if byte_size is not None else byte_size,
+                bytes=manifest_bytes if artifact_bytes is None else artifact_bytes,
             ),
         ),
         publication=GeneratorPublication(
@@ -327,6 +440,12 @@ def test_only_pushed_result_is_confirmed_by_original_manifest_hash(tmp_path: Pat
     assert confirmed is not None
     assert confirmed.original_sha256 == manifest_record["sha256"]
     assert confirmed.original_bytes == len(ORIGINAL)
+    assert confirmed.full_story_sha256 == hashlib.sha256(FULL).hexdigest()
+    assert confirmed.full_story_bytes == len(FULL)
+
+    volume = pushed_catalog.story_volumes()[0]
+    assert volume.full_story_sha256 == hashlib.sha256(FULL).hexdigest()
+    assert volume.full_story_bytes == len(FULL)
 
 
 def test_pushed_result_requires_exact_remote_revision(tmp_path: Path) -> None:
@@ -348,7 +467,7 @@ def test_pushed_result_requires_exact_original_byte_count(tmp_path: Path) -> Non
                 manifest_record,
                 pushed=True,
                 commit_sha=revision,
-                byte_size=len(ORIGINAL) + 1,
+                artifact_bytes=len(ORIGINAL) + 1,
             )
         )
 

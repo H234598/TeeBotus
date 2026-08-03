@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.11.1 - 2026-08-03
+
+- Pin Wirtelprimpf catalog rebuilds to the published Git revision and verify original byte counts.
+- Bind cached canonical stories to their Git-derived digest and size before export.
+- Reject forged or duplicate media identities and inconsistent release-shard metadata before indexing.
+
 ## 1.11.0 - 2026-08-03
 
 - Integrate the Wirtelprimpf Telegram runtime, contract fixtures, and offline deployment preflight.

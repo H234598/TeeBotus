@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -17,11 +18,28 @@ GENERATOR_REPO_NAME = "Wirtelprimpf-generator"
 GENERATOR_REPO_URL = "https://github.com/H234598/Wirtelprimpf-generator"
 HUB_URL = "https://wirtelprimpf.telacore.org/"
 ARCHIVE_CAPACITY = 50
+STORIES_PER_BOOK = 10
 
 _ENV_PREFIX = "TEEBOTUS_WIRTELPRIMPF_"
 _ENV_SUFFIX = "_WIRTELPRIMPFBOT"
 _GIT_TIMEOUT_SECONDS = 5
 _GIT_OUTPUT_LIMIT_BYTES = 8192
+_COMMIT_RE = re.compile(r"[0-9a-f]{40}\Z")
+_SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
+_ROTATION_PHASES = frozenset(
+    {
+        "ARCHIVE_FINALIZED",
+        "NEXT_REPOSITORY_RESERVED",
+        "REMOTE_CREATED",
+        "LOCAL_CLONE_READY",
+        "RELEASE_AND_PAGES_READY",
+        "DNS_CREATED",
+        "PAGES_DOMAIN_VERIFIED",
+        "CATALOG_UPDATED",
+        "ACTIVE_TARGET_SWITCHED",
+        "ROTATION_COMPLETE",
+    }
+)
 
 
 def _env_key(name: str) -> str:
@@ -163,6 +181,7 @@ class WirtelprimpfConfig:
         active_index = state.get("active_archive_index")
         completed = state.get("completed_volumes")
         current = state.get("current_volume")
+        rotation = state.get("rotation")
         if (
             isinstance(active_index, bool)
             or not isinstance(active_index, int)
@@ -173,8 +192,15 @@ class WirtelprimpfConfig:
             or isinstance(current, bool)
             or not isinstance(current, int)
             or current != completed + 1
-            or state.get("rotation") is not None
-            or active_index != ((current - 1) // ARCHIVE_CAPACITY) + 1
+        ):
+            raise ValueError("invalid Wirtelprimpf platform state")
+        if rotation is None:
+            if active_index != ((current - 1) // ARCHIVE_CAPACITY) + 1:
+                raise ValueError("invalid Wirtelprimpf platform state")
+        elif not _valid_pending_rotation(
+            rotation,
+            active_index=active_index,
+            completed=completed,
         ):
             raise ValueError("invalid Wirtelprimpf platform state")
 
@@ -185,10 +211,15 @@ class WirtelprimpfConfig:
         manifest = _read_json_object(archive / "archive-manifest.json", "archive manifest")
         expected_manifest = {
             "archive_index": active_index,
+            "book_end": (active_index * ARCHIVE_CAPACITY) // STORIES_PER_BOOK,
+            "book_start": (((active_index - 1) * ARCHIVE_CAPACITY) // STORIES_PER_BOOK) + 1,
             "domain": f"wirtelprimpf-{active_index:04d}.telacore.org",
             "repository": repository,
             "schema_version": "1.0.0",
             "status": "active",
+            "stories_per_book": STORIES_PER_BOOK,
+            "story_end": active_index * ARCHIVE_CAPACITY,
+            "story_start": ((active_index - 1) * ARCHIVE_CAPACITY) + 1,
             "volume_end": active_index * ARCHIVE_CAPACITY,
             "volume_start": ((active_index - 1) * ARCHIVE_CAPACITY) + 1,
         }
@@ -197,6 +228,66 @@ class WirtelprimpfConfig:
         if _read_git_json_object(archive, "archive-manifest.json") != expected_manifest:
             raise ValueError("invalid Wirtelprimpf remote archive manifest")
         return archive
+
+
+def _valid_pending_rotation(
+    value: object,
+    *,
+    active_index: int,
+    completed: int,
+) -> bool:
+    keys = {
+        "manifest_sha256",
+        "phase",
+        "remote_id",
+        "source_archive_index",
+        "source_repository",
+        "source_revision",
+        "target_archive_index",
+        "target_branch",
+        "target_domain",
+        "target_repository",
+        "target_revision",
+        "transaction_id",
+        "triggering_volume",
+    }
+    if not isinstance(value, Mapping) or set(value) != keys:
+        return False
+    target_index = active_index + 1
+    transaction_id = value.get("transaction_id")
+    remote_id = value.get("remote_id")
+    source_revision = value.get("source_revision")
+    target_revision = value.get("target_revision")
+    manifest_sha = value.get("manifest_sha256")
+    return (
+        isinstance(transaction_id, str)
+        and 1 <= len(transaction_id) <= 128
+        and value.get("source_archive_index") == active_index
+        and value.get("target_archive_index") == target_index
+        and value.get("source_repository") == f"Wirtelprimpf-{active_index:04d}"
+        and value.get("target_repository") == f"Wirtelprimpf-{target_index:04d}"
+        and value.get("target_domain") == f"wirtelprimpf-{target_index:04d}.telacore.org"
+        and value.get("triggering_volume") == completed
+        and completed > 0
+        and completed % ARCHIVE_CAPACITY == 0
+        and value.get("phase") in _ROTATION_PHASES
+        and value.get("target_branch") == "main"
+        and (
+            remote_id is None
+            or (
+                not isinstance(remote_id, bool)
+                and isinstance(remote_id, int)
+                and remote_id > 0
+            )
+        )
+        and (source_revision is None or _matches(_COMMIT_RE, source_revision))
+        and (target_revision is None or _matches(_COMMIT_RE, target_revision))
+        and (manifest_sha is None or _matches(_SHA256_RE, manifest_sha))
+    )
+
+
+def _matches(pattern: re.Pattern[str], value: object) -> bool:
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
 def _parse_bool(env: Mapping[str, str], name: str, default: bool) -> bool:

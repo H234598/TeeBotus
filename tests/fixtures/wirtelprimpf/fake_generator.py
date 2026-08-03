@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 
 
@@ -48,6 +50,27 @@ def _write_private_json(path: Path, value: dict[str, object]) -> None:
     path.chmod(0o600)
 
 
+def _published_revision() -> str:
+    repository = Path(os.environ["WIRTELPRIMPF_REPO_PATH"])
+    git = shutil.which("git", path=os.defpath)
+    if git is None or not repository.is_absolute():
+        raise ValueError("fixture publication repository is unavailable")
+    completed = subprocess.run(
+        [git, "-C", str(repository), "rev-parse", "--verify", "refs/remotes/origin/main"],
+        check=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env={},
+        shell=False,
+        text=True,
+    )
+    revision = completed.stdout.strip()
+    if len(revision) != 40 or any(character not in "0123456789abcdef" for character in revision):
+        raise ValueError("fixture publication revision is invalid")
+    return revision
+
+
 def _run_contract(request_path: Path, result_path: Path) -> None:
     request = _load_json(request_path)
     operation = request.get("operation")
@@ -67,7 +90,7 @@ def _run_contract(request_path: Path, result_path: Path) -> None:
         raise ValueError("fixture cat mismatch")
     if operation == "story" and request.get("publish") is True:
         result["publication"] = {
-            "commit_sha": "a" * 40,
+            "commit_sha": _published_revision(),
             "push_status": "pushed",
             "repository_updated": True,
         }
