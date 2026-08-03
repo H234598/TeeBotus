@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, TypeVar, cast
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 try:
     import fcntl
@@ -117,6 +118,26 @@ class WirtelprimpfAccountStateStore:
 
         return self.mutate(account_id, reserve)
 
+    def set_timezone(
+        self, account_id: str, timezone_name: str
+    ) -> WirtelprimpfAccountState:
+        try:
+            ZoneInfo(timezone_name)
+        except (TypeError, ValueError, ZoneInfoNotFoundError) as exc:
+            raise WirtelprimpfStateError("wirtelprimpf timezone is unknown") from exc
+
+        def update(
+            state: WirtelprimpfAccountState,
+        ) -> tuple[WirtelprimpfAccountState, WirtelprimpfAccountState]:
+            if state.timezone == timezone_name:
+                return state, state
+            subscription = deepcopy(state.subscription)
+            subscription["version"] = cast(int, subscription["version"]) + 1
+            updated = replace(state, timezone=timezone_name, subscription=subscription)
+            return updated, updated
+
+        return self.mutate(account_id, update)
+
 
 class WirtelprimpfJobStore:
     """Encrypted, process-atomic schema-1 job queue for one bot instance."""
@@ -167,11 +188,17 @@ class WirtelprimpfJobStore:
         job_id: str,
         idempotency_key: str,
         capacity: int,
+        kind: str = "generation",
+        payload: Mapping[str, Any] | None = None,
         now: datetime | None = None,
         admission_lease_seconds: int = 300,
     ) -> JobAdmission:
         validated_id = _validate_admission_token(job_id, "job_id")
         validated_key = _validate_idempotency_key(idempotency_key)
+        validated_kind = _validate_admission_token(kind, "job kind")
+        if payload is not None and not isinstance(payload, Mapping):
+            raise WirtelprimpfJobModelError("job admission payload must be an object")
+        validated_payload = deepcopy(dict(payload or {}))
         if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity < 0:
             raise WirtelprimpfJobModelError("job capacity must be a non-negative integer")
         if (
@@ -222,7 +249,8 @@ class WirtelprimpfJobStore:
             placeholder = WirtelprimpfJob(
                 job_id=validated_id,
                 idempotency_key=validated_key,
-                kind="generation",
+                kind=validated_kind,
+                payload=validated_payload,
                 created_at_utc=timestamp,
                 status="admitting",
                 history=(JobStatusEvent(status="admitting", at_utc=timestamp),),
@@ -283,6 +311,38 @@ class WirtelprimpfJobStore:
             payload["jobs"][validated_id] = cancelled.to_mapping()
             self._write_payload(payload)
             return True
+
+    def cancel_pending_digest_jobs(
+        self, account_id: str, reason: str
+    ) -> tuple[str, ...]:
+        if not isinstance(account_id, str) or not account_id:
+            raise WirtelprimpfJobModelError(
+                "digest account_id must be a non-empty string"
+            )
+        safe_reason = _safe_reason(reason)
+        with self._operation_lock():
+            payload = self._read_payload()
+            jobs = self._jobs_from_payload(payload)
+            cancelled_ids: list[str] = []
+            for current in sorted(jobs.values(), key=lambda job: job.sequence):
+                if (
+                    current.kind != "digest"
+                    or current.payload.get("account_id") != account_id
+                    or current.status not in {"admitting", "queued", "retry_wait"}
+                ):
+                    continue
+                cancelled = _transition(
+                    current,
+                    "cancelled",
+                    reason=safe_reason,
+                    allowed_from=frozenset({"admitting", "queued", "retry_wait"}),
+                    available_at_utc=None,
+                )
+                payload["jobs"][current.job_id] = cancelled.to_mapping()
+                cancelled_ids.append(current.job_id)
+            if cancelled_ids:
+                self._write_payload(payload)
+            return tuple(cancelled_ids)
 
     def claim_next(
         self,

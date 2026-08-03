@@ -209,6 +209,15 @@ def _purrs(result: object) -> list[SendText]:
     return [action for action in _texts(result) if "schnurr" in action.text.casefold()]
 
 
+def _notification_token(result: object, label: str) -> str:
+    return next(
+        button.text
+        for action in _texts(result)
+        for button in action.buttons
+        if button.label == label
+    )
+
+
 def _petting_questions(result: object) -> list[SendText]:
     return [action for action in _texts(result) if "kraul" in action.text.casefold()]
 
@@ -576,7 +585,201 @@ def test_valid_mutating_input_gets_exactly_one_purr_and_cancel_clears_dialog(tmp
     assert harness.account_state.read(harness.account_id).pending_dialog is None
 
 
-def test_callback_navigation_acks_schnurr_without_duplicate_chat_purr(tmp_path: Path) -> None:
+def test_notifications_activation_persists_restart_safe_local_time(
+    tmp_path: Path,
+) -> None:
+    harness = _harness(tmp_path)
+
+    menu = harness.feature.process(_event("/benachrichtigungen"), harness.account_id)
+    assert menu is not None
+    assert [button.label for button in _texts(menu)[-1].buttons] == [
+        "Aktivieren",
+        "Ändern",
+        "Status",
+        "Deaktivieren",
+    ]
+    activate = _notification_token(menu, "Aktivieren")
+    prompt = harness.feature.process(
+        _event(activate, callback_query_id="cb-activate"),
+        harness.account_id,
+    )
+
+    assert prompt is not None
+    assert "HH:MM" in _texts(prompt)[0].text
+    assert "Europe/Berlin" in _texts(prompt)[0].text
+    assert harness.account_state.read(harness.account_id).pending_dialog == {
+        "kind": "digest_time",
+        "chat_id": "123",
+        "expires_at_utc": (NOW + timedelta(minutes=15)).isoformat(),
+        "mode": "activate",
+        "subscription_version": 1,
+    }
+
+    confirmed = harness.feature.process(_event("08:30"), harness.account_id)
+
+    assert confirmed is not None
+    assert len(_purrs(confirmed)) == 1
+    assert "08:30" in _texts(confirmed)[0].text
+    persisted = WirtelprimpfAccountStateStore(harness.context.account_store).read(
+        harness.account_id
+    )
+    assert persisted.pending_dialog is None
+    assert persisted.subscription["enabled"] is True
+    assert persisted.subscription["local_time"] == "08:30"
+    assert persisted.subscription["version"] == 2
+
+
+def test_notifications_invalid_time_keeps_dialog_without_purr(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    menu = harness.feature.process(_event("/benachrichtigungen"), harness.account_id)
+    assert menu is not None
+    activate = _notification_token(menu, "Aktivieren")
+    assert (
+        harness.feature.process(
+            _event(activate, callback_query_id="cb-activate"),
+            harness.account_id,
+        )
+        is not None
+    )
+
+    invalid = harness.feature.process(_event("8:7"), harness.account_id)
+
+    assert invalid is not None
+    assert "HH:MM" in _texts(invalid)[0].text
+    assert _purrs(invalid) == []
+    assert harness.account_state.read(harness.account_id).pending_dialog is not None
+
+
+def test_notifications_status_and_deactivation_cancel_only_future_digest_jobs(
+    tmp_path: Path,
+) -> None:
+    harness = _harness(tmp_path)
+    harness.account_state.mutate(
+        harness.account_id,
+        lambda state: (
+            replace(
+                state,
+                subscription={
+                    **state.subscription,
+                    "enabled": True,
+                    "local_time": "07:15",
+                    "version": 4,
+                },
+            ),
+            None,
+        ),
+    )
+    for job_id in ("digest-future", "digest-running"):
+        job = feature_module.WirtelprimpfJob(
+            job_id=job_id,
+            idempotency_key=job_id,
+            kind="digest",
+            due_at_utc=NOW.isoformat(),
+            payload={"account_id": harness.account_id},
+        )
+        admission = harness.job_store.try_admit(
+            job_id=job.job_id,
+            idempotency_key=job.idempotency_key,
+            capacity=8,
+        )
+        assert admission.status == "admitted"
+        harness.job_store.finalize_admission(job)
+    admitting = harness.job_store.try_admit(
+        job_id="digest-admitting",
+        idempotency_key="digest-admitting",
+        capacity=8,
+        kind="digest",
+        payload={"account_id": harness.account_id, "subscription_version": 4},
+    )
+    assert admitting.status == "admitted"
+    assert (
+        harness.job_store.claim_next(
+            worker_id="worker-1",
+            now=NOW,
+            lease_seconds=60,
+        )
+        is not None
+    )
+
+    menu = harness.feature.process(_event("/benachrichtigungen"), harness.account_id)
+    assert menu is not None
+    status = harness.feature.process(
+        _event(_notification_token(menu, "Status"), callback_query_id="cb-status"),
+        harness.account_id,
+    )
+    assert status is not None
+    status_text = "\n".join(action.text for action in _texts(status))
+    assert "07:15" in status_text
+    assert "Europe/Berlin" in status_text
+    assert "Nächster Termin" in status_text
+
+    fresh_menu = harness.feature.process(
+        _event("/benachrichtigungen"), harness.account_id
+    )
+    assert fresh_menu is not None
+    disabled = harness.feature.process(
+        _event(
+            _notification_token(fresh_menu, "Deaktivieren"),
+            callback_query_id="cb-disable",
+        ),
+        harness.account_id,
+    )
+
+    assert disabled is not None
+    subscription = harness.account_state.read(harness.account_id).subscription
+    assert subscription["enabled"] is False
+    assert subscription["version"] == 5
+    statuses = {job.job_id: job.status for job in harness.job_store.list_jobs()}
+    assert sorted(statuses.values()) == ["cancelled", "cancelled", "running"]
+
+
+def test_timezone_change_increments_subscription_version(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+
+    updated = harness.account_state.set_timezone(harness.account_id, "UTC")
+
+    assert updated.timezone == "UTC"
+    assert updated.subscription["version"] == 2
+
+
+def test_stale_notification_mutation_token_cannot_disable_newer_subscription(
+    tmp_path: Path,
+) -> None:
+    harness = _harness(tmp_path)
+    menu = harness.feature.process(_event("/benachrichtigungen"), harness.account_id)
+    assert menu is not None
+    stale_disable = _notification_token(menu, "Deaktivieren")
+    harness.account_state.mutate(
+        harness.account_id,
+        lambda state: (
+            replace(
+                state,
+                subscription={
+                    **state.subscription,
+                    "enabled": True,
+                    "local_time": "09:00",
+                    "version": 2,
+                },
+            ),
+            None,
+        ),
+    )
+
+    result = harness.feature.process(
+        _event(stale_disable, callback_query_id="cb-stale-disable"),
+        harness.account_id,
+    )
+
+    assert result is not None
+    assert EXPIRED_SELECTION_TEXT in "\n".join(action.text for action in _texts(result))
+    subscription = harness.account_state.read(harness.account_id).subscription
+    assert subscription["enabled"] is True
+    assert subscription["version"] == 2
+
+
+def test_callback_navigation_acks_schnurr_without_duplicate_chat_purr(
+    tmp_path: Path,
+) -> None:
     harness = _harness(tmp_path)
     menu = harness.feature.process(_event("/menu"), harness.account_id)
     assert menu is not None

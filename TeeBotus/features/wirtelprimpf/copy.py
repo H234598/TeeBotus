@@ -6,6 +6,13 @@ START_TEXT = (
 MENU_TEXT = "Miau. Wähle im Menü aus, was ich für dich tun soll."
 IMAGE_MENU_TEXT = "Miau. Die Bildauswahl ist geöffnet."
 NOTIFICATIONS_MENU_TEXT = "Hier verwaltest du deine Benachrichtigungen."
+NOTIFICATIONS_TIME_PROMPT = (
+    "Sende die tägliche Uhrzeit als HH:MM. Zeitzone: {timezone}. "
+    "Mit /cancel brichst du ab."
+)
+NOTIFICATIONS_INVALID_TIME_TEXT = (
+    "Miau. Uhrzeit ungültig. Bitte exakt als HH:MM senden."
+)
 STORY_MENU_TEXT = "Miau. Die Story-Auswahl ist geöffnet."
 RANDOM_MENU_TEXT = "Miau. Die Auswahl für ein zufälliges Bild ist geöffnet."
 RANDOM_EMPTY_TEXT = "Miau. Im Archiv ist noch kein zufälliges Bild verfügbar."

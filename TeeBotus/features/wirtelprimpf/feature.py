@@ -7,10 +7,11 @@ import re
 import unicodedata
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 from random import SystemRandom
+from zoneinfo import ZoneInfo
 
 from TeeBotus.adapters.telegram import telegram_update_callback_query_id
 from TeeBotus.features.base import FeatureContext, FeatureResult
@@ -26,7 +27,9 @@ from TeeBotus.features.wirtelprimpf.copy import (
     HELP_TEXT,
     MENU_TEXT,
     NO_DIALOG_TEXT,
+    NOTIFICATIONS_INVALID_TIME_TEXT,
     NOTIFICATIONS_MENU_TEXT,
+    NOTIFICATIONS_TIME_PROMPT,
     PETTING_QUESTION_TEXT,
     PRIVATE_ONLY_TEXT,
     PURR_TEXT,
@@ -43,7 +46,16 @@ from TeeBotus.features.wirtelprimpf.copy import (
 from TeeBotus.features.wirtelprimpf.generator_client import WirtelprimpfGeneratorClient
 from TeeBotus.features.wirtelprimpf.models import GeneratorRequest, WirtelprimpfAccountState, WirtelprimpfJob
 from TeeBotus.features.wirtelprimpf.quota import StoryQuotaService
-from TeeBotus.features.wirtelprimpf.state import WirtelprimpfAccountStateStore, WirtelprimpfJobStore
+from TeeBotus.features.wirtelprimpf.scheduling import (
+    DigestSubscription,
+    SchedulingError,
+    next_subscription_run,
+    parse_local_time,
+)
+from TeeBotus.features.wirtelprimpf.state import (
+    WirtelprimpfAccountStateStore,
+    WirtelprimpfJobStore,
+)
 from TeeBotus.features.wirtelprimpf.worker import WirtelprimpfJobRunner
 from TeeBotus.runtime.actions import AnswerCallbackQuery, MessageButton, SendPhoto, SendText
 from TeeBotus.runtime.events import IncomingEvent
@@ -71,6 +83,14 @@ _MENU_ACTION_COMMANDS = {
     "menu.secret_agent": "geheimagent",
     "menu.help": "help",
 }
+_NOTIFICATION_ACTIONS = frozenset(
+    {
+        "notifications.activate",
+        "notifications.change",
+        "notifications.status",
+        "notifications.disable",
+    }
+)
 _PRIVATE_COMMANDS = frozenset(
     {
         "start",
@@ -153,7 +173,15 @@ class WirtelprimpfFeature:
         if repository_intent(event.text):
             return FeatureResult(tuple(self._repo_actions(event.chat_id)))
         command = _command_name(event.text)
-        if command is None or command not in {name for name, _description in _TELEGRAM_COMMANDS}:
+        if command is None:
+            if event.chat_type == "private":
+                dialog_result = self._process_dialog_input(
+                    event, account_id, _aware_utc(self._clock())
+                )
+                if dialog_result is not None:
+                    return dialog_result
+            return None
+        if command not in {name for name, _description in _TELEGRAM_COMMANDS}:
             return None
         if event.chat_type != "private" and command in _PRIVATE_COMMANDS:
             return FeatureResult((SendText(event.chat_id, PRIVATE_ONLY_TEXT),))
@@ -187,14 +215,27 @@ class WirtelprimpfFeature:
             callback_data=event.text,
             now=now,
         )
-        command = _MENU_ACTION_COMMANDS.get(resolution.action or "") if resolution.status == "resolved" else None
-        if command is None:
+        action = resolution.action or "" if resolution.status == "resolved" else ""
+        command = _MENU_ACTION_COMMANDS.get(action)
+        if command is None and action not in _NOTIFICATION_ACTIONS:
             return FeatureResult(
                 (
                     AnswerCallbackQuery(callback_query_id),
                     SendText(event.chat_id, EXPIRED_SELECTION_TEXT),
                 )
             )
+        if action in _NOTIFICATION_ACTIONS:
+            actions = self._notification_callback_actions(
+                action,
+                event,
+                account_id,
+                now,
+                _subscription_version(resolution.payload),
+            )
+            return FeatureResult(
+                (AnswerCallbackQuery(callback_query_id, "Schnurr"), *actions)
+            )
+        assert command is not None
         actions, petting_eligible = self._command_actions(
             command,
             event,
@@ -224,7 +265,7 @@ class WirtelprimpfFeature:
         if command == "bild":
             return self._admit_story_image(event, account_id, now), False
         if command == "benachrichtigungen":
-            actions = [SendText(event.chat_id, NOTIFICATIONS_MENU_TEXT)]
+            actions = [self._notifications_action(event.chat_id, account_id, now)]
             if not callback_navigation:
                 actions.insert(0, SendText(event.chat_id, PURR_TEXT))
             return actions, True
@@ -244,6 +285,204 @@ class WirtelprimpfFeature:
                 return [SendText(event.chat_id, NO_DIALOG_TEXT)], False
             return [SendText(event.chat_id, f"{PURR_TEXT} Dialog abgebrochen.")], True
         raise ValueError(f"unsupported Wirtelprimpf command: {command}")
+
+    def _notifications_action(
+        self,
+        chat_id: str,
+        account_id: str,
+        now: datetime,
+    ) -> SendText:
+        subscription_version = int(
+            self.account_state.read(account_id).subscription["version"]
+        )
+
+        def token(label: str, action: str) -> MessageButton:
+            return MessageButton(
+                label,
+                self.callback_tokens.issue(
+                    account_id=account_id,
+                    chat_id=chat_id,
+                    action=action,
+                    payload={"subscription_version": subscription_version},
+                    expires_at=now + _MENU_TOKEN_TTL,
+                    consume_once=True,
+                ),
+            )
+
+        return SendText(
+            chat_id,
+            NOTIFICATIONS_MENU_TEXT,
+            buttons=(
+                token("Aktivieren", "notifications.activate"),
+                token("Ändern", "notifications.change"),
+                token("Status", "notifications.status"),
+                token("Deaktivieren", "notifications.disable"),
+            ),
+        )
+
+    def _notification_callback_actions(
+        self,
+        action: str,
+        event: IncomingEvent,
+        account_id: str,
+        now: datetime,
+        expected_version: int | None,
+    ) -> list[Any]:
+        if action in {"notifications.activate", "notifications.change"}:
+            if expected_version is None:
+                return [SendText(event.chat_id, EXPIRED_SELECTION_TEXT)]
+            mode = action.rsplit(".", maxsplit=1)[1]
+
+            def open_dialog(
+                state: WirtelprimpfAccountState,
+            ) -> tuple[
+                WirtelprimpfAccountState,
+                WirtelprimpfAccountState | None,
+            ]:
+                if state.subscription["version"] != expected_version:
+                    return state, None
+                updated = replace(
+                    state,
+                    pending_dialog={
+                        "kind": "digest_time",
+                        "chat_id": event.chat_id,
+                        "expires_at_utc": (now + _MENU_TOKEN_TTL).isoformat(),
+                        "mode": mode,
+                        "subscription_version": expected_version,
+                    },
+                )
+                return updated, updated
+
+            state = self.account_state.mutate(account_id, open_dialog)
+            if state is None:
+                return [SendText(event.chat_id, EXPIRED_SELECTION_TEXT)]
+            return [
+                SendText(
+                    event.chat_id,
+                    NOTIFICATIONS_TIME_PROMPT.format(timezone=state.timezone),
+                )
+            ]
+        if action == "notifications.status":
+            state = self.account_state.read(account_id)
+            subscription = _digest_subscription(state)
+            status = "aktiv" if subscription.enabled else "deaktiviert"
+            next_run = "—"
+            if subscription.enabled and subscription.paused_reason is None:
+                next_run = (
+                    next_subscription_run(subscription, now)
+                    .astimezone(ZoneInfo(state.timezone))
+                    .strftime("%Y-%m-%d %H:%M %Z")
+                )
+            paused = subscription.paused_reason or "nein"
+            return [
+                SendText(
+                    event.chat_id,
+                    "\n".join(
+                        (
+                            f"Status: {status}",
+                            f"Uhrzeit: {state.subscription['local_time']}",
+                            f"Zeitzone: {state.timezone}",
+                            f"Nächster Termin: {next_run}",
+                            f"Pausiert: {paused}",
+                        )
+                    ),
+                )
+            ]
+        if action == "notifications.disable":
+            if expected_version is None:
+                return [SendText(event.chat_id, EXPIRED_SELECTION_TEXT)]
+
+            def disable(
+                state: WirtelprimpfAccountState,
+            ) -> tuple[WirtelprimpfAccountState, bool]:
+                if state.subscription["version"] != expected_version:
+                    return state, False
+                subscription = dict(state.subscription)
+                subscription.update(
+                    enabled=False,
+                    paused_reason=None,
+                    version=int(subscription["version"]) + 1,
+                )
+                return replace(
+                    state, subscription=subscription, pending_dialog=None
+                ), True
+
+            if not self.account_state.mutate(account_id, disable):
+                return [SendText(event.chat_id, EXPIRED_SELECTION_TEXT)]
+            cancel = getattr(self.job_store, "cancel_pending_digest_jobs", None)
+            if callable(cancel):
+                cancel(account_id, "digest subscription disabled")
+            return [SendText(event.chat_id, "Benachrichtigungen deaktiviert.")]
+        raise ValueError(f"unsupported notification action: {action}")
+
+    def _process_dialog_input(
+        self,
+        event: IncomingEvent,
+        account_id: str,
+        now: datetime,
+    ) -> FeatureResult | None:
+        state = self.account_state.read(account_id)
+        pending = state.pending_dialog
+        if not isinstance(pending, dict) or pending.get("kind") != "digest_time":
+            return None
+        try:
+            expires_at = datetime.fromisoformat(str(pending.get("expires_at_utc")))
+            expires_at = _aware_utc(expires_at)
+        except (TypeError, ValueError):
+            self.account_state.mutate(
+                account_id, lambda current: _clear_dialog(current, pending)
+            )
+            return None
+        if pending.get("chat_id") != event.chat_id or expires_at <= now:
+            if expires_at <= now:
+                self.account_state.mutate(
+                    account_id, lambda current: _clear_dialog(current, pending)
+                )
+            return None
+        try:
+            local_time = parse_local_time(event.text.strip())
+        except SchedulingError:
+            return FeatureResult(
+                (SendText(event.chat_id, NOTIFICATIONS_INVALID_TIME_TEXT),)
+            )
+        canonical = local_time.strftime("%H:%M")
+
+        def persist(
+            current: WirtelprimpfAccountState,
+        ) -> tuple[WirtelprimpfAccountState, bool]:
+            if current.pending_dialog != pending:
+                return current, False
+            if current.subscription["version"] != pending.get(
+                "subscription_version"
+            ):
+                return replace(current, pending_dialog=None), False
+            subscription = dict(current.subscription)
+            subscription.update(
+                enabled=True,
+                local_time=canonical,
+                paused_reason=None,
+                version=int(subscription["version"]) + 1,
+            )
+            return replace(
+                current, subscription=subscription, pending_dialog=None
+            ), True
+
+        if not self.account_state.mutate(account_id, persist):
+            return FeatureResult((SendText(event.chat_id, EXPIRED_SELECTION_TEXT),))
+        updated = self.account_state.read(account_id)
+        next_run = (
+            next_subscription_run(_digest_subscription(updated), now)
+            .astimezone(ZoneInfo(updated.timezone))
+            .strftime("%Y-%m-%d %H:%M %Z")
+        )
+        return FeatureResult(
+            (
+                SendText(
+                    event.chat_id,
+                    f"{PURR_TEXT} Tägliches Bild um {canonical}. Nächster Termin: {next_run}.",
+                ),
+            )
+        )
 
     def _admit_story_image(
         self,
@@ -513,6 +752,42 @@ def _cancel_pending_dialog(state: WirtelprimpfAccountState) -> tuple[Wirtelprimp
     if state.pending_dialog is None:
         return state, False
     return replace(state, pending_dialog=None), True
+
+
+def _clear_dialog(
+    state: WirtelprimpfAccountState,
+    expected: dict[str, Any],
+) -> tuple[WirtelprimpfAccountState, bool]:
+    if state.pending_dialog != expected:
+        return state, False
+    return replace(state, pending_dialog=None), True
+
+
+def _digest_subscription(state: WirtelprimpfAccountState) -> DigestSubscription:
+    completed_raw = state.subscription.get("last_completed_local_date")
+    return DigestSubscription(
+        enabled=bool(state.subscription["enabled"]),
+        local_time=parse_local_time(str(state.subscription["local_time"])),
+        timezone_name=state.timezone,
+        last_completed_local_date=(
+            None if completed_raw is None else date.fromisoformat(str(completed_raw))
+        ),
+        paused_reason=(
+            None
+            if state.subscription.get("paused_reason") is None
+            else str(state.subscription["paused_reason"])
+        ),
+        version=int(state.subscription["version"]),
+    )
+
+
+def _subscription_version(payload: object) -> int | None:
+    if not isinstance(payload, dict):
+        return None
+    version = payload.get("subscription_version")
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        return None
+    return version
 
 
 def _aware_utc(value: datetime) -> datetime:
