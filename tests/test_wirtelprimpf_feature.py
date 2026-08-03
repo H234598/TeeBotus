@@ -1,0 +1,671 @@
+from __future__ import annotations
+
+import json
+import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Callable
+
+import pytest
+
+from TeeBotus.adapters.telegram import _telegram_reply_markup
+from TeeBotus.features.base import FeatureContext
+from TeeBotus.features.wirtelprimpf import feature as feature_module
+from TeeBotus.features.wirtelprimpf.callbacks import CallbackTokenStore
+from TeeBotus.features.wirtelprimpf.config import GENERATOR_REPO_URL, HUB_URL, WirtelprimpfConfig
+from TeeBotus.features.wirtelprimpf.copy import EXPIRED_SELECTION_TEXT, HELP_TEXT, WEBSITE_MISSING_TEXT
+from TeeBotus.features.wirtelprimpf.feature import WirtelprimpfFeature, build_wirtelprimpf_feature
+from TeeBotus.features.wirtelprimpf.state import WirtelprimpfAccountStateStore
+from TeeBotus.runtime.accounts import AccountStore, StaticSecretProvider, telegram_identity_key
+from TeeBotus.runtime.actions import AnswerCallbackQuery, SendText
+from TeeBotus.runtime.events import IncomingEvent
+from TeeBotus.runtime.message_tracking import MessageTracker
+from TeeBotus.runtime.state import RuntimeStateStore
+
+
+NOW = datetime(2026, 8, 3, 12, 0, tzinfo=timezone.utc)
+MENU_LABELS = (
+    "🎨 Erzeuge ein neues Bild",
+    "🔔 Benachrichtige mich automatisch",
+    "📚 Gesamte Story ausgeben",
+    "🎲 Zufälliges Bild",
+    "🕵️ Geheimagent",
+    "🐙 Zeige Repo",
+    "🌐 Zeige Webseite",
+    "❓ Hilfe",
+)
+
+
+@dataclass
+class MutableClock:
+    current: datetime = NOW
+
+    def __call__(self) -> datetime:
+        return self.current
+
+
+class RecordingCatalog:
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
+
+    def rebuild(self) -> object:
+        self.events.append("catalog:rebuild")
+        return object()
+
+
+class RecordingRunner:
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
+
+    def start(self) -> None:
+        self.events.append("runner:start")
+
+    def stop(self, timeout_seconds: float = 10.0) -> None:
+        self.events.append("runner:stop")
+
+
+@dataclass
+class FeatureHarness:
+    feature: WirtelprimpfFeature
+    context: FeatureContext
+    account_state: WirtelprimpfAccountStateStore
+    callback_tokens: CallbackTokenStore
+    account_id: str
+    clock: MutableClock
+    lifecycle: list[str]
+
+
+def _harness(
+    root: Path,
+    *,
+    rng: Callable[[], float] = lambda: 0.99,
+    website_url: str | None = HUB_URL,
+) -> FeatureHarness:
+    instance_dir = root / "WirtelprimpfBot"
+    data_dir = instance_dir / "data"
+    (data_dir / "runtime").mkdir(parents=True)
+    account_store = AccountStore(
+        data_dir / "accounts",
+        "WirtelprimpfBot",
+        StaticSecretProvider(b"f" * 32),
+    )
+    state_store = RuntimeStateStore(
+        data_dir,
+        instance_name="WirtelprimpfBot",
+        secret_provider=account_store.secret_provider,
+    )
+    message_tracker = MessageTracker(data_dir / "runtime" / "Sent_Message_Refs.json")
+    context = FeatureContext(
+        instance_name="WirtelprimpfBot",
+        channel="telegram",
+        adapter_slot=1,
+        instance_dir=instance_dir,
+        account_store=account_store,
+        state_store=state_store,
+        api=object(),
+        message_tracker=message_tracker,
+    )
+    account_id = account_store.resolve_or_create_account(telegram_identity_key(42))
+    account_state = WirtelprimpfAccountStateStore(account_store)
+    clock = MutableClock()
+    callback_tokens = CallbackTokenStore(account_state, clock=clock)
+    lifecycle: list[str] = []
+    feature = WirtelprimpfFeature(
+        context=context,
+        config=WirtelprimpfConfig(
+            enabled=True,
+            repo_url=GENERATOR_REPO_URL,
+            website_url=website_url,
+            petting_probability=0.05,
+            petting_cooldown_days=7,
+        ),
+        account_state=account_state,
+        callback_tokens=callback_tokens,
+        job_store=object(),
+        catalog=RecordingCatalog(lifecycle),
+        job_runner=RecordingRunner(lifecycle),
+        clock=clock,
+        rng=rng,
+    )
+    return FeatureHarness(
+        feature=feature,
+        context=context,
+        account_state=account_state,
+        callback_tokens=callback_tokens,
+        account_id=account_id,
+        clock=clock,
+        lifecycle=lifecycle,
+    )
+
+
+def _event(
+    text: str,
+    *,
+    chat_type: str = "private",
+    chat_id: str = "123",
+    channel: str = "telegram",
+    callback_query_id: str = "",
+    event_id: str = "telegram:1",
+) -> IncomingEvent:
+    raw = None
+    if callback_query_id:
+        raw = {"callback_query": {"id": callback_query_id}}
+    return IncomingEvent(
+        event_id=event_id,
+        instance="WirtelprimpfBot",
+        channel=channel,  # type: ignore[arg-type]
+        adapter_slot=1,
+        identity_key=telegram_identity_key(42),
+        chat_id=chat_id,
+        chat_type=chat_type,  # type: ignore[arg-type]
+        sender_id="42",
+        sender_name="Ada",
+        text=text,
+        message_ref="7",
+        raw=raw,
+    )
+
+
+def _texts(result: object) -> list[SendText]:
+    actions = getattr(result, "actions", ())
+    return [action for action in actions if isinstance(action, SendText)]
+
+
+def _purrs(result: object) -> list[SendText]:
+    return [action for action in _texts(result) if "schnurr" in action.text.casefold()]
+
+
+def _petting_questions(result: object) -> list[SendText]:
+    return [action for action in _texts(result) if "kraul" in action.text.casefold()]
+
+
+def test_start_begins_with_miau_and_main_menu_has_ordered_safe_buttons(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+
+    start = harness.feature.process(_event("/start"), harness.account_id)
+    menu = harness.feature.process(_event("/menu"), harness.account_id)
+
+    assert start is not None
+    assert menu is not None
+    start_action = _texts(start)[0]
+    menu_action = _texts(menu)[0]
+    assert start_action.text.startswith("Miau")
+    assert tuple(button.label for button in start_action.buttons) == MENU_LABELS
+    assert tuple(button.label for button in menu_action.buttons) == MENU_LABELS
+    markup = json.loads(_telegram_reply_markup(start_action.buttons))
+    assert all(1 <= len(row) <= 2 for row in markup["inline_keyboard"])
+    assert start_action.buttons[5].url == GENERATOR_REPO_URL
+    assert start_action.buttons[6].url == HUB_URL
+    for index in (0, 1, 2, 3, 4, 7):
+        button = start_action.buttons[index]
+        assert not button.url
+        assert re.fullmatch(r"wp1:[A-Za-z0-9_-]{22}", button.text)
+
+
+def test_main_menu_omits_website_button_when_url_is_not_configured(tmp_path: Path) -> None:
+    harness = _harness(tmp_path, website_url=None)
+
+    result = harness.feature.process(_event("/menu"), harness.account_id)
+
+    assert result is not None
+    labels = tuple(button.label for button in _texts(result)[0].buttons)
+    assert labels == tuple(label for label in MENU_LABELS if label != "🌐 Zeige Webseite")
+
+
+def test_each_action_button_resolves_to_its_own_allowlisted_action(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    result = harness.feature.process(_event("/menu"), harness.account_id)
+    assert result is not None
+    buttons = _texts(result)[0].buttons
+    expected_actions = {
+        "🎨 Erzeuge ein neues Bild": "menu.image",
+        "🔔 Benachrichtige mich automatisch": "menu.notifications",
+        "📚 Gesamte Story ausgeben": "menu.story",
+        "🎲 Zufälliges Bild": "menu.random",
+        "🕵️ Geheimagent": "menu.secret_agent",
+        "❓ Hilfe": "menu.help",
+    }
+
+    resolved_actions = {
+        button.label: harness.callback_tokens.resolve_and_maybe_consume(
+            account_id=harness.account_id,
+            chat_id="123",
+            callback_data=button.text,
+            now=NOW,
+        ).action
+        for button in buttons
+        if button.label in expected_actions
+    }
+
+    assert resolved_actions == expected_actions
+
+
+@pytest.mark.parametrize(
+    ("command", "needle"),
+    [
+        ("/start", "Wirtelprimpf"),
+        ("/menu", "Menü"),
+        ("/help", "Datenschutz"),
+        ("/bild", "Bild"),
+        ("/benachrichtigungen", "Benachrichtig"),
+        ("/story", "Story"),
+        ("/zufall", "zufäll"),
+        ("/geheimagent", "Geheimagent"),
+        ("/repo", "Repo"),
+        ("/webseite", "Webseite"),
+        ("/cancel", "Dialog"),
+        ("/menu@WirtelprimpfBot", "Menü"),
+    ],
+)
+def test_supported_commands_reach_their_domain_route(tmp_path: Path, command: str, needle: str) -> None:
+    harness = _harness(tmp_path)
+
+    result = harness.feature.process(_event(command), harness.account_id)
+
+    assert result is not None
+    assert needle.casefold() in "\n".join(action.text for action in _texts(result)).casefold()
+
+
+def test_help_is_full_copy_without_success_purr(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+
+    result = harness.feature.process(_event("/help"), harness.account_id)
+
+    assert result is not None
+    assert _texts(result)[0].text == HELP_TEXT
+    assert "sechs Storybilder" in HELP_TEXT
+    assert "verschlüsselten Account-State" in HELP_TEXT
+    assert _purrs(result) == []
+
+
+def test_help_repo_and_missing_website_never_ask_for_petting(tmp_path: Path) -> None:
+    harness = _harness(tmp_path, rng=lambda: 0.0, website_url=None)
+
+    help_result = harness.feature.process(_event("/help"), harness.account_id)
+    repo_result = harness.feature.process(_event("/repo"), harness.account_id)
+    website_result = harness.feature.process(_event("/webseite"), harness.account_id)
+
+    assert website_result is not None
+    assert [action.text for action in _texts(website_result)] == [WEBSITE_MISSING_TEXT]
+    for result in (help_result, repo_result, website_result):
+        assert _purrs(result) == []
+        assert _petting_questions(result) == []
+
+
+def test_unknown_input_and_non_telegram_events_are_not_claimed(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+
+    assert harness.feature.process(_event("/unbekannt"), harness.account_id) is None
+    assert harness.feature.process(_event("freie Nachricht"), harness.account_id) is None
+    assert harness.feature.process(_event("/menu", channel="signal"), harness.account_id) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "/start",
+        "/menu",
+        "/bild",
+        "/benachrichtigungen",
+        "/story",
+        "/zufall",
+        "/geheimagent",
+        "/webseite",
+        "/cancel",
+    ],
+)
+def test_private_commands_reject_group_use_without_success_purr(tmp_path: Path, command: str) -> None:
+    harness = _harness(tmp_path)
+
+    result = harness.feature.process(_event(command, chat_type="group", chat_id="-100"), harness.account_id)
+
+    assert result is not None
+    assert [action.text for action in _texts(result)] == ["Bitte privat."]
+    assert _purrs(result) == []
+
+
+def test_help_and_repo_remain_available_in_groups(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+
+    help_result = harness.feature.process(_event("/help", chat_type="group", chat_id="-100"), harness.account_id)
+    repo_result = harness.feature.process(_event("/repo", chat_type="group", chat_id="-100"), harness.account_id)
+
+    assert help_result is not None
+    assert repo_result is not None
+    assert _texts(help_result)[0].text == HELP_TEXT
+    repo_action = _texts(repo_result)[0]
+    assert repo_action.buttons[0].url == GENERATOR_REPO_URL
+
+
+def test_valid_mutating_input_gets_exactly_one_purr_and_cancel_clears_dialog(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+
+    notifications = harness.feature.process(_event("/benachrichtigungen"), harness.account_id)
+    no_dialog = harness.feature.process(_event("/cancel"), harness.account_id)
+    harness.account_state.mutate(
+        harness.account_id,
+        lambda state: (
+            replace(state, pending_dialog={"kind": "notifications", "step": "time"}),
+            None,
+        ),
+    )
+    cancelled = harness.feature.process(_event("/cancel"), harness.account_id)
+
+    assert notifications is not None
+    assert no_dialog is not None
+    assert cancelled is not None
+    assert len(_purrs(notifications)) == 1
+    assert _purrs(no_dialog) == []
+    assert len(_purrs(cancelled)) == 1
+    assert harness.account_state.read(harness.account_id).pending_dialog is None
+
+
+def test_callback_navigation_acks_schnurr_without_duplicate_chat_purr(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    menu = harness.feature.process(_event("/menu"), harness.account_id)
+    assert menu is not None
+    token = next(
+        button.text
+        for button in _texts(menu)[0].buttons
+        if button.label == "🔔 Benachrichtige mich automatisch"
+    )
+
+    result = harness.feature.process(
+        _event(token, callback_query_id="cb-1", event_id="telegram:callback:cb-1"),
+        harness.account_id,
+    )
+
+    assert result is not None
+    assert result.actions[0] == AnswerCallbackQuery("cb-1", "Schnurr")
+    assert _purrs(result) == []
+    assert "Benachrichtig" in "\n".join(action.text for action in _texts(result))
+
+
+def test_token_shaped_chat_message_without_callback_id_is_not_resolved_or_consumed(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+    token = harness.callback_tokens.issue(
+        account_id=harness.account_id,
+        chat_id="123",
+        action="menu.help",
+        payload={},
+        expires_at=NOW + timedelta(minutes=10),
+        consume_once=True,
+    )
+
+    result = harness.feature.process(_event(token), harness.account_id)
+    still_available = harness.callback_tokens.resolve_and_maybe_consume(
+        account_id=harness.account_id,
+        chat_id="123",
+        callback_data=token,
+        now=NOW,
+    )
+
+    assert result is None
+    assert still_available.status == "resolved"
+    assert still_available.action == "menu.help"
+
+
+def test_invalid_callback_ends_spinner_without_success_purr(tmp_path: Path) -> None:
+    harness = _harness(tmp_path, rng=lambda: 0.0)
+
+    result = harness.feature.process(
+        _event("wp1:" + ("z" * 22), callback_query_id="cb-expired"),
+        harness.account_id,
+    )
+
+    assert result is not None
+    assert result.actions[0] == AnswerCallbackQuery("cb-expired", "")
+    assert [action.text for action in _texts(result)] == [EXPIRED_SELECTION_TEXT]
+    assert _purrs(result) == []
+    assert _petting_questions(result) == []
+
+
+def test_real_expired_callback_ends_spinner_with_expiry_copy(tmp_path: Path) -> None:
+    harness = _harness(tmp_path, rng=lambda: 0.0)
+    token = harness.callback_tokens.issue(
+        account_id=harness.account_id,
+        chat_id="123",
+        action="menu.story",
+        payload={},
+        expires_at=NOW + timedelta(minutes=1),
+        consume_once=False,
+    )
+    harness.clock.current += timedelta(minutes=1)
+
+    result = harness.feature.process(
+        _event(token, callback_query_id="cb-expired-real"),
+        harness.account_id,
+    )
+
+    assert result is not None
+    assert result.actions[0] == AnswerCallbackQuery("cb-expired-real", "")
+    assert [action.text for action in _texts(result)] == [EXPIRED_SELECTION_TEXT]
+    assert _purrs(result) == []
+    assert _petting_questions(result) == []
+
+
+def test_unknown_resolved_action_fails_closed_without_success_dispatch(tmp_path: Path) -> None:
+    harness = _harness(tmp_path, rng=lambda: 0.0)
+    token = harness.callback_tokens.issue(
+        account_id=harness.account_id,
+        chat_id="123",
+        action="menu.unknown",
+        payload={},
+        expires_at=NOW + timedelta(minutes=10),
+        consume_once=True,
+    )
+
+    result = harness.feature.process(
+        _event(token, callback_query_id="cb-unknown"),
+        harness.account_id,
+    )
+
+    assert result is not None
+    assert result.actions[0] == AnswerCallbackQuery("cb-unknown", "")
+    assert [action.text for action in _texts(result)] == [EXPIRED_SELECTION_TEXT]
+    assert _purrs(result) == []
+    assert _petting_questions(result) == []
+
+
+def test_petting_probability_and_seven_day_cooldown(tmp_path: Path) -> None:
+    never = _harness(tmp_path / "never", rng=lambda: 0.99)
+    eligible = _harness(tmp_path / "eligible", rng=lambda: 0.01)
+
+    assert _petting_questions(never.feature.process(_event("/menu"), never.account_id)) == []
+    first = eligible.feature.process(_event("/menu"), eligible.account_id)
+    eligible.clock.current += timedelta(days=6)
+    inside_cooldown = eligible.feature.process(_event("/menu"), eligible.account_id)
+    eligible.clock.current += timedelta(days=1)
+    after_cooldown = eligible.feature.process(_event("/menu"), eligible.account_id)
+
+    assert len(_petting_questions(first)) == 1
+    assert _petting_questions(inside_cooldown) == []
+    assert len(_petting_questions(after_cooldown)) == 1
+    assert eligible.account_state.read(eligible.account_id).petting["last_asked_at_utc"] == eligible.clock.current.isoformat()
+
+
+def test_petting_cooldown_reservation_is_atomic_for_parallel_interactions(tmp_path: Path) -> None:
+    barrier = threading.Barrier(2)
+
+    def synchronized_rng() -> float:
+        barrier.wait(timeout=5)
+        return 0.01
+
+    harness = _harness(tmp_path, rng=synchronized_rng)
+
+    def process(index: int) -> object:
+        return harness.feature.process(_event("/menu", event_id=f"telegram:{index}"), harness.account_id)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(process, index) for index in range(2)]
+        results = [future.result(timeout=10) for future in futures]
+
+    assert sum(len(_petting_questions(result)) for result in results) == 1
+    assert harness.account_state.read(harness.account_id).petting["last_asked_at_utc"] == NOW.isoformat()
+
+
+def test_start_errors_digest_and_secret_deletion_never_ask_for_petting(tmp_path: Path) -> None:
+    harness = _harness(tmp_path, rng=lambda: 0.0)
+
+    start = harness.feature.process(_event("/start"), harness.account_id)
+    error = harness.feature.process(
+        _event("wp1:" + ("x" * 22), callback_query_id="cb-error"),
+        harness.account_id,
+    )
+    internal_results = []
+    for index, action in enumerate(("digest.deliver", "secret_agent.delete")):
+        token = harness.callback_tokens.issue(
+            account_id=harness.account_id,
+            chat_id="123",
+            action=action,
+            payload={},
+            expires_at=NOW + timedelta(minutes=10),
+            consume_once=True,
+        )
+        internal_results.append(
+            harness.feature.process(
+                _event(token, callback_query_id=f"cb-{index}"),
+                harness.account_id,
+            )
+        )
+
+    assert _petting_questions(start) == []
+    assert _petting_questions(error) == []
+    assert all(_petting_questions(result) == [] for result in internal_results)
+
+
+def test_telegram_commands_are_stable_ascii_names_with_german_descriptions(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+
+    commands = harness.feature.telegram_commands()
+
+    assert commands == (
+        ("start", "Begrüßung und Einstieg"),
+        ("menu", "Hauptmenü öffnen"),
+        ("help", "Hilfe anzeigen"),
+        ("bild", "Neues Storybild anfordern"),
+        ("benachrichtigungen", "Tägliche Bilder verwalten"),
+        ("story", "Gesamte Story ausgeben"),
+        ("zufall", "Zufälliges Bild zeigen"),
+        ("geheimagent", "Geheimagentenbild anfordern"),
+        ("repo", "Generatorcode zeigen"),
+        ("webseite", "Webseite öffnen"),
+        ("cancel", "Dialog abbrechen"),
+    )
+    assert all(re.fullmatch(r"[a-z0-9_]{1,32}", name) for name, _description in commands)
+
+
+def test_feature_lifecycle_rebuilds_catalog_then_starts_and_stops_runner(tmp_path: Path) -> None:
+    harness = _harness(tmp_path)
+
+    harness.feature.start()
+    harness.feature.stop()
+
+    assert harness.lifecycle == ["catalog:rebuild", "runner:start", "runner:stop"]
+    assert harness.feature.status_lines(harness.account_id) == ()
+
+
+def test_factory_returns_none_before_config_for_unsupported_instance_or_channel(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = _harness(tmp_path)
+
+    def unexpected_config(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("unsupported feature context must not read Wirtelprimpf config")
+
+    monkeypatch.setattr(feature_module.WirtelprimpfConfig, "from_env", classmethod(unexpected_config))
+
+    assert build_wirtelprimpf_feature(replace(harness.context, instance_name="Demo")) is None
+    assert build_wirtelprimpf_feature(replace(harness.context, channel="signal")) is None  # type: ignore[arg-type]
+
+
+def test_factory_returns_none_when_feature_is_disabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _harness(tmp_path)
+    monkeypatch.setattr(
+        feature_module.WirtelprimpfConfig,
+        "from_env",
+        classmethod(lambda _cls, _instance_name, _env: WirtelprimpfConfig()),
+    )
+
+    assert build_wirtelprimpf_feature(harness.context) is None
+
+
+def test_factory_wires_current_catalog_generator_and_runner_contracts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = _harness(tmp_path)
+    repo_path = tmp_path / "Wirtelprimpf-generator"
+    config = WirtelprimpfConfig(
+        enabled=True,
+        repo_path=repo_path,
+        repo_url=GENERATOR_REPO_URL,
+        website_url=HUB_URL,
+        worker_lease_seconds=1800,
+    )
+    job_store = object()
+    catalog = object()
+    generator_client = object()
+    job_runner = RecordingRunner([])
+    calls: dict[str, object] = {}
+
+    monkeypatch.setattr(
+        feature_module.WirtelprimpfConfig,
+        "from_env",
+        classmethod(lambda _cls, _instance_name, _env: config),
+    )
+    monkeypatch.setattr(
+        feature_module.WirtelprimpfConfig,
+        "validate_runtime_paths",
+        lambda self: calls.setdefault("validated_config", self),
+    )
+    monkeypatch.setattr(
+        feature_module.WirtelprimpfJobStore,
+        "from_context",
+        classmethod(lambda _cls, context: calls.setdefault("job_context", context) and job_store),
+    )
+
+    def build_catalog(repository_root: Path, database_path: Path) -> object:
+        calls["catalog_args"] = (repository_root, database_path)
+        return catalog
+
+    def build_generator(received_config: WirtelprimpfConfig) -> object:
+        calls["generator_config"] = received_config
+        return generator_client
+
+    def build_runner(**kwargs: object) -> object:
+        calls["runner_kwargs"] = kwargs
+        return job_runner
+
+    monkeypatch.setattr(feature_module, "WirtelprimpfCatalog", build_catalog)
+    monkeypatch.setattr(feature_module, "WirtelprimpfGeneratorClient", build_generator)
+    monkeypatch.setattr(feature_module, "WirtelprimpfJobRunner", build_runner)
+
+    feature = build_wirtelprimpf_feature(harness.context)
+
+    assert isinstance(feature, WirtelprimpfFeature)
+    assert feature.context is harness.context
+    assert feature.config is config
+    assert feature.job_store is job_store
+    assert feature.catalog is catalog
+    assert feature.job_runner is job_runner
+    assert calls["validated_config"] is config
+    assert calls["job_context"] is harness.context
+    assert calls["catalog_args"] == (
+        repo_path,
+        harness.context.instance_dir / "data" / "runtime" / "wirtelprimpf" / "catalog.sqlite3",
+    )
+    assert calls["generator_config"] is config
+    assert calls["runner_kwargs"] == {
+        "job_store": job_store,
+        "generator_client": generator_client,
+        "slot": harness.context.adapter_slot,
+        "lease_seconds": config.worker_lease_seconds,
+        "catalog": catalog,
+        "telegram_api": harness.context.api,
+        "message_tracker": harness.context.message_tracker,
+    }

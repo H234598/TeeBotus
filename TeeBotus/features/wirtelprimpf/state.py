@@ -91,6 +91,32 @@ class WirtelprimpfAccountStateStore:
 
         return cast(MutationResult, self.account_store.mutate_agent_state(account_id, mutate_agent_state))
 
+    def reserve_petting_prompt(
+        self,
+        account_id: str,
+        *,
+        now: datetime,
+        cooldown: timedelta,
+    ) -> bool:
+        checked_now = _aware_datetime(now, "petting prompt time")
+        if cooldown <= timedelta(0):
+            raise WirtelprimpfStateError("petting prompt cooldown must be positive")
+
+        def reserve(state: WirtelprimpfAccountState) -> tuple[WirtelprimpfAccountState, bool]:
+            last_raw = state.petting.get("last_asked_at_utc")
+            if last_raw is not None:
+                try:
+                    last_asked = _parsed_datetime(str(last_raw))
+                except (TypeError, ValueError, WirtelprimpfJobModelError):
+                    return state, False
+                if last_asked is None or checked_now - last_asked.astimezone(timezone.utc) < cooldown:
+                    return state, False
+            petting = deepcopy(state.petting)
+            petting["last_asked_at_utc"] = checked_now.isoformat()
+            return replace(state, petting=petting), True
+
+        return self.mutate(account_id, reserve)
+
 
 class WirtelprimpfJobStore:
     """Encrypted, process-atomic schema-1 job queue for one bot instance."""

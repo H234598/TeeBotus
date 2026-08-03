@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -638,3 +639,247 @@ def test_run_telegram_accounts_rejects_duplicate_tokens_across_instances(tmp_pat
 
     with pytest.raises(TelegramRuntimeError, match="Duplicate Telegram bot token"):
         run_telegram_accounts(config)
+
+
+class CommandFeature:
+    def __init__(
+        self,
+        *,
+        name: str,
+        commands: tuple[tuple[str, str], ...] = (),
+        lifecycle: list[str] | None = None,
+    ) -> None:
+        self.name = name
+        self.commands = commands
+        self.lifecycle = lifecycle if lifecycle is not None else []
+
+    def start(self) -> None:
+        self.lifecycle.append("start")
+
+    def stop(self) -> None:
+        self.lifecycle.append("stop")
+
+    def process(self, _event, _account_id):  # noqa: ANN001 - complete RuntimeFeature test double.
+        return None
+
+    def status_lines(self, _account_id: str) -> tuple[str, ...]:
+        return ()
+
+    def telegram_commands(self) -> tuple[tuple[str, str], ...]:
+        return self.commands
+
+
+def _prepare_command_bridge_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(telegram_runner.BibliothekarService, "from_instructions", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(telegram_runner, "build_runtime_text_llm_client", lambda **_kwargs: None)
+    monkeypatch.setattr(telegram_runner, "build_runtime_structured_decision_runner", lambda **_kwargs: None)
+
+
+def _command_bridge(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    api: object,
+    runtime_features: tuple[CommandFeature, ...],
+) -> TelegramRuntimeBridge:
+    instance_dir = tmp_path / "Demo"
+    instance_dir.mkdir(parents=True)
+    (instance_dir / "Bot_Verhalten.md").write_text("# Demo\n", encoding="utf-8")
+    _prepare_command_bridge_dependencies(monkeypatch)
+    monkeypatch.setattr(telegram_runner, "build_wirtelprimpf_feature", lambda _context: None, raising=False)
+    return TelegramRuntimeBridge(
+        run_config=AccountRunConfig(
+            instance_name="Demo",
+            channel="telegram",
+            slot=1,
+            label="telegram:1",
+            telegram_token="telegram-token",
+            openai_api_key="",
+        ),
+        api=api,
+        instances_dir=tmp_path,
+        secret_provider=StaticSecretProvider(b"r" * 32),
+        bot_identity=BotIdentity(id=42, first_name="DemoBot", username="demo_bot"),
+        runtime_features=runtime_features,
+    )
+
+
+def test_base_telegram_commands_are_stable_normalized_and_concrete() -> None:
+    commands = telegram_runner.BASE_TELEGRAM_COMMANDS
+    names = tuple(name for name, _description in commands)
+    descriptions = dict(commands)
+
+    assert names[:3] == ("start", "help", "ping")
+    assert names.count("cleanup") == 1
+    assert "call_a_teladi" in names
+    assert descriptions["start"] == "Bot starten"
+    assert descriptions["call_a_teladi"] == "Send Teladi a emergency message"
+    assert descriptions["cleanup"] == "loescht die letzten N seit Bot-Start gemerkten Nachrichten in diesem Chat."
+    assert len(names) == len(set(names))
+    assert all(re.fullmatch(r"[a-z0-9_]{1,32}", name) for name in names)
+    assert all(1 <= len(description) <= 256 for _name, description in commands)
+
+
+def test_bridge_appends_automatic_wirtelprimpf_feature_to_injected_features(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    instance_dir = tmp_path / "WirtelprimpfBot"
+    instance_dir.mkdir()
+    (instance_dir / "Bot_Verhalten.md").write_text("# Wirtelprimpf\n", encoding="utf-8")
+    _prepare_command_bridge_dependencies(monkeypatch)
+    injected = CommandFeature(name="injected")
+    automatic = CommandFeature(name="wirtelprimpf")
+    captured_contexts: list[object] = []
+
+    def build_feature(context):  # noqa: ANN001 - captures FeatureContext boundary.
+        captured_contexts.append(context)
+        return automatic
+
+    monkeypatch.setattr(telegram_runner, "build_wirtelprimpf_feature", build_feature)
+
+    bridge = TelegramRuntimeBridge(
+        run_config=AccountRunConfig(
+            instance_name="WirtelprimpfBot",
+            channel="telegram",
+            slot=2,
+            label="telegram:2",
+            telegram_token="telegram-token",
+            openai_api_key="",
+        ),
+        api=object(),
+        instances_dir=tmp_path,
+        secret_provider=StaticSecretProvider(b"r" * 32),
+        bot_identity=BotIdentity(id=42, first_name="Wirtel", username="wirtel_bot"),
+        runtime_features=(injected,),
+    )
+
+    assert bridge.runtime_features == (injected, automatic)
+    assert bridge.context.engine.runtime_features == (injected, automatic)
+    assert len(captured_contexts) == 1
+    context = captured_contexts[0]
+    assert context.instance_name == "WirtelprimpfBot"
+    assert context.channel == "telegram"
+    assert context.adapter_slot == 2
+    assert context.instance_dir == instance_dir
+    assert context.account_store is bridge.account_store
+    assert context.state_store is bridge.state_store
+    assert context.api is bridge.api
+    assert context.message_tracker is bridge.message_tracker
+
+
+def test_bridge_registers_stable_base_first_union_once_before_polling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lifecycle: list[str] = []
+
+    class API:
+        def __init__(self) -> None:
+            self.command_calls: list[tuple[tuple[str, str], ...]] = []
+
+        def set_my_commands(self, commands) -> None:  # noqa: ANN001 - Telegram API boundary.
+            lifecycle.append("commands")
+            self.command_calls.append(tuple(commands))
+
+    api = API()
+    feature = CommandFeature(
+        name="commands",
+        commands=(
+            ("help", "Feature-Hilfe darf Basis nicht überschreiben"),
+            ("wirtel_extra", "Zusätzlichen Wirtel-Befehl ausführen"),
+        ),
+        lifecycle=lifecycle,
+    )
+    bridge = _command_bridge(tmp_path, monkeypatch, api=api, runtime_features=(feature,))
+
+    def fake_polling(*_args, **_kwargs) -> None:
+        lifecycle.append("poll")
+
+    monkeypatch.setattr(telegram_runner.telegram_runtime, "run_polling", fake_polling)
+    assert api.command_calls == []
+
+    bridge.run_polling()
+
+    assert len(api.command_calls) == 1
+    registered = api.command_calls[0]
+    base = telegram_runner.BASE_TELEGRAM_COMMANDS
+    assert registered[: len(base)] == base
+    assert tuple(name for name, _description in registered).count("help") == 1
+    assert dict(registered)["help"] == "Hilfe anzeigen"
+    assert dict(registered)["call_a_teladi"] == "Send Teladi a emergency message"
+    assert registered[-1] == ("wirtel_extra", "Zusätzlichen Wirtel-Befehl ausführen")
+    assert lifecycle == ["start", "commands", "poll", "stop"]
+
+
+def test_command_registration_failure_is_safe_nonfatal_and_polling_continues(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret = "registration-secret-must-not-leak"
+    lifecycle: list[str] = []
+
+    class API:
+        def set_my_commands(self, _commands) -> None:  # noqa: ANN001 - Telegram API boundary.
+            lifecycle.append("commands")
+            raise RuntimeError(secret)
+
+    feature = CommandFeature(
+        name="commands",
+        commands=(("wirtel_extra", "Zusätzlichen Wirtel-Befehl ausführen"),),
+        lifecycle=lifecycle,
+    )
+    bridge = _command_bridge(tmp_path, monkeypatch, api=API(), runtime_features=(feature,))
+
+    def fake_polling(*_args, **_kwargs) -> None:
+        lifecycle.append("poll")
+
+    monkeypatch.setattr(telegram_runner.telegram_runtime, "run_polling", fake_polling)
+
+    bridge.run_polling()
+
+    assert lifecycle == ["start", "commands", "poll", "stop"]
+    assert secret not in caplog.text
+    assert "error_type=RuntimeError" in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
+
+
+def test_bridge_does_not_build_duplicate_automatic_wirtelprimpf_feature(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    instance_dir = tmp_path / "WirtelprimpfBot"
+    instance_dir.mkdir()
+    (instance_dir / "Bot_Verhalten.md").write_text("# Wirtelprimpf\n", encoding="utf-8")
+    _prepare_command_bridge_dependencies(monkeypatch)
+    injected = CommandFeature(name="wirtelprimpf")
+
+    def unexpected_factory(_context) -> object:  # noqa: ANN001 - factory must be skipped.
+        raise AssertionError("injected Wirtelprimpf feature must suppress automatic duplicate")
+
+    monkeypatch.setattr(
+        telegram_runner,
+        "build_wirtelprimpf_feature",
+        unexpected_factory,
+        raising=False,
+    )
+
+    bridge = TelegramRuntimeBridge(
+        run_config=AccountRunConfig(
+            instance_name="WirtelprimpfBot",
+            channel="telegram",
+            slot=1,
+            label="telegram:1",
+            telegram_token="telegram-token",
+            openai_api_key="",
+        ),
+        api=object(),
+        instances_dir=tmp_path,
+        secret_provider=StaticSecretProvider(b"r" * 32),
+        bot_identity=BotIdentity(id=42, first_name="Wirtel", username="wirtel_bot"),
+        runtime_features=(injected,),
+    )
+
+    assert bridge.runtime_features == (injected,)
+    assert bridge.context.engine.runtime_features == (injected,)

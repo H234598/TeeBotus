@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,8 +10,9 @@ from typing import Any, Sequence
 from TeeBotus import __version__
 from TeeBotus.adapters import telegram_runtime
 from TeeBotus.core.version_notifications import notify_recent_telegram_users_for_version
-from TeeBotus.features.base import RuntimeFeature
-from TeeBotus.instructions import InstructionStore
+from TeeBotus.features.base import FeatureContext, RuntimeFeature
+from TeeBotus.features.wirtelprimpf.feature import build_wirtelprimpf_feature
+from TeeBotus.instructions import DEFAULT_HELP_LINES, InstructionStore
 from TeeBotus.openai_client import OpenAIClient
 from TeeBotus.runtime.accounts import AccountStore, AccountStoreError, InstanceSecretProvider, runtime_secret_provider
 from TeeBotus.runtime.bibliothekar_service import BibliothekarService
@@ -21,6 +23,55 @@ from TeeBotus.runtime.state import RuntimeStateStore
 from TeeBotus.runtime.working_memory import WorkingMemoryStore
 
 LOGGER = logging.getLogger("TeeBotus.telegram")
+_TELEGRAM_COMMAND_NAME_RE = re.compile(r"[a-z0-9_]{1,32}\Z")
+
+
+def _base_telegram_commands(help_lines: Sequence[str]) -> tuple[tuple[str, str], ...]:
+    commands: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for line in help_lines:
+        command_part, separator, description_part = str(line).partition(" - ")
+        if not separator:
+            continue
+        first_token = command_part.strip().split(maxsplit=1)[0]
+        if not first_token.startswith("/"):
+            continue
+        name = first_token[1:].casefold()
+        description = description_part.strip()
+        if (
+            _TELEGRAM_COMMAND_NAME_RE.fullmatch(name) is None
+            or not 1 <= len(description) <= 256
+            or name in seen
+        ):
+            continue
+        seen.add(name)
+        commands.append((name, description))
+    return tuple(commands)
+
+
+BASE_TELEGRAM_COMMANDS = _base_telegram_commands(DEFAULT_HELP_LINES)
+
+
+def _telegram_command_union(features: Sequence[RuntimeFeature]) -> tuple[tuple[str, str], ...]:
+    commands = list(BASE_TELEGRAM_COMMANDS)
+    seen = {name for name, _description in commands}
+    for feature in features:
+        telegram_commands = getattr(feature, "telegram_commands", None)
+        if not callable(telegram_commands):
+            continue
+        for raw_command in telegram_commands():
+            if not isinstance(raw_command, tuple) or len(raw_command) != 2:
+                raise ValueError("runtime feature Telegram command must be a name-description pair")
+            raw_name, raw_description = raw_command
+            name = str(raw_name).strip().casefold()
+            description = str(raw_description).strip()
+            if _TELEGRAM_COMMAND_NAME_RE.fullmatch(name) is None or not 1 <= len(description) <= 256:
+                raise ValueError("runtime feature Telegram command is invalid")
+            if name in seen:
+                continue
+            seen.add(name)
+            commands.append((name, description))
+    return tuple(commands)
 
 
 class TelegramRuntimeError(RuntimeError):
@@ -62,6 +113,21 @@ class TelegramRuntimeBridge:
         self.account_store = AccountStore(data_dir / "accounts", run_config.instance_name, secret_provider=resolved_secret_provider)
         self.state_store = RuntimeStateStore(data_dir, instance_name=run_config.instance_name, secret_provider=resolved_secret_provider)
         self.message_tracker = MessageTracker(data_dir / "runtime" / "Sent_Message_Refs.json")
+        if not any(str(getattr(feature, "name", "") or "").casefold() == "wirtelprimpf" for feature in self.runtime_features):
+            automatic_feature = build_wirtelprimpf_feature(
+                FeatureContext(
+                    instance_name=run_config.instance_name,
+                    channel=run_config.channel,
+                    adapter_slot=run_config.slot,
+                    instance_dir=instance_dir,
+                    account_store=self.account_store,
+                    state_store=self.state_store,
+                    api=api,
+                    message_tracker=self.message_tracker,
+                )
+            )
+            if automatic_feature is not None:
+                self.runtime_features = (*self.runtime_features, automatic_feature)
         self.openai_client = OpenAIClient(run_config.openai_api_key) if run_config.openai_api_key else None
         self.working_memory_store = WorkingMemoryStore(run_config.instance_name, instances_dir=self.instances_dir)
         self.working_memory_store.ensure()
@@ -173,6 +239,7 @@ class TelegramRuntimeBridge:
                         f"feature_type={type(feature).__name__} error_type={type(exc).__name__}"
                     ) from None
                 started_features.append(feature)
+            self._register_telegram_commands()
             telegram_runtime.run_polling(
                 self.api,
                 self.instruction_store,
@@ -206,6 +273,20 @@ class TelegramRuntimeBridge:
                         "Wirtelprimpf worker lifecycle failed phase=stop error_type=%s",
                         type(exc).__name__,
                     )
+
+    def _register_telegram_commands(self) -> None:
+        set_my_commands = getattr(self.api, "set_my_commands", None)
+        if not callable(set_my_commands):
+            return
+        try:
+            set_my_commands(_telegram_command_union(self.runtime_features))
+        except Exception as exc:  # noqa: BLE001 - registration is optional and provider details stay private.
+            LOGGER.error(
+                "Telegram command registration failed instance=%s slot=%s error_type=%s",
+                self.run_config.instance_name,
+                self.run_config.slot,
+                type(exc).__name__,
+            )
 
 
 @dataclass

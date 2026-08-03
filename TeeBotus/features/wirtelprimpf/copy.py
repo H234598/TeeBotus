@@ -3,6 +3,19 @@ START_TEXT = (
     "und kann dir Geschichten, Zufallsbilder und tägliche Bilder schicken."
 )
 
+MENU_TEXT = "Miau. Wähle im Menü aus, was ich für dich tun soll."
+IMAGE_MENU_TEXT = "Miau. Die Bildauswahl ist geöffnet."
+NOTIFICATIONS_MENU_TEXT = "Hier verwaltest du deine Benachrichtigungen."
+STORY_MENU_TEXT = "Miau. Die Story-Auswahl ist geöffnet."
+RANDOM_MENU_TEXT = "Miau. Die Auswahl für ein zufälliges Bild ist geöffnet."
+SECRET_AGENT_MENU_TEXT = "Miau. Die Geheimagent-Auswahl ist geöffnet."
+REPO_TEXT = "Miau. Hier findest du das Repo des Wirtelprimpf-Generators."
+WEBSITE_TEXT = "Miau. Hier findest du die Wirtelprimpf-Webseite."
+NO_DIALOG_TEXT = "Miau. Es gibt keinen offenen Dialog zum Abbrechen."
+PURR_TEXT = "Schnurr."
+PETTING_QUESTION_TEXT = "Darf ich kurz gekrault werden?"
+PRIVATE_ONLY_TEXT = "Bitte privat."
+
 BUSY_TEXT = "Miau. Die Zeichenstube ist gerade beschäftigt. Versuche es später erneut."
 SECRET_BUSY_TEXT = "Alle Geheimagenten sind gerade beschäftigt. Miau."
 WEBSITE_MISSING_TEXT = "Miau. Für mich ist noch keine Webseite konfiguriert."
