@@ -13,6 +13,7 @@ was changed.
 - `b261e170` - `fix: harden WP-070 canary gates`
 - `b4d65c5b` - `fix: complete WP-070 canary hardening`
 - `216ac62e` - `fix: bind WP-070 output inode commits`
+- `f431a566` - `fix: bind WP-070 output directory chain`
 
 ## Design
 
@@ -104,7 +105,7 @@ forbids runtime-state changes; remaining source metadata tests pass (`7 passed,
 - `recipient_id_hash` is contract-required plain SHA-256. It prevents raw-ID
   disclosure but remains guessable for a small numeric account-ID space.
 - Deployment environment must refresh installed TeeBotus distribution metadata
-  to `1.12.3`; source, dynamic pyproject version binding, and changelog are
+  to `1.12.4`; source, dynamic pyproject version binding, and changelog are
   already aligned.
 
 ## Fix Round 1
@@ -364,6 +365,114 @@ python -m pytest -q tests/test_history_dispatcher_bridge.py \
 python -m pytest -q \
   --deselect tests/test_pyproject_metadata.py::test_visible_teebotus_distributions_match_source_version
 5572 passed, 3 skipped, 1 deselected, 1 warning, 22 subtests passed in 219.93s
+
+python -m ruff check --ignore E402 TeeBotus/__init__.py \
+  TeeBotus/admin/codex_history.py TeeBotus/admin/status_auth_admin.py \
+  TeeBotus/admin/wp070_canary.py TeeBotus/history_dispatcher_bridge.py \
+  TeeBotus/history_dispatcher_provider_v2_worker.py \
+  tests/test_admin_accounts.py tests/test_history_dispatcher_provider_v2.py \
+  tests/test_history_dispatcher_provider_v2_worker.py \
+  tests/test_wp070_canary.py
+All checks passed.
+
+python -m ruff check TeeBotus/__init__.py \
+  TeeBotus/admin/wp070_canary.py tests/test_wp070_canary.py
+All checks passed.
+
+python -m pytest -q tests/test_pyproject_metadata.py \
+  --deselect tests/test_pyproject_metadata.py::test_visible_teebotus_distributions_match_source_version
+6 passed, 1 deselected in 0.06s
+
+git diff --check
+clean
+
+changed-diff Telegram token/private-key/AWS-key signature scan
+clean
+```
+
+Ruff baseline remains unchanged: only unmodified
+`TeeBotus/admin/codex_history.py` needs documented `E402` suppression. Broad
+suite warning remains the environment's Python 3.14/Pydantic-v1 compatibility
+warning. No live provider, Dispatcher, or Telegram call ran; no runtime state
+was installed, restarted, or mutated.
+
+## Architecture Hardening
+
+Commit: `f431a566` (`fix: bind WP-070 output directory chain`).
+
+Conclusive writable-ancestor finding is addressed as one path-trust model:
+
+- Output parent is opened from `/` one component at a time with parent-relative
+  `os.open`, `O_DIRECTORY`, and `O_NOFOLLOW`. Every descriptor is retained for
+  the write. Every component must be root/current-UID-owned and not
+  group/other-writable; only root-owned sticky writable ancestors such as
+  `/tmp` are accepted. Final parent is always current-UID-owned and private.
+- Immediately before atomic replacement, every retained parent descriptor
+  resolves its child name to the same `(st_dev, st_ino)` as the retained child
+  descriptor, with ownership/mode policy rechecked. Final content verification
+  is followed by the same complete chain-binding check.
+- Threat boundary is documented in
+  `docs/history-dispatcher-provider-v2.md`: root and same-UID processes are
+  trusted; separate principals cannot rename any accepted chain component.
+- `--output` is normalized once and preflighted before preview/apply route,
+  bridge, claim, or send work. Preflight classifies an existing destination,
+  creates/removes an exclusive owner-only probe, fsyncs the parent, and
+  revalidates the chain. Policy failure therefore cannot follow an irreversible
+  Telegram send.
+- Deterministic review regression places a trusted `0700` parent and old
+  evidence below a non-sticky `0777` ancestor. Writer rejects without touching
+  evidence or leaving temp debris. Apply rejects the same chain before bridge
+  creation. Private current-UID path below root-owned sticky `/tmp` remains a
+  passing control.
+- Post-`1.12.3` security behavior bumps source version to `1.12.4` with matching
+  changelog metadata.
+
+RED evidence:
+
+```text
+python -m pytest -q \
+  tests/test_wp070_canary.py::test_owner_only_json_rejects_private_parent_below_writable_nonsticky_ancestor \
+  tests/test_wp070_canary.py::test_owner_only_json_allows_private_chain_below_root_owned_sticky_tmp \
+  tests/test_wp070_canary.py::test_wp070_apply_rejects_untrusted_output_chain_before_bridge_creation
+2 failed, 1 passed in 2.19s
+
+Observed failures: writer accepted the non-sticky writable ancestor; apply
+reached bridge creation before output-policy rejection. Root-owned sticky
+ancestor/private-parent control passed.
+```
+
+Changed implementation/test/doc files:
+
+```text
+CHANGELOG.md
+TeeBotus/__init__.py
+TeeBotus/admin/wp070_canary.py
+docs/history-dispatcher-provider-v2.md
+tests/test_wp070_canary.py
+```
+
+Architecture-hardening verification:
+
+```text
+python -m pytest -q tests/test_wp070_canary.py
+35 passed in 4.75s
+
+python -m pytest -q tests/test_history_dispatcher_bridge.py \
+  tests/test_history_dispatcher_provider_v2.py \
+  tests/test_history_dispatcher_provider_v2_worker.py \
+  tests/test_history_dispatcher_provider_v2_worker_faults.py \
+  tests/test_history_dispatcher_provider_v2_worker_rebind_metadata.py \
+  tests/test_history_dispatcher_provider_v2_reconciliation_boundary.py \
+  tests/test_history_dispatcher_provider_v2_rebind.py \
+  tests/test_history_dispatcher_provider_v2_codex_cutover.py \
+  tests/test_wp070_canary.py tests/test_admin_accounts.py \
+  tests/test_pyproject_metadata.py \
+  --deselect tests/test_pyproject_metadata.py::test_visible_teebotus_distributions_match_source_version
+215 passed, 1 deselected in 8.05s
+
+python -m pytest -q \
+  --deselect tests/test_pyproject_metadata.py::test_visible_teebotus_distributions_match_source_version
+5575 passed, 3 skipped, 1 deselected, 1 warning, 22 subtests passed in 219.18s
 
 python -m ruff check --ignore E402 TeeBotus/__init__.py \
   TeeBotus/admin/codex_history.py TeeBotus/admin/status_auth_admin.py \
