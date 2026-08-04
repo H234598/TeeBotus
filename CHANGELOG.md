@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.5 - 2026-08-04
+
+- Pass generated Secret-Service values to `secret-tool store` instead of creating empty secret items.
+
 ## 1.12.4 - 2026-08-04
 
 - Bind WP-070 output to a fully validated root-to-parent directory descriptor chain and reject writable non-sticky ancestors.

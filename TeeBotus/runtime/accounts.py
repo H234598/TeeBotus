@@ -586,7 +586,10 @@ class SecretToolInstanceSecretProvider:
                 errors="replace",
             )
             try:
-                stdout, stderr = process.communicate(timeout=self.timeout_seconds)
+                stdout, stderr = process.communicate(
+                    input=input_text or None,
+                    timeout=self.timeout_seconds,
+                )
             except subprocess.TimeoutExpired as exc:
                 try:
                     process.kill()

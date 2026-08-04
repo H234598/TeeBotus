@@ -188,6 +188,27 @@ def test_secret_tool_provider_keeps_explicit_zero_timeout(monkeypatch) -> None:
     assert provider_instance.timeout_seconds == 0.0
 
 
+def test_secret_tool_provider_passes_store_secret_to_stdin(monkeypatch) -> None:
+    provider_instance = SecretToolInstanceSecretProvider(timeout_seconds=0.25)
+    calls: dict[str, object] = {}
+
+    monkeypatch.setattr(provider_instance, "_secret_tool", lambda: "/usr/bin/secret-tool")
+
+    class FakeProcess:
+        returncode = 0
+
+        def communicate(self, *, input=None, timeout=None):
+            calls["input"] = input
+            calls["timeout"] = timeout
+            return "", ""
+
+    monkeypatch.setattr(subprocess, "Popen", lambda _command, **_kwargs: FakeProcess())
+
+    provider_instance._run(["store"], input_text="encoded-secret\n")
+
+    assert calls == {"input": "encoded-secret\n", "timeout": 0.25}
+
+
 def test_secret_tool_provider_times_out_hung_secret_tool(monkeypatch) -> None:
     provider_instance = SecretToolInstanceSecretProvider(timeout_seconds=0.25)
     calls: dict[str, object] = {}
