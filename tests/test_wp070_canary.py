@@ -429,9 +429,14 @@ def test_runtime_route_loader_reads_authorization_from_sql_backend(
         chat_type="private",
         adapter_slot=1,
     )
+    monkeypatch.setenv("TEEBOTUS_ACCOUNT_MEMORY_BACKEND", "sqlite")
     monkeypatch.setenv(
         "TEEBOTUS_ACCOUNT_MEMORY_SQLITE_PATH",
         str(tmp_path / "account-memory.sqlite3"),
+    )
+    monkeypatch.setenv(
+        "TEEBOTUS_ACCOUNT_MEMORY_SQLITE_FALLBACK_PATH",
+        str(tmp_path / "account-memory.backup.sqlite3"),
     )
     runtime_store = AccountStore(
         instances_dir / "TeeBotus_Logger" / "data" / "accounts",
@@ -440,7 +445,21 @@ def test_runtime_route_loader_reads_authorization_from_sql_backend(
     )
     runtime_store.write_status_auth_state(
         account_id,
-        {"schema_version": 1, "authorized": True, "admin_opt_out": False},
+        {
+            "schema_version": 1,
+            "authorized": True,
+            "admin_opt_out": False,
+            "updated_at": "2026-08-04T08:00:00+00:00",
+        },
+    )
+    mapping_store.write_status_auth_state(
+        account_id,
+        {
+            "schema_version": 1,
+            "authorized": False,
+            "admin_opt_out": False,
+            "updated_at": "2026-08-03T08:00:00+00:00",
+        },
     )
 
     routes = wp070.load_eligible_canary_routes(
@@ -454,6 +473,7 @@ def test_runtime_route_loader_reads_authorization_from_sql_backend(
         include_sender=False,
     )
 
+    assert runtime_store.account_memory_backend is not None
     assert [route.account_id for route in routes] == [account_id]
 
 
