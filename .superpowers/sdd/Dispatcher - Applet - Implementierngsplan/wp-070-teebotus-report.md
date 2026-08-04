@@ -11,6 +11,7 @@ was changed.
 
 - `6005c4f9` - `feat: add signed WP-070 Telegram canary`
 - `b261e170` - `fix: harden WP-070 canary gates`
+- `b4d65c5b` - `fix: complete WP-070 canary hardening`
 
 ## Design
 
@@ -102,7 +103,7 @@ forbids runtime-state changes; remaining source metadata tests pass (`7 passed,
 - `recipient_id_hash` is contract-required plain SHA-256. It prevents raw-ID
   disclosure but remains guessable for a small numeric account-ID space.
 - Deployment environment must refresh installed TeeBotus distribution metadata
-  to `1.12.1`; source, dynamic pyproject version binding, and changelog are
+  to `1.12.2`; source, dynamic pyproject version binding, and changelog are
   already aligned.
 
 ## Fix Round 1
@@ -203,3 +204,93 @@ Ruff baseline treatment: `codex_history.py` has 11 existing `E402` findings at
 base `cc8e6478`; fix round does not modify that file. Exact command above uses
 `--ignore E402` reproducibly across complete WP-070 Python surface. Default
 Ruff passes for every fix-round changed Python file.
+
+## Fix Round 2
+
+Commit: `b4d65c5b` (`fix: complete WP-070 canary hardening`).
+
+All three re-review findings are addressed:
+
+- Public status-auth count maps accept only the fixed proactive outbox status
+  enum plus `unknown`. Unknown integer-count keys coalesce to `unknown` with a
+  bounded count; non-integer, account-shaped, and secret-shaped values are
+  omitted. Raw persisted unknown statuses also normalize to `unknown` before
+  aggregation. JSON and text regressions cover account-shaped and
+  secret-shaped keys and values.
+- Canary output serializes fully before any destination access, opens the
+  stable parent through no-follow directory descriptors, validates safe
+  existing destinations, creates an exclusive same-directory `0600` temp,
+  loops over short/interrupted writes, fsyncs temp, revalidates destination
+  identity, replaces atomically with directory FDs, and fsyncs the directory.
+  Temp cleanup runs on setup, write, fsync, and replace failures. Existing
+  symlink, hard-link, mode, owner, regular-file, and single-link rejection is
+  preserved.
+- Production wiring now tripwires
+  `write_codex_history_dispatch_results` and verifies that collection remains
+  empty alongside Codex-History/status outboxes and status dispatch results.
+- Security-visible post-`1.12.1` behavior bumps source version to `1.12.2` and
+  adds matching changelog metadata.
+
+RED evidence:
+
+```text
+initial selected run: 7 failed, 1 passed
+writer failures: serialization, partial/write, fsync, replace, short-write/fsync proof
+status-count review repro: account-shaped mapping key survived public JSON
+```
+
+Changed implementation/test files:
+
+```text
+CHANGELOG.md
+TeeBotus/__init__.py
+TeeBotus/admin/status_auth_admin.py
+TeeBotus/admin/wp070_canary.py
+tests/test_admin_accounts.py
+tests/test_wp070_canary.py
+```
+
+Fix-round-2 verification:
+
+```text
+python -m pytest -q tests/test_history_dispatcher_bridge.py \
+  tests/test_history_dispatcher_provider_v2.py \
+  tests/test_history_dispatcher_provider_v2_worker.py \
+  tests/test_history_dispatcher_provider_v2_worker_faults.py \
+  tests/test_history_dispatcher_provider_v2_worker_rebind_metadata.py \
+  tests/test_history_dispatcher_provider_v2_reconciliation_boundary.py \
+  tests/test_history_dispatcher_provider_v2_rebind.py \
+  tests/test_history_dispatcher_provider_v2_codex_cutover.py \
+  tests/test_wp070_canary.py tests/test_admin_accounts.py \
+  tests/test_pyproject_metadata.py \
+  --deselect tests/test_pyproject_metadata.py::test_visible_teebotus_distributions_match_source_version
+208 passed, 1 deselected in 4.48s
+
+python -m pytest -q \
+  --deselect tests/test_pyproject_metadata.py::test_visible_teebotus_distributions_match_source_version
+5568 passed, 3 skipped, 1 deselected, 1 warning, 22 subtests passed in 183.35s
+
+python -m ruff check --ignore E402 TeeBotus/__init__.py \
+  TeeBotus/admin/codex_history.py TeeBotus/admin/status_auth_admin.py \
+  TeeBotus/admin/wp070_canary.py TeeBotus/history_dispatcher_bridge.py \
+  TeeBotus/history_dispatcher_provider_v2_worker.py \
+  tests/test_admin_accounts.py tests/test_history_dispatcher_provider_v2.py \
+  tests/test_history_dispatcher_provider_v2_worker.py \
+  tests/test_wp070_canary.py
+All checks passed.
+
+python -m pytest -q tests/test_pyproject_metadata.py \
+  --deselect tests/test_pyproject_metadata.py::test_visible_teebotus_distributions_match_source_version
+6 passed, 1 deselected in 0.05s
+
+git diff --check
+clean
+
+changed-diff Telegram token/private-key/AWS-key signature scan
+clean
+```
+
+Ruff baseline remains exact and reproducible: only unchanged
+`TeeBotus/admin/codex_history.py` needs the documented `E402` ignore. Default
+Ruff passes all round-2 changed Python files. No live provider, Dispatcher, or
+Telegram call ran; no runtime state was installed, restarted, or mutated.
