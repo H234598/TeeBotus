@@ -10,6 +10,7 @@ was changed.
 ## Commit
 
 - `6005c4f9` - `feat: add signed WP-070 Telegram canary`
+- `b261e170` - `fix: harden WP-070 canary gates`
 
 ## Design
 
@@ -68,7 +69,13 @@ python -m pytest -q \
   --deselect tests/test_pyproject_metadata.py::test_visible_teebotus_distributions_match_source_version
 5550 passed, 3 skipped, 1 deselected, 22 subtests passed in 184.62s
 
-python -m ruff check <all changed Python files>
+python -m ruff check --ignore E402 TeeBotus/__init__.py \
+  TeeBotus/admin/codex_history.py TeeBotus/admin/status_auth_admin.py \
+  TeeBotus/admin/wp070_canary.py TeeBotus/history_dispatcher_bridge.py \
+  TeeBotus/history_dispatcher_provider_v2_worker.py \
+  tests/test_admin_accounts.py tests/test_history_dispatcher_provider_v2.py \
+  tests/test_history_dispatcher_provider_v2_worker.py \
+  tests/test_wp070_canary.py
 All checks passed.
 
 git diff --check
@@ -86,7 +93,7 @@ Adding `tests/test_wp070_canary.py` to the explicit Plan 2 acceptance inventory
 fixed one real failure. Remaining environment-only failure is
 `test_visible_teebotus_distributions_match_source_version`: local user site has
 stale `/home/teladi/.local/lib/python3.14/site-packages/teebotus-1.10.0.dist-info`
-while source correctly reports `1.12.0`. It was not modified because brief
+while source correctly reports `1.12.1`. It was not modified because brief
 forbids runtime-state changes; remaining source metadata tests pass (`7 passed,
 1 deselected`).
 
@@ -95,5 +102,104 @@ forbids runtime-state changes; remaining source metadata tests pass (`7 passed,
 - `recipient_id_hash` is contract-required plain SHA-256. It prevents raw-ID
   disclosure but remains guessable for a small numeric account-ID space.
 - Deployment environment must refresh installed TeeBotus distribution metadata
-  to `1.12.0`; source, dynamic pyproject version binding, and changelog are
+  to `1.12.1`; source, dynamic pyproject version binding, and changelog are
   already aligned.
+
+## Fix Round 1
+
+Commit: `b261e170` (`fix: harden WP-070 canary gates`).
+
+All review findings are addressed:
+
+- Canary performs a read-only fail-closed provider callback-spool gate before
+  heartbeat/claim. Pending, tampered, unsafe, missing-proof, or unreadable state
+  blocks; canary never flushes unrelated callbacks.
+- Route fingerprint now includes a domain-separated keyed identity of the
+  configured Telegram sender credential. Same-slot token rotation rejects
+  before bridge creation without exposing token or identity digest.
+- Public status-auth output is an exact projected schema. Account keys are
+  casefold-redacted; arbitrary fields are dropped; exception strings and paths
+  become stable `*_unavailable` codes.
+- `preview` and `apply` support `--output` through a stable-directory,
+  `O_NOFOLLOW`, owner, regular-file, single-link writer. New files are `0600`
+  under umask `0022`; unsafe existing mode, symlink, and hard-link cases reject
+  before truncation.
+- Production wiring test uses real AccountStore, route resolution, runtime
+  Telegram sender, claim-to-action conversion, production bridge, callback
+  spool, and output writer. Only Dispatcher transport and Telegram adapter are
+  faked. Normal Codex-History/status outbox writers are fail-fast tripwires and
+  remain untouched.
+- Canary stores use `memory_backend_enabled=False`; instance input is normalized
+  once and reused. Security behavior release is `1.12.1`.
+
+RED evidence:
+
+```text
+spool worker gate: 2 failed, 3 passed
+real pending/tampered spool inspection: 2 failed
+same-slot token rotation: 1 failed
+strict status-auth public schema: 1 failed
+safe --output: 4 failed
+memory backend isolation: 1 failed, 1 passed
+```
+
+Changed files:
+
+```text
+CHANGELOG.md
+TeeBotus/__init__.py
+TeeBotus/admin/status_auth_admin.py
+TeeBotus/admin/wp070_canary.py
+TeeBotus/history_dispatcher_bridge.py
+TeeBotus/history_dispatcher_provider_v2_worker.py
+docs/history-dispatcher-provider-v2.md
+tests/test_admin_accounts.py
+tests/test_history_dispatcher_provider_v2.py
+tests/test_history_dispatcher_provider_v2_worker.py
+tests/test_wp070_canary.py
+```
+
+Fix-round verification:
+
+```text
+python -m pytest -q tests/test_history_dispatcher_bridge.py \
+  tests/test_history_dispatcher_provider_v2.py \
+  tests/test_history_dispatcher_provider_v2_worker.py \
+  tests/test_history_dispatcher_provider_v2_worker_faults.py \
+  tests/test_history_dispatcher_provider_v2_worker_rebind_metadata.py \
+  tests/test_history_dispatcher_provider_v2_reconciliation_boundary.py \
+  tests/test_history_dispatcher_provider_v2_rebind.py \
+  tests/test_history_dispatcher_provider_v2_codex_cutover.py \
+  tests/test_wp070_canary.py tests/test_admin_accounts.py \
+  tests/test_pyproject_metadata.py \
+  --deselect tests/test_pyproject_metadata.py::test_visible_teebotus_distributions_match_source_version
+201 passed, 1 deselected in 4.94s
+
+python -m pytest -q \
+  --deselect tests/test_pyproject_metadata.py::test_visible_teebotus_distributions_match_source_version
+5561 passed, 3 skipped, 1 deselected, 22 subtests passed in 199.42s
+
+python -m ruff check --ignore E402 TeeBotus/__init__.py \
+  TeeBotus/admin/codex_history.py TeeBotus/admin/status_auth_admin.py \
+  TeeBotus/admin/wp070_canary.py TeeBotus/history_dispatcher_bridge.py \
+  TeeBotus/history_dispatcher_provider_v2_worker.py \
+  tests/test_admin_accounts.py tests/test_history_dispatcher_provider_v2.py \
+  tests/test_history_dispatcher_provider_v2_worker.py \
+  tests/test_wp070_canary.py
+All checks passed.
+
+python -m pytest -q tests/test_pyproject_metadata.py \
+  --deselect tests/test_pyproject_metadata.py::test_visible_teebotus_distributions_match_source_version
+6 passed, 1 deselected in 0.05s
+
+git diff --check
+clean
+
+changed-diff token/private-key signature scan
+clean
+```
+
+Ruff baseline treatment: `codex_history.py` has 11 existing `E402` findings at
+base `cc8e6478`; fix round does not modify that file. Exact command above uses
+`--ignore E402` reproducibly across complete WP-070 Python surface. Default
+Ruff passes for every fix-round changed Python file.
