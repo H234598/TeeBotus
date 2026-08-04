@@ -12,6 +12,7 @@ was changed.
 - `6005c4f9` - `feat: add signed WP-070 Telegram canary`
 - `b261e170` - `fix: harden WP-070 canary gates`
 - `b4d65c5b` - `fix: complete WP-070 canary hardening`
+- `216ac62e` - `fix: bind WP-070 output inode commits`
 
 ## Design
 
@@ -103,7 +104,7 @@ forbids runtime-state changes; remaining source metadata tests pass (`7 passed,
 - `recipient_id_hash` is contract-required plain SHA-256. It prevents raw-ID
   disclosure but remains guessable for a small numeric account-ID space.
 - Deployment environment must refresh installed TeeBotus distribution metadata
-  to `1.12.2`; source, dynamic pyproject version binding, and changelog are
+  to `1.12.3`; source, dynamic pyproject version binding, and changelog are
   already aligned.
 
 ## Fix Round 1
@@ -294,3 +295,102 @@ Ruff baseline remains exact and reproducible: only unchanged
 `TeeBotus/admin/codex_history.py` needs the documented `E402` ignore. Default
 Ruff passes all round-2 changed Python files. No live provider, Dispatcher, or
 Telegram call ran; no runtime state was installed, restarted, or mutated.
+
+## Fix Round 3
+
+Commit: `216ac62e` (`fix: bind WP-070 output inode commits`).
+
+Both final filesystem findings are addressed:
+
+- Output parent is opened through the existing stable no-follow directory walk
+  and must be owner-owned with no group/other write bits. The fsynced temporary
+  descriptor remains open through commit. Immediately before replacement, the
+  temp pathname must resolve to the recorded device/inode/owner/mode/link/size
+  identity and exact serialized bytes. Immediately after replacement, the
+  final pathname must resolve to that same identity and content before success.
+- A deterministic replacement-boundary regression substitutes both an
+  owner-only `0600` inode and attacker-controlled `0644` content. Both cases
+  reject, restore prior evidence through the still-open original descriptor,
+  leave final mode `0600`/single-link, and remove temporary debris. Restoration
+  failure removes an unverified final rather than reporting success.
+- Existing destination classification now opens with
+  `O_NONBLOCK|O_NOFOLLOW`, validates by `fstat`, and closes explicitly. An
+  owner-mode FIFO with no writer rejects in a timeout-bounded subprocess rather
+  than blocking.
+- Post-`1.12.2` security behavior bumps source version to `1.12.3` with matching
+  changelog metadata.
+
+RED evidence:
+
+```text
+python -m pytest -q \
+  tests/test_wp070_canary.py::test_owner_only_json_rejects_temp_path_substitution_and_restores_existing_output \
+  tests/test_wp070_canary.py::test_owner_only_json_rejects_group_writable_parent \
+  tests/test_wp070_canary.py::test_owner_only_json_rejects_fifo_without_blocking
+3 failed in 4.54s
+
+Observed failures: substituted temp committed successfully and group-writable
+parent was accepted. Initial FIFO subprocess bound also expired, but import-only
+startup measured 2.49 seconds, exceeding that first two-second bound. Final
+regression uses an eight-second bound; re-review's pre-fix subprocess repro is
+the evidence that old FIFO classification remained blocked until termination.
+```
+
+Changed implementation/test files:
+
+```text
+CHANGELOG.md
+TeeBotus/__init__.py
+TeeBotus/admin/wp070_canary.py
+tests/test_wp070_canary.py
+```
+
+Fix-round-3 verification:
+
+```text
+python -m pytest -q tests/test_history_dispatcher_bridge.py \
+  tests/test_history_dispatcher_provider_v2.py \
+  tests/test_history_dispatcher_provider_v2_worker.py \
+  tests/test_history_dispatcher_provider_v2_worker_faults.py \
+  tests/test_history_dispatcher_provider_v2_worker_rebind_metadata.py \
+  tests/test_history_dispatcher_provider_v2_reconciliation_boundary.py \
+  tests/test_history_dispatcher_provider_v2_rebind.py \
+  tests/test_history_dispatcher_provider_v2_codex_cutover.py \
+  tests/test_wp070_canary.py tests/test_admin_accounts.py \
+  tests/test_pyproject_metadata.py \
+  --deselect tests/test_pyproject_metadata.py::test_visible_teebotus_distributions_match_source_version
+212 passed, 1 deselected in 6.90s
+
+python -m pytest -q \
+  --deselect tests/test_pyproject_metadata.py::test_visible_teebotus_distributions_match_source_version
+5572 passed, 3 skipped, 1 deselected, 1 warning, 22 subtests passed in 219.93s
+
+python -m ruff check --ignore E402 TeeBotus/__init__.py \
+  TeeBotus/admin/codex_history.py TeeBotus/admin/status_auth_admin.py \
+  TeeBotus/admin/wp070_canary.py TeeBotus/history_dispatcher_bridge.py \
+  TeeBotus/history_dispatcher_provider_v2_worker.py \
+  tests/test_admin_accounts.py tests/test_history_dispatcher_provider_v2.py \
+  tests/test_history_dispatcher_provider_v2_worker.py \
+  tests/test_wp070_canary.py
+All checks passed.
+
+python -m ruff check TeeBotus/__init__.py \
+  TeeBotus/admin/wp070_canary.py tests/test_wp070_canary.py
+All checks passed.
+
+python -m pytest -q tests/test_pyproject_metadata.py \
+  --deselect tests/test_pyproject_metadata.py::test_visible_teebotus_distributions_match_source_version
+6 passed, 1 deselected in 0.06s
+
+git diff --check
+clean
+
+changed-diff Telegram token/private-key/AWS-key signature scan
+clean
+```
+
+Ruff baseline remains unchanged: only unmodified
+`TeeBotus/admin/codex_history.py` needs documented `E402` suppression. Broad
+suite warning remains the environment's Python 3.14/Pydantic-v1 compatibility
+warning. No live provider, Dispatcher, or Telegram call ran; no runtime state
+was installed, restarted, or mutated.
