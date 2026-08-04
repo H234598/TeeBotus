@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import stat
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -697,6 +698,43 @@ def test_owner_only_json_rejects_group_writable_parent(tmp_path: Path) -> None:
     assert _wp070_output_temps(output_path) == []
 
 
+def test_owner_only_json_rejects_private_parent_below_writable_nonsticky_ancestor(
+    tmp_path: Path,
+) -> None:
+    writable_ancestor = tmp_path / "shared"
+    writable_ancestor.mkdir(mode=0o777)
+    writable_ancestor.chmod(0o777)
+    private_parent = writable_ancestor / "private"
+    private_parent.mkdir(mode=0o700)
+    output_path = private_parent / "evidence.json"
+    output_path.write_text("old evidence\n", encoding="utf-8")
+    output_path.chmod(0o600)
+
+    with pytest.raises(wp070.WP070CanaryError, match="output path is unsafe"):
+        wp070.write_owner_only_json(output_path, {"ok": True})
+
+    assert output_path.read_text(encoding="utf-8") == "old evidence\n"
+    assert output_path.stat().st_mode & 0o777 == 0o600
+    assert _wp070_output_temps(output_path) == []
+
+
+def test_owner_only_json_allows_private_chain_below_root_owned_sticky_tmp(
+    tmp_path: Path,
+) -> None:
+    tmp_metadata = Path("/tmp").stat()
+    if tmp_metadata.st_uid != 0 or not tmp_metadata.st_mode & stat.S_ISVTX:
+        pytest.skip("/tmp is not a root-owned sticky directory")
+    private_parent = tmp_path / "private"
+    private_parent.mkdir(mode=0o700)
+    output_path = private_parent / "evidence.json"
+
+    wp070.write_owner_only_json(output_path, {"ok": True})
+
+    assert json.loads(output_path.read_text(encoding="utf-8")) == {"ok": True}
+    assert output_path.stat().st_mode & 0o777 == 0o600
+    assert _wp070_output_temps(output_path) == []
+
+
 def test_owner_only_json_rejects_fifo_without_blocking(tmp_path: Path) -> None:
     output_path = tmp_path / "evidence.fifo"
     os.mkfifo(output_path, mode=0o600)
@@ -722,6 +760,60 @@ raise SystemExit(1)
 
     assert result.returncode == 0, result.stderr
     assert output_path.is_fifo()
+
+
+def test_wp070_apply_rejects_untrusted_output_chain_before_bridge_creation(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    instances_dir, store, provider = _runtime_store(tmp_path)
+    account_id = _add_status_route(store, "telegram:user:preflight", chat_id="1111")
+    (tmp_path / ".env").write_text(
+        "TEEBOTUS_LOGGER_TELEGRAM_TOKEN=dotenv-slot-one\n",
+        encoding="utf-8",
+    )
+    authorization_path = tmp_path / "authorization.json"
+    assert wp070.main(
+        _preview_cli_args(instances_dir, account_id, authorization_path),
+        provider=provider,
+    ) == 0
+    assert capsys.readouterr().out == ""
+    writable_ancestor = tmp_path / "shared-output"
+    writable_ancestor.mkdir(mode=0o777)
+    writable_ancestor.chmod(0o777)
+    private_parent = writable_ancestor / "private"
+    private_parent.mkdir(mode=0o700)
+    evidence_path = private_parent / "evidence.json"
+    evidence_path.write_text("old evidence\n", encoding="utf-8")
+    evidence_path.chmod(0o600)
+    bridge_calls = 0
+
+    def forbidden_bridge() -> Any:
+        nonlocal bridge_calls
+        bridge_calls += 1
+        raise AssertionError("bridge creation must follow output preflight")
+
+    result = wp070.main(
+        [
+            "apply",
+            "--instances-dir",
+            str(instances_dir),
+            "--instance",
+            "TeeBotus_Logger",
+            "--authorization-json",
+            str(authorization_path),
+            "--output",
+            str(evidence_path),
+        ],
+        provider=provider,
+        bridge_factory=forbidden_bridge,
+    )
+
+    assert result == 2
+    assert bridge_calls == 0
+    assert evidence_path.read_text(encoding="utf-8") == "old evidence\n"
+    assert _wp070_output_temps(evidence_path) == []
+    assert "wp070_canary_rejected" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("unsafe_kind", ["symlink", "hardlink", "mode"])

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.12.4 - 2026-08-04
+
+- Bind WP-070 output to a fully validated root-to-parent directory descriptor chain and reject writable non-sticky ancestors.
+- Preflight owner-only output paths before preview/apply can reach provider claims or Telegram sends.
+
 ## 1.12.3 - 2026-08-04
 
 - Bind WP-070 atomic output replacement to the fsynced temporary inode and restore prior evidence on commit mismatch.

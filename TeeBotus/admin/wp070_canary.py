@@ -291,10 +291,84 @@ def read_authorization_json(
     return value
 
 
-def write_owner_only_json(path: str | Path, value: Mapping[str, Any]) -> None:
+def _output_path_requirements(path: str | Path) -> tuple[Path, int, int]:
     output_path = Path(path).expanduser()
     if output_path.name in {"", ".", ".."}:
         raise WP070CanaryError("output path is unsafe")
+    no_follow = getattr(os, "O_NOFOLLOW", 0)
+    directory_flag = getattr(os, "O_DIRECTORY", 0)
+    if not no_follow or not directory_flag:
+        raise WP070CanaryError("output path is unsafe")
+    return output_path, no_follow, directory_flag
+
+
+def validate_owner_only_output_path(path: str | Path) -> None:
+    output_path, no_follow, directory_flag = _output_path_requirements(path)
+    try:
+        directory_descriptors, directory_components = _open_trusted_directory_chain(
+            output_path.parent,
+            no_follow=no_follow,
+            directory_flag=directory_flag,
+        )
+    except (OSError, WP070CanaryError) as exc:
+        raise WP070CanaryError("output path is unsafe") from exc
+    parent_descriptor = directory_descriptors[-1]
+    descriptor = -1
+    temp_name: str | None = None
+    failure: OSError | WP070CanaryError | None = None
+    try:
+        _revalidate_trusted_directory_chain(
+            directory_descriptors,
+            directory_components,
+        )
+        _validate_private_output_parent(parent_descriptor)
+        descriptor = _open_owner_only_output(
+            parent_descriptor,
+            output_path.name,
+            no_follow=no_follow,
+        )
+        if descriptor >= 0:
+            os.close(descriptor)
+            descriptor = -1
+        temp_name, descriptor = _create_owner_only_temp(
+            parent_descriptor,
+            output_path.name,
+            no_follow=no_follow,
+        )
+        os.close(descriptor)
+        descriptor = -1
+        os.unlink(temp_name, dir_fd=parent_descriptor)
+        temp_name = None
+        os.fsync(parent_descriptor)
+        _revalidate_trusted_directory_chain(
+            directory_descriptors,
+            directory_components,
+        )
+        _validate_private_output_parent(parent_descriptor)
+    except (OSError, WP070CanaryError) as exc:
+        failure = exc
+    finally:
+        if descriptor >= 0:
+            try:
+                os.close(descriptor)
+            except OSError as exc:
+                failure = failure or exc
+        if temp_name is not None:
+            try:
+                os.unlink(temp_name, dir_fd=parent_descriptor)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                failure = failure or exc
+        _close_directory_descriptors(directory_descriptors)
+    if isinstance(failure, WP070CanaryError):
+        raise failure
+    if failure is not None:
+        raise WP070CanaryError("output path is unsafe") from failure
+
+
+def write_owner_only_json(path: str | Path, value: Mapping[str, Any]) -> None:
+    output_path, no_follow, directory_flag = _output_path_requirements(path)
     try:
         data = (
             json.dumps(
@@ -307,24 +381,25 @@ def write_owner_only_json(path: str | Path, value: Mapping[str, Any]) -> None:
         ).encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise WP070CanaryError("output path is unsafe") from exc
-    no_follow = getattr(os, "O_NOFOLLOW", 0)
-    directory_flag = getattr(os, "O_DIRECTORY", 0)
-    if not no_follow or not directory_flag:
-        raise WP070CanaryError("output path is unsafe")
     try:
-        parent_descriptor = _open_stable_directory(
+        directory_descriptors, directory_components = _open_trusted_directory_chain(
             output_path.parent,
             no_follow=no_follow,
             directory_flag=directory_flag,
         )
-    except OSError as exc:
+    except (OSError, WP070CanaryError) as exc:
         raise WP070CanaryError("output path is unsafe") from exc
+    parent_descriptor = directory_descriptors[-1]
     descriptor = -1
     original_descriptor = -1
     temp_name: str | None = None
     failure: OSError | WP070CanaryError | None = None
     try:
-        _validate_owner_only_output_parent(parent_descriptor)
+        _revalidate_trusted_directory_chain(
+            directory_descriptors,
+            directory_components,
+        )
+        _validate_private_output_parent(parent_descriptor)
         original_descriptor = _open_owner_only_output(
             parent_descriptor,
             output_path.name,
@@ -355,7 +430,11 @@ def write_owner_only_json(path: str | Path, value: Mapping[str, Any]) -> None:
             != original_identity
         ):
             raise WP070CanaryError("output path is unsafe")
-        _validate_owner_only_output_parent(parent_descriptor)
+        _revalidate_trusted_directory_chain(
+            directory_descriptors,
+            directory_components,
+        )
+        _validate_private_output_parent(parent_descriptor)
         _assert_output_path_matches_data(
             parent_descriptor,
             temp_name,
@@ -378,7 +457,11 @@ def write_owner_only_json(path: str | Path, value: Mapping[str, Any]) -> None:
                 expected_identity=temp_identity,
                 expected_data=data,
             )
-            _validate_owner_only_output_parent(parent_descriptor)
+            _revalidate_trusted_directory_chain(
+                directory_descriptors,
+                directory_components,
+            )
+            _validate_private_output_parent(parent_descriptor)
         except (OSError, WP070CanaryError) as exc:
             _restore_previous_output(
                 parent_descriptor,
@@ -408,21 +491,30 @@ def write_owner_only_json(path: str | Path, value: Mapping[str, Any]) -> None:
                 pass
             except OSError as exc:
                 failure = failure or exc
-        try:
-            os.close(parent_descriptor)
-        except OSError as exc:
-            failure = failure or exc
+        _close_directory_descriptors(directory_descriptors)
     if isinstance(failure, WP070CanaryError):
         raise failure
     if failure is not None:
         raise WP070CanaryError("output path is unsafe") from failure
 
 
-def _validate_owner_only_output_parent(parent_descriptor: int) -> None:
-    metadata = os.fstat(parent_descriptor)
+def _validate_trusted_output_directory(metadata: os.stat_result) -> None:
+    mode = stat.S_IMODE(metadata.st_mode)
     if (
         not stat.S_ISDIR(metadata.st_mode)
-        or metadata.st_uid != os.getuid()
+        or metadata.st_uid not in {0, os.getuid()}
+        or (
+            mode & 0o022
+            and not (metadata.st_uid == 0 and mode & stat.S_ISVTX)
+        )
+    ):
+        raise WP070CanaryError("output path is unsafe")
+
+
+def _validate_private_output_parent(parent_descriptor: int) -> None:
+    metadata = os.fstat(parent_descriptor)
+    if (
+        metadata.st_uid != os.getuid()
         or stat.S_IMODE(metadata.st_mode) & 0o022
     ):
         raise WP070CanaryError("output path is unsafe")
@@ -718,24 +810,79 @@ def _write_all(descriptor: int, data: bytes) -> None:
         remaining = remaining[written:]
 
 
-def _open_stable_directory(
+def _open_trusted_directory_chain(
     path: Path,
     *,
     no_follow: int,
     directory_flag: int,
-) -> int:
+) -> tuple[tuple[int, ...], tuple[str, ...]]:
     flags = os.O_RDONLY | no_follow | directory_flag | getattr(os, "O_CLOEXEC", 0)
     absolute = Path(os.path.abspath(os.fspath(path)))
     descriptor = os.open(os.sep, flags)
+    descriptors = [descriptor]
+    components: list[str] = []
     try:
+        _validate_trusted_output_directory(os.fstat(descriptor))
         for component in absolute.parts[1:]:
             next_descriptor = os.open(component, flags, dir_fd=descriptor)
-            os.close(descriptor)
+            try:
+                _validate_trusted_output_directory(os.fstat(next_descriptor))
+            except BaseException:
+                os.close(next_descriptor)
+                raise
+            descriptors.append(next_descriptor)
+            components.append(component)
             descriptor = next_descriptor
-        return descriptor
+        chain = tuple(descriptors)
+        path_components = tuple(components)
+        _revalidate_trusted_directory_chain(chain, path_components)
+        return chain, path_components
     except BaseException:
-        os.close(descriptor)
+        _close_directory_descriptors(descriptors)
         raise
+
+
+def _revalidate_trusted_directory_chain(
+    descriptors: Sequence[int],
+    components: Sequence[str],
+) -> None:
+    if not descriptors or len(descriptors) != len(components) + 1:
+        raise WP070CanaryError("output path is unsafe")
+    root_metadata = os.fstat(descriptors[0])
+    root_path_metadata = os.stat(os.sep, follow_symlinks=False)
+    _validate_trusted_output_directory(root_metadata)
+    if (root_metadata.st_dev, root_metadata.st_ino) != (
+        root_path_metadata.st_dev,
+        root_path_metadata.st_ino,
+    ):
+        raise WP070CanaryError("output path is unsafe")
+    for parent_descriptor, component, child_descriptor in zip(
+        descriptors[:-1],
+        components,
+        descriptors[1:],
+        strict=True,
+    ):
+        child_metadata = os.fstat(child_descriptor)
+        linked_metadata = os.stat(
+            component,
+            dir_fd=parent_descriptor,
+            follow_symlinks=False,
+        )
+        _validate_trusted_output_directory(child_metadata)
+        _validate_trusted_output_directory(linked_metadata)
+        if (child_metadata.st_dev, child_metadata.st_ino) != (
+            linked_metadata.st_dev,
+            linked_metadata.st_ino,
+        ):
+            raise WP070CanaryError("output path is unsafe")
+
+
+def _close_directory_descriptors(descriptors: Sequence[int]) -> None:
+    for descriptor in reversed(descriptors):
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
 
 
 def _canonical_json(value: object) -> bytes:
@@ -1122,6 +1269,13 @@ def main(
     args = parser.parse_args(list(argv) if argv is not None else None)
     original_environment = dict(os.environ)
     try:
+        output_path = (
+            Path(os.path.abspath(os.fspath(Path(args.output).expanduser())))
+            if args.output
+            else None
+        )
+        if output_path is not None:
+            validate_owner_only_output_path(output_path)
         instances_dir = Path(args.instances_dir).expanduser()
         instance_name = str(args.instance or "").strip()
         load_project_dotenv_for_instances(instances_dir, environ=os.environ)
@@ -1164,8 +1318,8 @@ def main(
                     send_factory=send_factory or _runtime_send_factory,
                 )
             )
-        if args.output:
-            write_owner_only_json(args.output, output)
+        if output_path is not None:
+            write_owner_only_json(output_path, output)
         else:
             print(json.dumps(output, ensure_ascii=True, sort_keys=True))
         return 0

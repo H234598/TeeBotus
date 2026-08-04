@@ -300,8 +300,18 @@ python -m TeeBotus.admin wp070-canary apply \
 status-auth-autorisierte, nicht abgewählte private Telegramroute mit
 konfiguriertem Senderslot und führt keinen Claim, Send oder fachlichen Write
 aus. `--output` erzeugt oder überschreibt ausschließlich eine owner-only
-reguläre Einzel-Link-Datei ohne Symlinkfolge. Die Ausgabe enthält nur
-kanonische Hashes, feste Enums und UTC-Zeitstempel.
+reguläre Einzel-Link-Datei ohne Symlinkfolge. Vor Route, Bridge, Claim oder Send
+prüfen `preview` und `apply` den vollständigen Ausgabepfad. Der Pfad wird ab
+Root mit `openat`, `O_DIRECTORY` und `O_NOFOLLOW` geöffnet; jede Komponente muss
+Root oder der aktuellen UID gehören. Gruppen-/weltbeschreibbare Komponenten
+sind verboten, außer Root-eigenen Sticky-Verzeichnissen mit `/tmp`-Semantik als
+Vorfahren; der finale Parent muss der aktuellen UID gehören und darf nicht
+gruppen-/weltbeschreibbar sein. Beim atomaren Write bleiben alle
+Verzeichnisdeskriptoren gebunden, und jede Parent/Child-`dev`/`ino`-Zuordnung
+wird direkt vor dem Replace erneut geprüft. Vertrauensgrenze: Root und Prozesse
+derselben UID sind vertrauenswürdig; getrennte Benutzer erhalten entlang eines
+akzeptierten Pfads kein Rename-Recht. Die Ausgabe enthält nur kanonische Hashes,
+feste Enums und UTC-Zeitstempel.
 Der HMAC-Schlüssel wird domain-separiert aus dem bestehenden verschlüsselten
 Provider-Callback-Spool-Secret abgeleitet. Die Autorisierung läuft nach
 höchstens fünf Minuten ab. Der Route-Fingerprint bindet außerdem eine
