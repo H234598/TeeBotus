@@ -546,6 +546,90 @@ def test_wp070_preview_output_is_owner_only_under_default_umask(
     assert json.loads(output_path.read_text(encoding="utf-8"))["suite"] == "wp070-canary"
 
 
+def _wp070_output_temps(path: Path) -> list[Path]:
+    return list(path.parent.glob(f".{path.name}.*.tmp"))
+
+
+def test_owner_only_json_serialization_failure_preserves_existing_output(
+    tmp_path: Path,
+) -> None:
+    output_path = tmp_path / "authorization.json"
+    output_path.write_text("old authorization\n", encoding="utf-8")
+    output_path.chmod(0o600)
+
+    with pytest.raises(wp070.WP070CanaryError, match="output path is unsafe"):
+        wp070.write_owner_only_json(output_path, {"invalid": object()})
+
+    assert output_path.read_text(encoding="utf-8") == "old authorization\n"
+    assert _wp070_output_temps(output_path) == []
+
+
+@pytest.mark.parametrize("failure", ["write", "fsync", "replace"])
+def test_owner_only_json_failure_before_commit_preserves_existing_output(
+    tmp_path: Path,
+    monkeypatch,
+    failure: str,
+) -> None:
+    output_path = tmp_path / "evidence.json"
+    output_path.write_text("old evidence\n", encoding="utf-8")
+    output_path.chmod(0o600)
+    real_write = wp070.os.write
+    write_calls = 0
+
+    def fail(*_args: Any, **_kwargs: Any) -> None:
+        nonlocal write_calls
+        if failure == "write" and write_calls == 0:
+            write_calls += 1
+            descriptor, data = _args
+            real_write(descriptor, data[: max(1, len(data) // 2)])
+        raise OSError(f"injected {failure} failure")
+
+    monkeypatch.setattr(wp070.os, failure, fail)
+
+    with pytest.raises(wp070.WP070CanaryError, match="output path is unsafe"):
+        wp070.write_owner_only_json(output_path, {"ok": True})
+
+    assert output_path.read_text(encoding="utf-8") == "old evidence\n"
+    assert _wp070_output_temps(output_path) == []
+
+
+def test_owner_only_json_retries_short_writes_and_fsyncs_file_and_directory(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    output_path = tmp_path / "evidence.json"
+    output_path.write_text("old evidence\n", encoding="utf-8")
+    output_path.chmod(0o600)
+    real_write = wp070.os.write
+    real_fsync = wp070.os.fsync
+    write_calls = 0
+    fsync_calls = 0
+
+    def short_first_write(descriptor: int, data: bytes) -> int:
+        nonlocal write_calls
+        write_calls += 1
+        if write_calls == 1:
+            return real_write(descriptor, data[: max(1, len(data) // 2)])
+        return real_write(descriptor, data)
+
+    def record_fsync(descriptor: int) -> None:
+        nonlocal fsync_calls
+        fsync_calls += 1
+        real_fsync(descriptor)
+
+    monkeypatch.setattr(wp070.os, "write", short_first_write)
+    monkeypatch.setattr(wp070.os, "fsync", record_fsync)
+
+    wp070.write_owner_only_json(output_path, {"ok": True})
+
+    assert json.loads(output_path.read_text(encoding="utf-8")) == {"ok": True}
+    assert write_calls >= 2
+    assert fsync_calls == 2
+    assert output_path.stat().st_mode & 0o777 == 0o600
+    assert output_path.stat().st_nlink == 1
+    assert _wp070_output_temps(output_path) == []
+
+
 @pytest.mark.parametrize("unsafe_kind", ["symlink", "hardlink", "mode"])
 def test_wp070_preview_output_rejects_unsafe_existing_file(
     tmp_path: Path,
@@ -693,6 +777,11 @@ def test_wp070_apply_cli_uses_production_wiring_without_normal_outbox_writes(
     monkeypatch.setattr(HistoryDispatcherClient, "request_async", fake_dispatcher_request)
     monkeypatch.setattr(proactive_backends, "send_telegram_actions", fake_telegram_send)
     monkeypatch.setattr(AccountStore, "write_codex_history_outbox", forbid_outbox_write)
+    monkeypatch.setattr(
+        AccountStore,
+        "write_codex_history_dispatch_results",
+        forbid_outbox_write,
+    )
     monkeypatch.setattr(AccountStore, "write_status_outbox", forbid_outbox_write)
     monkeypatch.setattr(AccountStore, "write_status_dispatch_results", forbid_outbox_write)
 
@@ -726,6 +815,7 @@ def test_wp070_apply_cli_uses_production_wiring_without_normal_outbox_writes(
     ]
     assert outbox_writes == []
     assert store.read_codex_history_outbox(INSTANCE_STATE_ACCOUNT_ID) == []
+    assert store.read_codex_history_dispatch_results(INSTANCE_STATE_ACCOUNT_ID) == []
     assert store.read_status_outbox(account_id) == []
     assert store.read_status_dispatch_results(account_id) == []
     assert evidence_path.stat().st_mode & 0o777 == 0o600

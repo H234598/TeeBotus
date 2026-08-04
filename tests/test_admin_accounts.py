@@ -836,6 +836,74 @@ def test_status_auth_public_json_has_strict_schema_and_stable_error_codes(
     assert str(tmp_path) not in rendered
 
 
+@pytest.mark.parametrize("as_json", [True, False])
+def test_status_auth_public_status_counts_reject_untrusted_keys_and_values(
+    tmp_path: Path,
+    as_json: bool,
+) -> None:
+    instance_dir = make_instance(tmp_path)
+    store = AccountStore(
+        instance_dir / "data" / "accounts",
+        "Depressionsbot",
+        provider(),
+    )
+    account_id = store.resolve_or_create_account(
+        "telegram:user:status-count-projection",
+        display_label="Ada",
+    )
+    store.write_status_auth_state(
+        account_id,
+        {"schema_version": 1, "authorized": True},
+    )
+    report = build_status_auth_report(instances_dir=tmp_path, provider=provider())
+    status_auth = report["instances"][0]["status_auth"]
+    account = status_auth["accounts"][0]
+    secret_key = "Telegram_Token_Private"
+    secret_value = "telegram-token-private-value"
+    status_auth["outbox_status_counts"] = {
+        "sent": 2,
+        account_id: 3,
+        secret_key: 4,
+        "failed": account_id,
+    }
+    status_auth["dispatch_status_counts"] = {
+        "failed": 1,
+        "queued": secret_value,
+    }
+    account["outbox_status_counts"] = {
+        "queued": 1,
+        account_id: 5,
+        secret_key: 6,
+    }
+    account["dispatch_status_counts"] = {
+        "sent": 1,
+        "failed": secret_value,
+    }
+
+    output = status_auth_admin_module._build_status_auth_report_output(
+        report,
+        as_json=as_json,
+    )
+
+    assert account_id not in output
+    assert secret_key not in output
+    assert secret_value not in output
+    if as_json:
+        payload = json.loads(output)
+        public_status_auth = payload["instances"][0]["status_auth"]
+        assert public_status_auth["outbox_status_counts"] == {
+            "sent": 2,
+            "unknown": 7,
+        }
+        assert public_status_auth["dispatch_status_counts"] == {"failed": 1}
+        public_account = public_status_auth["accounts"][0]
+        assert public_account["outbox_status_counts"] == {
+            "queued": 1,
+            "unknown": 11,
+        }
+        assert public_account["dispatch_status_counts"] == {"sent": 1}
+
+
 def test_status_auth_report_cli_rejects_absolute_output_path(tmp_path: Path, capsys) -> None:
     instance_dir = make_instance(tmp_path)
     store = AccountStore(instance_dir / "data" / "accounts", "Depressionsbot", provider())

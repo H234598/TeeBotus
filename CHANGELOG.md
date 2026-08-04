@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.2 - 2026-08-04
+
+- Restrict public status-auth count maps to fixed proactive status codes and coalesce unknown persisted statuses.
+- Write WP-070 authorization and evidence JSON through owner-only, no-follow, crash-safe atomic replacement.
+- Cover Codex-History dispatch-result writes in WP-070 production-wiring no-artifact proof.
+
 ## 1.12.1 - 2026-08-04
 
 - Block WP-070 canaries before heartbeat or claim when encrypted provider callbacks remain unresolved or the spool cannot be proven empty.

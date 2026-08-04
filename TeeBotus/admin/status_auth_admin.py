@@ -23,7 +23,7 @@ from TeeBotus.runtime.accounts import (
     runtime_secret_provider,
 )
 from TeeBotus.runtime.dotenv import load_project_dotenv_for_instances
-from TeeBotus.runtime.proactive_agent import select_proactive_route
+from TeeBotus.runtime.proactive_agent import PROACTIVE_OUTBOX_STATUSES, select_proactive_route
 from TeeBotus.runtime.status_auth import DEFAULT_STATUS_AUTH_INSTANCES
 
 REPORT_SCHEMA_VERSION = 1
@@ -57,6 +57,8 @@ _SENSITIVE_IDENTITY_KEYS = {
     "raw_route",
 }
 _SAFE_PATH_SEGMENT_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*)")
+_PUBLIC_STATUS_CODES = frozenset({*PROACTIVE_OUTBOX_STATUSES, "unknown"})
+_MAX_PUBLIC_STATUS_COUNT = (1 << 31) - 1
 
 
 def _split_safe_relative_parts(value: str, *, operation: str) -> tuple[bool, tuple[str, ...]]:
@@ -224,15 +226,11 @@ def _public_status_auth_report(report: Mapping[str, Any]) -> dict[str, Any]:
                     "dispatch_results": int(
                         status_auth.get("dispatch_results", 0) or 0
                     ),
-                    "outbox_status_counts": dict(
-                        status_auth.get("outbox_status_counts", {})
-                        if isinstance(status_auth.get("outbox_status_counts"), Mapping)
-                        else {}
+                    "outbox_status_counts": _public_status_counts(
+                        status_auth.get("outbox_status_counts")
                     ),
-                    "dispatch_status_counts": dict(
-                        status_auth.get("dispatch_status_counts", {})
-                        if isinstance(status_auth.get("dispatch_status_counts"), Mapping)
-                        else {}
+                    "dispatch_status_counts": _public_status_counts(
+                        status_auth.get("dispatch_status_counts")
                     ),
                     "error_codes": _public_status_auth_error_codes(
                         status_auth.get("errors")
@@ -273,15 +271,11 @@ def _public_status_auth_account(account: Mapping[str, Any]) -> dict[str, Any]:
         ),
         "outbox_items": int(account.get("outbox_items", 0) or 0),
         "dispatch_results": int(account.get("dispatch_results", 0) or 0),
-        "outbox_status_counts": dict(
-            account.get("outbox_status_counts", {})
-            if isinstance(account.get("outbox_status_counts"), Mapping)
-            else {}
+        "outbox_status_counts": _public_status_counts(
+            account.get("outbox_status_counts")
         ),
-        "dispatch_status_counts": dict(
-            account.get("dispatch_status_counts", {})
-            if isinstance(account.get("dispatch_status_counts"), Mapping)
-            else {}
+        "dispatch_status_counts": _public_status_counts(
+            account.get("dispatch_status_counts")
         ),
         "error_code": (
             "account_state_unavailable" if account.get("error") else ""
@@ -305,6 +299,21 @@ def _public_status_auth_error_codes(value: object) -> list[str]:
         if code not in result:
             result.append(code)
     return result
+
+
+def _public_status_counts(value: object) -> dict[str, int]:
+    if not isinstance(value, Mapping):
+        return {}
+    counts: Counter[str] = Counter()
+    for raw_status, raw_count in value.items():
+        if type(raw_count) is not int or raw_count <= 0:
+            continue
+        status = str(raw_status or "").strip().casefold()
+        if status not in _PUBLIC_STATUS_CODES:
+            status = "unknown"
+        count = min(raw_count, _MAX_PUBLIC_STATUS_COUNT)
+        counts[status] = min(counts[status] + count, _MAX_PUBLIC_STATUS_COUNT)
+    return dict(sorted(counts.items()))
 
 
 def _sanitize_status_auth_output(output: str) -> str:
@@ -735,6 +744,8 @@ def _status_counts(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
         if not isinstance(row, Mapping):
             continue
         status = str(row.get("status") or "unknown").strip().casefold() or "unknown"
+        if status not in _PUBLIC_STATUS_CODES:
+            status = "unknown"
         counts[status] += 1
     return dict(sorted(counts.items()))
 

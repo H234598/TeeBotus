@@ -295,51 +295,178 @@ def write_owner_only_json(path: str | Path, value: Mapping[str, Any]) -> None:
     output_path = Path(path).expanduser()
     if output_path.name in {"", ".", ".."}:
         raise WP070CanaryError("output path is unsafe")
+    try:
+        data = (
+            json.dumps(
+                value,
+                ensure_ascii=True,
+                sort_keys=True,
+                allow_nan=False,
+            )
+            + "\n"
+        ).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise WP070CanaryError("output path is unsafe") from exc
     no_follow = getattr(os, "O_NOFOLLOW", 0)
     directory_flag = getattr(os, "O_DIRECTORY", 0)
     if not no_follow or not directory_flag:
         raise WP070CanaryError("output path is unsafe")
-    parent_descriptor = _open_stable_directory(
-        output_path.parent,
-        no_follow=no_follow,
-        directory_flag=directory_flag,
-    )
+    try:
+        parent_descriptor = _open_stable_directory(
+            output_path.parent,
+            no_follow=no_follow,
+            directory_flag=directory_flag,
+        )
+    except OSError as exc:
+        raise WP070CanaryError("output path is unsafe") from exc
+    descriptor = -1
+    temp_name: str | None = None
+    failure: OSError | WP070CanaryError | None = None
+    try:
+        original_identity = _owner_only_output_identity(
+            parent_descriptor,
+            output_path.name,
+            no_follow=no_follow,
+        )
+        temp_name, descriptor = _create_owner_only_temp(
+            parent_descriptor,
+            output_path.name,
+            no_follow=no_follow,
+        )
+        _write_all(descriptor, data)
+        os.fsync(descriptor)
+        os.close(descriptor)
+        descriptor = -1
+        if (
+            _owner_only_output_identity(
+                parent_descriptor,
+                output_path.name,
+                no_follow=no_follow,
+            )
+            != original_identity
+        ):
+            raise WP070CanaryError("output path is unsafe")
+        os.replace(
+            temp_name,
+            output_path.name,
+            src_dir_fd=parent_descriptor,
+            dst_dir_fd=parent_descriptor,
+        )
+        temp_name = None
+        os.fsync(parent_descriptor)
+    except (OSError, WP070CanaryError) as exc:
+        failure = exc
+    finally:
+        if descriptor >= 0:
+            try:
+                os.close(descriptor)
+            except OSError as exc:
+                failure = failure or exc
+        if temp_name is not None:
+            try:
+                os.unlink(temp_name, dir_fd=parent_descriptor)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                failure = failure or exc
+        try:
+            os.close(parent_descriptor)
+        except OSError as exc:
+            failure = failure or exc
+    if isinstance(failure, WP070CanaryError):
+        raise failure
+    if failure is not None:
+        raise WP070CanaryError("output path is unsafe") from failure
+
+
+def _owner_only_output_identity(
+    parent_descriptor: int,
+    name: str,
+    *,
+    no_follow: int,
+) -> tuple[int, int] | None:
     descriptor = -1
     try:
-        flags = os.O_WRONLY | no_follow | getattr(os, "O_CLOEXEC", 0)
+        descriptor = os.open(
+            name,
+            os.O_RDONLY | no_follow | getattr(os, "O_CLOEXEC", 0),
+            dir_fd=parent_descriptor,
+        )
+    except FileNotFoundError:
+        return None
+    try:
+        metadata = os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
+    if (
+        not stat.S_ISREG(metadata.st_mode)
+        or metadata.st_uid != os.getuid()
+        or metadata.st_nlink != 1
+        or stat.S_IMODE(metadata.st_mode) & 0o077
+    ):
+        raise WP070CanaryError("output path is unsafe")
+    return metadata.st_dev, metadata.st_ino
+
+
+def _create_owner_only_temp(
+    parent_descriptor: int,
+    output_name: str,
+    *,
+    no_follow: int,
+) -> tuple[str, int]:
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | no_follow
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    for _attempt in range(16):
+        temp_name = f".{output_name}.{secrets.token_hex(16)}.tmp"
+        descriptor = -1
         try:
-            descriptor = os.open(output_path.name, flags, dir_fd=parent_descriptor)
-        except FileNotFoundError:
             descriptor = os.open(
-                output_path.name,
-                flags | os.O_CREAT | os.O_EXCL,
+                temp_name,
+                flags,
                 0o600,
                 dir_fd=parent_descriptor,
             )
-        metadata = os.fstat(descriptor)
-        if (
-            not stat.S_ISREG(metadata.st_mode)
-            or metadata.st_uid != os.getuid()
-            or metadata.st_nlink != 1
-            or stat.S_IMODE(metadata.st_mode) & 0o077
-        ):
-            raise WP070CanaryError("output path is unsafe")
-        os.fchmod(descriptor, 0o600)
-        os.ftruncate(descriptor, 0)
-        data = (
-            json.dumps(value, ensure_ascii=True, sort_keys=True) + "\n"
-        ).encode("utf-8")
-        with os.fdopen(descriptor, "wb") as handle:
-            descriptor = -1
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-    except OSError as exc:
-        raise WP070CanaryError("output path is unsafe") from exc
-    finally:
-        if descriptor >= 0:
-            os.close(descriptor)
-        os.close(parent_descriptor)
+        except FileExistsError:
+            continue
+        try:
+            os.fchmod(descriptor, 0o600)
+            metadata = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(metadata.st_mode)
+                or metadata.st_uid != os.getuid()
+                or metadata.st_nlink != 1
+                or stat.S_IMODE(metadata.st_mode) != 0o600
+            ):
+                raise WP070CanaryError("output path is unsafe")
+            return temp_name, descriptor
+        except BaseException:
+            try:
+                if descriptor >= 0:
+                    os.close(descriptor)
+            finally:
+                try:
+                    os.unlink(temp_name, dir_fd=parent_descriptor)
+                except FileNotFoundError:
+                    pass
+            raise
+    raise WP070CanaryError("output path is unsafe")
+
+
+def _write_all(descriptor: int, data: bytes) -> None:
+    remaining = memoryview(data)
+    while remaining:
+        try:
+            written = os.write(descriptor, remaining)
+        except InterruptedError:
+            continue
+        if written <= 0 or written > len(remaining):
+            raise OSError("short output write")
+        remaining = remaining[written:]
 
 
 def _open_stable_directory(
