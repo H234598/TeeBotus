@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.1 - 2026-08-04
+
+- Block WP-070 canaries before heartbeat or claim when encrypted provider callbacks remain unresolved or the spool cannot be proven empty.
+- Bind signed canary authorization to keyed Telegram sender credential identity and reject same-slot token rotation before bridge creation.
+- Add owner-only canary authorization/evidence output, strict status-auth public schemas, and production-path no-outbox coverage.
+
 ## 1.12.0 - 2026-08-04
 
 - Add signed, owner-authorized one-recipient Telegram canary preview/apply flow for paused History-Dispatcher rollout verification.

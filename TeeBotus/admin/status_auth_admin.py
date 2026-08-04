@@ -103,14 +103,13 @@ def _sanitize_output(payload: Any) -> Any:
             should_redact = (
                 lowered in _SENSITIVE_REDACTION_KEYS
                 or lowered in _SENSITIVE_IDENTITY_KEYS
+                or lowered == "account_id"
                 or (lowered not in _SENSITIVE_FIELD_ALLOWLIST and any(fragment in lowered for fragment in _SENSITIVE_REDACTION_KEY_FRAGMENTS))
             )
             if should_redact:
                 result[str(key)] = _REDACTED_VALUE
             else:
                 result[str(key)] = _sanitize_output(value)
-        if "account_id" in result:
-            result["account_id"] = _REDACTED_VALUE
         return result
     return payload
 
@@ -167,13 +166,145 @@ def _write_status_auth_report(output_path: Path, report: dict[str, Any], *, as_j
 
 
 def _build_status_auth_report_output(report: dict[str, Any], *, as_json: bool) -> str:
-    safe_report = _sanitize_output(report)
+    public_report = (
+        _public_status_auth_report(report)
+        if report.get("scope") == "status_auth"
+        else report
+    )
+    safe_report = _sanitize_output(public_report)
     output = (
         json.dumps(safe_report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
         if as_json
         else render_text_report(safe_report)
     )
     return _sanitize_status_auth_output(output)
+
+
+def _public_status_auth_report(report: Mapping[str, Any]) -> dict[str, Any]:
+    totals = report.get("totals")
+    if not isinstance(totals, Mapping):
+        totals = {}
+    public_instances: list[dict[str, Any]] = []
+    raw_instances = report.get("instances")
+    if not isinstance(raw_instances, Sequence) or isinstance(
+        raw_instances,
+        (str, bytes, bytearray),
+    ):
+        raw_instances = ()
+    for raw_instance in raw_instances:
+        if not isinstance(raw_instance, Mapping):
+            continue
+        status_auth = raw_instance.get("status_auth")
+        if not isinstance(status_auth, Mapping):
+            status_auth = {}
+        raw_accounts = status_auth.get("accounts")
+        if not isinstance(raw_accounts, Sequence) or isinstance(
+            raw_accounts,
+            (str, bytes, bytearray),
+        ):
+            raw_accounts = ()
+        accounts = [
+            _public_status_auth_account(account)
+            for account in raw_accounts
+            if isinstance(account, Mapping)
+        ]
+        public_instances.append(
+            {
+                "instance": str(raw_instance.get("instance") or ""),
+                "accounts_root_exists": bool(
+                    raw_instance.get("accounts_root_exists") is True
+                ),
+                "status_auth": {
+                    "accounts": accounts,
+                    "account_count": int(status_auth.get("account_count", 0) or 0),
+                    "authorized_accounts": int(
+                        status_auth.get("authorized_accounts", 0) or 0
+                    ),
+                    "outbox_items": int(status_auth.get("outbox_items", 0) or 0),
+                    "dispatch_results": int(
+                        status_auth.get("dispatch_results", 0) or 0
+                    ),
+                    "outbox_status_counts": dict(
+                        status_auth.get("outbox_status_counts", {})
+                        if isinstance(status_auth.get("outbox_status_counts"), Mapping)
+                        else {}
+                    ),
+                    "dispatch_status_counts": dict(
+                        status_auth.get("dispatch_status_counts", {})
+                        if isinstance(status_auth.get("dispatch_status_counts"), Mapping)
+                        else {}
+                    ),
+                    "error_codes": _public_status_auth_error_codes(
+                        status_auth.get("errors")
+                    ),
+                },
+            }
+        )
+    return {
+        "schema_version": int(report.get("schema_version", 0) or 0),
+        "scope": "status_auth",
+        "generated_at": str(report.get("generated_at") or ""),
+        "instance_count": int(report.get("instance_count", 0) or 0),
+        "instances": public_instances,
+        "totals": {
+            key: int(totals.get(key, 0) or 0)
+            for key in (
+                "accounts",
+                "authorized_accounts",
+                "outbox_items",
+                "dispatch_results",
+                "store_errors",
+            )
+        },
+    }
+
+
+def _public_status_auth_account(account: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "account_id": _REDACTED_VALUE,
+        "authorized": bool(account.get("authorized") is True),
+        "authorized_at": str(account.get("authorized_at") or ""),
+        "updated_at": str(account.get("updated_at") or ""),
+        "route_error_code": (
+            "route_unavailable" if account.get("route_error") else ""
+        ),
+        "route": _public_route(
+            account.get("route") if isinstance(account.get("route"), Mapping) else None
+        ),
+        "outbox_items": int(account.get("outbox_items", 0) or 0),
+        "dispatch_results": int(account.get("dispatch_results", 0) or 0),
+        "outbox_status_counts": dict(
+            account.get("outbox_status_counts", {})
+            if isinstance(account.get("outbox_status_counts"), Mapping)
+            else {}
+        ),
+        "dispatch_status_counts": dict(
+            account.get("dispatch_status_counts", {})
+            if isinstance(account.get("dispatch_status_counts"), Mapping)
+            else {}
+        ),
+        "error_code": (
+            "account_state_unavailable" if account.get("error") else ""
+        ),
+    }
+
+
+def _public_status_auth_error_codes(value: object) -> list[str]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        return []
+    result: list[str] = []
+    for error in value:
+        normalized = str(error or "").casefold()
+        code = (
+            "store_unavailable"
+            if normalized.startswith("store:")
+            else "account_list_unavailable"
+            if normalized.startswith("account_list:")
+            else "report_unavailable"
+        )
+        if code not in result:
+            result.append(code)
+    return result
 
 
 def _sanitize_status_auth_output(output: str) -> str:

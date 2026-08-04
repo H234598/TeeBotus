@@ -756,6 +756,86 @@ def test_status_auth_report_cli_never_exposes_route_or_identity_secrets(
     assert "1" in output
 
 
+def test_status_auth_public_json_has_strict_schema_and_stable_error_codes(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    instance_dir = make_instance(tmp_path)
+    store = AccountStore(
+        instance_dir / "data" / "accounts",
+        "Depressionsbot",
+        provider(),
+    )
+    account_id = store.resolve_or_create_account(
+        "telegram:user:strict-public-schema",
+        display_label="Ada",
+    )
+    store.write_status_auth_state(
+        account_id,
+        {"schema_version": 1, "authorized": True},
+    )
+
+    def fail_route(_store: AccountStore, _account_id: str) -> dict[str, Any]:
+        raise AccountStoreError(
+            f"route failed at {instance_dir / 'data' / 'accounts' / account_id}"
+        )
+
+    monkeypatch.setattr(status_auth_admin_module, "select_proactive_route", fail_route)
+    report = build_status_auth_report(instances_dir=tmp_path, provider=provider())
+    internal_account = report["instances"][0]["status_auth"]["accounts"][0]
+    internal_account["Account_ID"] = account_id
+    internal_account["unexpected"] = f"exception path {account_id}"
+
+    payload = json.loads(
+        status_auth_admin_module._build_status_auth_report_output(
+            report,
+            as_json=True,
+        )
+    )
+
+    assert set(payload) == {
+        "schema_version",
+        "scope",
+        "generated_at",
+        "instance_count",
+        "instances",
+        "totals",
+    }
+    instance = payload["instances"][0]
+    assert set(instance) == {"instance", "accounts_root_exists", "status_auth"}
+    status_auth = instance["status_auth"]
+    assert set(status_auth) == {
+        "accounts",
+        "account_count",
+        "authorized_accounts",
+        "outbox_items",
+        "dispatch_results",
+        "outbox_status_counts",
+        "dispatch_status_counts",
+        "error_codes",
+    }
+    account = status_auth["accounts"][0]
+    assert set(account) == {
+        "account_id",
+        "authorized",
+        "authorized_at",
+        "updated_at",
+        "route_error_code",
+        "route",
+        "outbox_items",
+        "dispatch_results",
+        "outbox_status_counts",
+        "dispatch_status_counts",
+        "error_code",
+    }
+    assert account["account_id"] == "<redacted>"
+    assert account["route_error_code"] == "route_unavailable"
+    rendered = json.dumps(payload, sort_keys=True)
+    assert account_id not in rendered
+    assert "AccountStoreError" not in rendered
+    assert str(tmp_path) not in rendered
+
+
 def test_status_auth_report_cli_rejects_absolute_output_path(tmp_path: Path, capsys) -> None:
     instance_dir = make_instance(tmp_path)
     store = AccountStore(instance_dir / "data" / "accounts", "Depressionsbot", provider())

@@ -41,6 +41,8 @@ class ProviderV2WorkerError(RuntimeError):
 class ProviderBridge(Protocol):
     async def flush_provider_v2_spool(self) -> dict[str, int]: ...
 
+    async def provider_v2_spool_is_empty(self) -> bool: ...
+
     async def heartbeat_provider_v2(self, **kwargs: Any) -> dict[str, Any]: ...
 
     async def claim_provider_v2(
@@ -249,6 +251,15 @@ async def dispatch_provider_v2_canary(
     recipient_id_hash = str(normalized_canary["recipient_id_hash"])
     factory = request_id_factory or _default_request_id
     safe_lease = max(10, min(int(lease_seconds), 1800))
+
+    try:
+        spool_empty = await bridge.provider_v2_spool_is_empty()
+    except Exception as exc:
+        raise ProviderV2WorkerError(
+            "provider callback spool could not be verified"
+        ) from exc
+    if spool_empty is not True:
+        raise ProviderV2WorkerError("provider callback spool is not empty")
 
     await _heartbeat(
         bridge,

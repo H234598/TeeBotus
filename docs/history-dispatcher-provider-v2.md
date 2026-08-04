@@ -288,26 +288,34 @@ den normalen Codex-History-Outboxpfad noch einen Legacy-/Breitclaim-Fallback:
 python -m TeeBotus.admin wp070-canary preview \
   --instances-dir "$INSTANCES_DIR" --instance TeeBotus_Logger \
   --canary-id "$CANARY_ID" --recipient-id-hash "$RECIPIENT_ID_HASH" \
-  --format json
+  --format json --output "$AUTHORIZATION_JSON"
 
 python -m TeeBotus.admin wp070-canary apply \
   --instances-dir "$INSTANCES_DIR" --instance TeeBotus_Logger \
-  --authorization-json - --format json
+  --authorization-json "$AUTHORIZATION_JSON" --format json \
+  --output "$EVIDENCE_JSON"
 ```
 
 `preview` lädt die Projekt-Dotenv nur als Defaults, verlangt genau eine
 status-auth-autorisierte, nicht abgewählte private Telegramroute mit
 konfiguriertem Senderslot und führt keinen Claim, Send oder fachlichen Write
-aus. Die Ausgabe enthält nur kanonische Hashes, feste Enums und UTC-Zeitstempel.
+aus. `--output` erzeugt oder überschreibt ausschließlich eine owner-only
+reguläre Einzel-Link-Datei ohne Symlinkfolge. Die Ausgabe enthält nur
+kanonische Hashes, feste Enums und UTC-Zeitstempel.
 Der HMAC-Schlüssel wird domain-separiert aus dem bestehenden verschlüsselten
 Provider-Callback-Spool-Secret abgeleitet. Die Autorisierung läuft nach
-höchstens fünf Minuten ab.
+höchstens fünf Minuten ab. Der Route-Fingerprint bindet außerdem eine
+domain-separiert gehashte Telegram-Sender-Credential-Identität; ein Tokenwechsel
+im selben Slot invalidiert die Autorisierung, ohne Tokenmaterial offenzulegen.
 
 `apply` liest die signierte Autorisierung ausschließlich von stdin oder aus
 einer owner-only regulären Datei. Vor dem ersten Providercall prüft es Schema,
 HMAC, Ablauf, Zukunftsabweichung, Instanz, Status-Autorisierung, Senderslot und
-den neu berechneten Route-Fingerprint. Danach erlaubt es ausschließlich den
-paused-only `provider.v2.claim` mit `limit=1` und exakten Canary-Metadaten.
+den neu berechneten Route-Fingerprint. Danach beweist ein rein lesender Gate,
+dass der verschlüsselte Provider-Callback-Spool leer ist. Pending, beschädigte
+oder nicht prüfbare Einträge stoppen vor Heartbeat und Claim; der Canary flusht
+keine fremden Callbacks. Erst danach erlaubt er ausschließlich den paused-only
+`provider.v2.claim` mit `limit=1` und exakten Canary-Metadaten.
 
 Der Worker registriert genau den gebundenen Recipient, erneuert genau einmal,
 sendet höchstens einmal, meldet genau ein Recipientresultat und eine

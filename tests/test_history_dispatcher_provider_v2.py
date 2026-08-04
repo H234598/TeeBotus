@@ -514,3 +514,43 @@ def test_provider_callback_flush_stays_blocked_on_tampered_file(tmp_path: Path) 
 
     assert result == {"delivered": 0, "failed": 1}
     assert tampered.exists()
+
+
+@pytest.mark.parametrize("spool_state", ["pending", "tampered"])
+def test_provider_callback_spool_empty_gate_is_read_only_and_fail_closed(
+    tmp_path: Path,
+    spool_state: str,
+) -> None:
+    provider_spool = _provider_spool(tmp_path)
+    if spool_state == "pending":
+        provider_spool.enqueue({
+            "operation": "provider.v2.complete",
+            "request_id": "complete-pending",
+            "body": {
+                "target_delivery_id": "target_pending",
+                "worker_id": "worker",
+                "claim_token": "token_" + "e" * 40,
+                "retry_after_seconds": 0,
+            },
+        })
+    else:
+        (provider_spool.root / "tampered.bin").write_bytes(
+            b"not-an-encrypted-callback"
+        )
+    before = {
+        path.name: path.read_bytes()
+        for path in provider_spool.root.iterdir()
+    }
+    client = _RecordingClient([])
+    bridge = HistoryDispatcherBridge(
+        client,  # type: ignore[arg-type]
+        CallbackSpool(tmp_path / "legacy-spool"),
+        provider_spool=provider_spool,
+    )
+
+    assert asyncio.run(bridge.provider_v2_spool_is_empty()) is False
+    assert {
+        path.name: path.read_bytes()
+        for path in provider_spool.root.iterdir()
+    } == before
+    assert client.calls == []

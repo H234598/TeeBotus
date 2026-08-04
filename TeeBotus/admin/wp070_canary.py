@@ -49,6 +49,7 @@ from TeeBotus.runtime.status_auth import (
 
 
 AUTHORIZATION_DOMAIN = b"wp070-telegram-canary-authorization-v1"
+SENDER_CREDENTIAL_DOMAIN = b"wp070-telegram-sender-credential-v1"
 AUTHORIZATION_SCHEMA_VERSION = 1
 AUTHORIZATION_TTL = timedelta(minutes=5)
 MAX_FUTURE_SKEW = timedelta(seconds=30)
@@ -90,6 +91,7 @@ class WP070CanaryError(RuntimeError):
 class CanaryRoute:
     account_id: str = field(repr=False)
     route: Mapping[str, Any] = field(repr=False)
+    sender_credential_identity: str = field(repr=False)
     sender: object | None = field(default=None, repr=False, compare=False)
 
 
@@ -114,25 +116,43 @@ def _instance_store(
         normalized,
         secret_provider=provider,
         create_dirs=False,
+        memory_backend_enabled=False,
     )
 
 
 def _configured_telegram_slots(
     instances_dir: Path,
     env: Mapping[str, str],
-) -> frozenset[tuple[str, int]]:
+    *,
+    auth_key: bytes,
+) -> dict[tuple[str, int], str]:
     try:
         config = build_runtime_config(
             {**env, "TEEBOTUS_INSTANCES_DIR": str(instances_dir)}
         )
     except Exception as exc:
         raise WP070CanaryError("sender configuration is unavailable") from exc
-    return frozenset(
-        (instance.instance_name, account.slot)
+    return {
+        (instance.instance_name, account.slot): _sender_credential_identity(
+            auth_key,
+            account.telegram_token,
+        )
         for instance in config.instances
         for account in instance.accounts
         if account.channel == "telegram" and account.telegram_token
-    )
+    }
+
+
+def _sender_credential_identity(auth_key: bytes, token: str) -> str:
+    normalized = str(token or "").strip()
+    if not normalized:
+        raise WP070CanaryError("sender configuration is unavailable")
+    digest = hmac.new(
+        auth_key,
+        SENDER_CREDENTIAL_DOMAIN + b"\x00" + normalized.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return _SIGNATURE_PREFIX + digest
 
 
 def load_eligible_canary_routes(
@@ -144,8 +164,10 @@ def load_eligible_canary_routes(
     include_sender: bool,
 ) -> tuple[CanaryRoute, ...]:
     root = Path(instances_dir).expanduser()
-    store = _instance_store(root, instance_name, provider)
-    configured_slots = _configured_telegram_slots(root, env)
+    normalized_instance = str(instance_name or "").strip()
+    store = _instance_store(root, normalized_instance, provider)
+    auth_key = _auth_key(provider, normalized_instance)
+    configured_slots = _configured_telegram_slots(root, env, auth_key=auth_key)
     sender_builder = (
         runtime_sender_factory(root, env, channels=("telegram",))
         if include_sender
@@ -163,7 +185,7 @@ def load_eligible_canary_routes(
             route, _reason = resolve_private_telegram_admin_route(
                 store,
                 account_id,
-                instance_name=instance_name,
+                instance_name=normalized_instance,
                 instances_dir=root,
                 secret_provider=provider,
             )
@@ -173,7 +195,7 @@ def load_eligible_canary_routes(
             continue
         normalized_route = dict(route)
         source_instance = str(
-            normalized_route.get("route_source_instance") or instance_name
+            normalized_route.get("route_source_instance") or normalized_instance
         ).strip()
         normalized_route["route_source_instance"] = source_instance
         raw_slot = normalized_route.get("adapter_slot", 1)
@@ -210,6 +232,9 @@ def load_eligible_canary_routes(
             CanaryRoute(
                 account_id=account_id,
                 route=normalized_route,
+                sender_credential_identity=configured_slots[
+                    (source_instance, adapter_slot)
+                ],
                 sender=sender,
             )
         )
@@ -264,6 +289,77 @@ def read_authorization_json(
     if not isinstance(value, dict):
         raise WP070CanaryError("authorization input is invalid")
     return value
+
+
+def write_owner_only_json(path: str | Path, value: Mapping[str, Any]) -> None:
+    output_path = Path(path).expanduser()
+    if output_path.name in {"", ".", ".."}:
+        raise WP070CanaryError("output path is unsafe")
+    no_follow = getattr(os, "O_NOFOLLOW", 0)
+    directory_flag = getattr(os, "O_DIRECTORY", 0)
+    if not no_follow or not directory_flag:
+        raise WP070CanaryError("output path is unsafe")
+    parent_descriptor = _open_stable_directory(
+        output_path.parent,
+        no_follow=no_follow,
+        directory_flag=directory_flag,
+    )
+    descriptor = -1
+    try:
+        flags = os.O_WRONLY | no_follow | getattr(os, "O_CLOEXEC", 0)
+        try:
+            descriptor = os.open(output_path.name, flags, dir_fd=parent_descriptor)
+        except FileNotFoundError:
+            descriptor = os.open(
+                output_path.name,
+                flags | os.O_CREAT | os.O_EXCL,
+                0o600,
+                dir_fd=parent_descriptor,
+            )
+        metadata = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(metadata.st_mode)
+            or metadata.st_uid != os.getuid()
+            or metadata.st_nlink != 1
+            or stat.S_IMODE(metadata.st_mode) & 0o077
+        ):
+            raise WP070CanaryError("output path is unsafe")
+        os.fchmod(descriptor, 0o600)
+        os.ftruncate(descriptor, 0)
+        data = (
+            json.dumps(value, ensure_ascii=True, sort_keys=True) + "\n"
+        ).encode("utf-8")
+        with os.fdopen(descriptor, "wb") as handle:
+            descriptor = -1
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except OSError as exc:
+        raise WP070CanaryError("output path is unsafe") from exc
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+        os.close(parent_descriptor)
+
+
+def _open_stable_directory(
+    path: Path,
+    *,
+    no_follow: int,
+    directory_flag: int,
+) -> int:
+    flags = os.O_RDONLY | no_follow | directory_flag | getattr(os, "O_CLOEXEC", 0)
+    absolute = Path(os.path.abspath(os.fspath(path)))
+    descriptor = os.open(os.sep, flags)
+    try:
+        for component in absolute.parts[1:]:
+            next_descriptor = os.open(component, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = next_descriptor
+        return descriptor
+    except BaseException:
+        os.close(descriptor)
+        raise
 
 
 def _canonical_json(value: object) -> bytes:
@@ -329,6 +425,9 @@ def _normalized_route(candidate: CanaryRoute, *, require_sender: bool) -> dict[s
     chat_id = str(route.get("chat_id") or "").strip()
     raw_slot = route.get("adapter_slot", 1)
     source_instance = str(route.get("route_source_instance") or "").strip()
+    sender_credential_identity = str(
+        candidate.sender_credential_identity or ""
+    ).strip()
     if isinstance(raw_slot, bool):
         raise WP070CanaryError("route selection failed")
     try:
@@ -343,6 +442,12 @@ def _normalized_route(candidate: CanaryRoute, *, require_sender: bool) -> dict[s
         or not source_instance
         or "/" in source_instance
         or "\\" in source_instance
+        or not sender_credential_identity.startswith(_SIGNATURE_PREFIX)
+        or len(sender_credential_identity) != len(_SIGNATURE_PREFIX) + 64
+        or any(
+            character not in "0123456789abcdef"
+            for character in sender_credential_identity[len(_SIGNATURE_PREFIX) :]
+        )
         or (require_sender and not callable(candidate.sender))
     ):
         raise WP070CanaryError("route selection failed")
@@ -353,6 +458,7 @@ def _normalized_route(candidate: CanaryRoute, *, require_sender: bool) -> dict[s
         "chat_id": chat_id,
         "adapter_slot": adapter_slot,
         "route_source_instance": source_instance,
+        "sender_credential_identity": sender_credential_identity,
     }
 
 
@@ -626,6 +732,7 @@ def main(
         )
         command.add_argument("--instance", required=True)
         command.add_argument("--format", choices=("json",), default="json")
+        command.add_argument("--output", default="")
 
     preview_parser = commands.add_parser("preview")
     add_common(preview_parser)
@@ -640,20 +747,21 @@ def main(
     original_environment = dict(os.environ)
     try:
         instances_dir = Path(args.instances_dir).expanduser()
+        instance_name = str(args.instance or "").strip()
         load_project_dotenv_for_instances(instances_dir, environ=os.environ)
         resolved_provider = provider or runtime_secret_provider()
 
         def route_loader(include_sender: bool) -> Sequence[CanaryRoute]:
             return load_eligible_canary_routes(
                 instances_dir=instances_dir,
-                instance_name=args.instance,
+                instance_name=instance_name,
                 provider=resolved_provider,
                 env=os.environ,
                 include_sender=include_sender,
             )
         if args.command == "preview":
             output = preview_wp070_canary(
-                instance_name=args.instance,
+                instance_name=instance_name,
                 canary_id=args.canary_id,
                 recipient_id_hash=args.recipient_id_hash,
                 provider=resolved_provider,
@@ -661,18 +769,18 @@ def main(
             )
         else:
             authorization = read_authorization_json(args.authorization_json)
-            store = _instance_store(instances_dir, args.instance, resolved_provider)
+            store = _instance_store(instances_dir, instance_name, resolved_provider)
             resolved_bridge_factory = bridge_factory or (
                 lambda: build_provider_v2_bridge(
                     store,
-                    instance_name=args.instance,
+                    instance_name=instance_name,
                     socket_path=history_dispatcher_socket_path(os.environ),
                     secret_provider=resolved_provider,
                 )
             )
             output = asyncio.run(
                 apply_wp070_canary(
-                    instance_name=args.instance,
+                    instance_name=instance_name,
                     authorization=authorization,
                     provider=resolved_provider,
                     route_loader=route_loader,
@@ -680,7 +788,10 @@ def main(
                     send_factory=send_factory or _runtime_send_factory,
                 )
             )
-        print(json.dumps(output, ensure_ascii=True, sort_keys=True))
+        if args.output:
+            write_owner_only_json(args.output, output)
+        else:
+            print(json.dumps(output, ensure_ascii=True, sort_keys=True))
         return 0
     except Exception:
         print(

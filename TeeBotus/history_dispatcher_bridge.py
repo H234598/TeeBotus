@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import socket
+import stat
 import struct
 import threading
 import uuid
@@ -445,6 +446,30 @@ class ProviderCallbackSpool:
             + normalized_instance.encode("utf-8")
         )
         self._flush_thread_lock = threading.RLock()
+
+    def is_empty(self) -> bool:
+        """Return whether no callback or unsafe spool entry exists, without writes."""
+
+        try:
+            entries = list(os.scandir(self.root))
+        except OSError:
+            return False
+        for entry in entries:
+            if entry.name != PROVIDER_CALLBACK_SPOOL_LOCK_FILENAME:
+                return False
+            try:
+                metadata = entry.stat(follow_symlinks=False)
+            except OSError:
+                return False
+            if (
+                entry.is_symlink()
+                or not stat.S_ISREG(metadata.st_mode)
+                or metadata.st_nlink != 1
+                or metadata.st_uid != os.getuid()
+                or stat.S_IMODE(metadata.st_mode) & 0o077
+            ):
+                return False
+        return True
 
     @contextmanager
     def flush_lock(self):
@@ -1382,3 +1407,8 @@ class HistoryDispatcherBridge:
             if next(self.provider_spool.root.glob("*.bin"), None) is not None:
                 failed = max(failed, 1)
             return {"delivered": delivered, "failed": failed}
+
+    async def provider_v2_spool_is_empty(self) -> bool:
+        if self.provider_spool is None:
+            return False
+        return self.provider_spool.is_empty()

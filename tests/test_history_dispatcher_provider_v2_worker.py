@@ -280,6 +280,7 @@ def _canary_claim() -> dict[str, Any]:
 class FakeCanaryBridge(FakeBridge):
     def __init__(self) -> None:
         super().__init__()
+        self.spool_empty = True
         self.claim_batches = [[_canary_claim()], []]
         recipient_hash = "sha256:" + "2" * 64
         self.register_result = {
@@ -290,6 +291,10 @@ class FakeCanaryBridge(FakeBridge):
             "ok": True,
             "recipients": [{"recipient_ref": recipient_hash, "state": "delivered"}],
         }
+
+    async def provider_v2_spool_is_empty(self) -> bool:
+        self.calls.append(("spool-gate", {}))
+        return self.spool_empty
 
     async def claim_provider_v2(self, worker_id: str, **kwargs: Any) -> list[dict[str, Any]]:
         self.calls.append(("claim", {"worker_id": worker_id, **kwargs}))
@@ -334,6 +339,7 @@ def test_provider_v2_canary_delivers_once_and_requires_terminal_second_claim() -
     assert raw_message_ref not in json.dumps(result, sort_keys=True)
     assert sends == ["sha256:" + "2" * 64]
     assert [name for name, _body in bridge.calls] == [
+        "spool-gate",
         "heartbeat",
         "claim",
         "register",
@@ -354,6 +360,35 @@ def test_provider_v2_canary_delivers_once_and_requires_terminal_second_claim() -
     )
     complete = next(body for name, body in bridge.calls if name == "complete")
     assert complete["outcome"] == "delivered"
+
+
+def test_provider_v2_canary_blocks_before_heartbeat_or_claim_when_spool_is_not_empty(
+) -> None:
+    bridge = FakeCanaryBridge()
+    bridge.spool_empty = False
+    sends = 0
+
+    async def send(_claim: Mapping[str, Any], _recipient_ref: str) -> str:
+        nonlocal sends
+        sends += 1
+        return "telegram-message-7788"
+
+    with pytest.raises(
+        provider_worker.ProviderV2WorkerError,
+        match="callback spool is not empty",
+    ):
+        asyncio.run(
+            provider_worker.dispatch_provider_v2_canary(
+                bridge,  # type: ignore[arg-type]
+                worker_id="teebotus-worker",
+                canary=_canary(),
+                send=send,
+                request_id_factory=_request_id,
+            )
+        )
+
+    assert sends == 0
+    assert [name for name, _body in bridge.calls] == ["spool-gate"]
 
 
 @pytest.mark.parametrize("send_result", [None, ""])

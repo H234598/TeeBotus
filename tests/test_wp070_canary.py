@@ -5,6 +5,7 @@ import copy
 import hashlib
 import io
 import json
+import os
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -13,8 +14,14 @@ from typing import Any
 import pytest
 
 import TeeBotus.admin.wp070_canary as wp070
+import TeeBotus.runtime.proactive_backends as proactive_backends
 from TeeBotus.admin.__main__ import main as admin_main
-from TeeBotus.runtime.accounts import AccountStore, StaticSecretProvider
+from TeeBotus.history_dispatcher_bridge import HistoryDispatcherClient
+from TeeBotus.runtime.accounts import (
+    INSTANCE_STATE_ACCOUNT_ID,
+    AccountStore,
+    StaticSecretProvider,
+)
 
 
 CANARY_ID = "sha256:" + "1" * 64
@@ -42,6 +49,7 @@ def _route(
             "adapter_slot": 1,
             "route_source_instance": "TeeBotus_Logger",
         },
+        sender_credential_identity="hmac-sha256:" + "c" * 64,
         sender=sender,
     )
 
@@ -145,6 +153,10 @@ class FakeCanaryBridge:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.claim_count = 0
+
+    async def provider_v2_spool_is_empty(self) -> bool:
+        self.calls.append(("spool-gate", {}))
+        return True
 
     async def heartbeat_provider_v2(self, **kwargs: Any) -> dict[str, Any]:
         self.calls.append(("heartbeat", dict(kwargs)))
@@ -320,8 +332,20 @@ def _runtime_store(tmp_path: Path) -> tuple[Path, AccountStore, StaticSecretProv
         instance_dir / "data" / "accounts",
         "TeeBotus_Logger",
         provider,
+        memory_backend_enabled=False,
     )
     return instances_dir, store, provider
+
+
+def test_wp070_stores_disable_external_memory_backend(tmp_path: Path) -> None:
+    instances_dir, store, provider = _runtime_store(tmp_path)
+
+    assert store.memory_backend_enabled is False
+    assert wp070._instance_store(
+        instances_dir,
+        "TeeBotus_Logger",
+        provider,
+    ).memory_backend_enabled is False
 
 
 def _add_status_route(
@@ -374,7 +398,7 @@ def test_runtime_route_loader_filters_auth_privacy_opt_out_and_sender_slot(tmp_p
     )
     apply_routes = wp070.load_eligible_canary_routes(
         instances_dir=instances_dir,
-        instance_name="TeeBotus_Logger",
+        instance_name="  TeeBotus_Logger  ",
         provider=provider,
         env=env,
         include_sender=True,
@@ -383,6 +407,62 @@ def test_runtime_route_loader_filters_auth_privacy_opt_out_and_sender_slot(tmp_p
     assert [route.account_id for route in preview_routes] == [expected]
     assert [route.account_id for route in apply_routes] == [expected]
     assert callable(apply_routes[0].sender)
+    assert apply_routes[0].route["route_source_instance"] == "TeeBotus_Logger"
+
+
+def test_wp070_apply_rejects_same_slot_telegram_token_rotation_before_bridge(
+    tmp_path: Path,
+) -> None:
+    instances_dir, store, provider = _runtime_store(tmp_path)
+    account_id = _add_status_route(store, "telegram:user:6", chat_id="606")
+    preview_env = {
+        "TEEBOTUS_INSTANCES_DIR": str(instances_dir),
+        "TEEBOTUS_LOGGER_TELEGRAM_TOKEN": "preview-slot-one",
+    }
+    apply_env = {
+        "TEEBOTUS_INSTANCES_DIR": str(instances_dir),
+        "TEEBOTUS_LOGGER_TELEGRAM_TOKEN": "rotated-slot-one",
+    }
+    authorization = wp070.preview_wp070_canary(
+        instance_name="TeeBotus_Logger",
+        canary_id=CANARY_ID,
+        recipient_id_hash=_recipient_hash(account_id),
+        provider=provider,
+        route_loader=lambda include_sender: wp070.load_eligible_canary_routes(
+            instances_dir=instances_dir,
+            instance_name="TeeBotus_Logger",
+            provider=provider,
+            env=preview_env,
+            include_sender=include_sender,
+        ),
+        now=NOW,
+        nonce_factory=lambda _size: b"n" * 32,
+    )
+    bridge_factories: list[str] = []
+
+    with pytest.raises(wp070.WP070CanaryError, match="authorization is invalid"):
+        asyncio.run(
+            wp070.apply_wp070_canary(
+                instance_name="TeeBotus_Logger",
+                authorization=authorization,
+                provider=provider,
+                route_loader=lambda include_sender: wp070.load_eligible_canary_routes(
+                    instances_dir=instances_dir,
+                    instance_name="TeeBotus_Logger",
+                    provider=provider,
+                    env=apply_env,
+                    include_sender=include_sender,
+                ),
+                bridge_factory=lambda: bridge_factories.append("bridge")
+                or FakeCanaryBridge(),
+                send_factory=lambda _route: (
+                    lambda _claim, _recipient: "telegram-message-7788"
+                ),
+                now=NOW + timedelta(minutes=1),
+            )
+        )
+
+    assert bridge_factories == []
 
 
 def test_wp070_preview_cli_loads_project_dotenv_without_live_calls(
@@ -420,6 +500,240 @@ def test_wp070_preview_cli_loads_project_dotenv_without_live_calls(
     preview = json.loads(output.out)
     assert preview["receipt"]["recipient_id_hash"] == _recipient_hash(account_id)
     assert output.err == ""
+
+
+def _preview_cli_args(instances_dir: Path, account_id: str, output: Path) -> list[str]:
+    return [
+        "preview",
+        "--instances-dir",
+        str(instances_dir),
+        "--instance",
+        "TeeBotus_Logger",
+        "--canary-id",
+        CANARY_ID,
+        "--recipient-id-hash",
+        _recipient_hash(account_id),
+        "--output",
+        str(output),
+    ]
+
+
+def test_wp070_preview_output_is_owner_only_under_default_umask(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    instances_dir, store, provider = _runtime_store(tmp_path)
+    account_id = _add_status_route(store, "telegram:user:8", chat_id="808")
+    (tmp_path / ".env").write_text(
+        "TEEBOTUS_LOGGER_TELEGRAM_TOKEN=dotenv-slot-one\n",
+        encoding="utf-8",
+    )
+    output_path = tmp_path / "authorization.json"
+    previous_umask = os.umask(0o022)
+    try:
+        result = wp070.main(
+            _preview_cli_args(instances_dir, account_id, output_path),
+            provider=provider,
+        )
+    finally:
+        os.umask(previous_umask)
+
+    assert result == 0
+    assert capsys.readouterr().out == ""
+    metadata = output_path.stat()
+    assert metadata.st_mode & 0o777 == 0o600
+    assert metadata.st_nlink == 1
+    assert json.loads(output_path.read_text(encoding="utf-8"))["suite"] == "wp070-canary"
+
+
+@pytest.mark.parametrize("unsafe_kind", ["symlink", "hardlink", "mode"])
+def test_wp070_preview_output_rejects_unsafe_existing_file(
+    tmp_path: Path,
+    capsys,
+    unsafe_kind: str,
+) -> None:
+    instances_dir, store, provider = _runtime_store(tmp_path)
+    account_id = _add_status_route(store, "telegram:user:9", chat_id="909")
+    (tmp_path / ".env").write_text(
+        "TEEBOTUS_LOGGER_TELEGRAM_TOKEN=dotenv-slot-one\n",
+        encoding="utf-8",
+    )
+    output_path = tmp_path / "authorization.json"
+    target = tmp_path / "existing.json"
+    target.write_text("unchanged", encoding="utf-8")
+    target.chmod(0o600)
+    if unsafe_kind == "symlink":
+        output_path.symlink_to(target)
+    elif unsafe_kind == "hardlink":
+        os.link(target, output_path)
+    else:
+        output_path.write_text("unchanged", encoding="utf-8")
+        output_path.chmod(0o644)
+
+    result = wp070.main(
+        _preview_cli_args(instances_dir, account_id, output_path),
+        provider=provider,
+    )
+
+    assert result == 2
+    assert target.read_text(encoding="utf-8") == "unchanged"
+    if unsafe_kind == "mode":
+        assert output_path.read_text(encoding="utf-8") == "unchanged"
+    assert "wp070_canary_rejected" in capsys.readouterr().err
+
+
+def test_wp070_apply_cli_uses_production_wiring_without_normal_outbox_writes(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    instances_dir, store, provider = _runtime_store(tmp_path)
+    account_id = _add_status_route(store, "telegram:user:10", chat_id="1010")
+    (tmp_path / ".env").write_text(
+        "TEEBOTUS_LOGGER_TELEGRAM_TOKEN=dotenv-slot-one\n",
+        encoding="utf-8",
+    )
+    authorization_path = tmp_path / "authorization.json"
+    evidence_path = tmp_path / "evidence.json"
+    assert wp070.main(
+        _preview_cli_args(instances_dir, account_id, authorization_path),
+        provider=provider,
+    ) == 0
+    assert capsys.readouterr().out == ""
+
+    dispatcher_calls: list[str] = []
+    claim_count = 0
+
+    async def fake_dispatcher_request(
+        _client: HistoryDispatcherClient,
+        operation: str,
+        body: Mapping[str, Any] | None = None,
+        *,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
+        nonlocal claim_count
+        del request_id
+        payload = dict(body or {})
+        dispatcher_calls.append(operation)
+        if operation == "provider.v2.claim":
+            claim_count += 1
+            claims: list[dict[str, Any]] = []
+            if claim_count == 1:
+                claims = [{
+                    "target_delivery_id": "delivery-" + "d" * 64,
+                    "route_plan_id": "route_1",
+                    "event_id": "sha256:f3e5720d26218cb5ee77036cbb343519e3bbd7c556c1871129ee968a8f4aed2b",
+                    "target_id": "telegram",
+                    "provider_id": "teebotus",
+                    "provider_schema_version": 1,
+                    "binding": {
+                        "schema_version": 1,
+                        "provider": "teebotus",
+                        "bridge_capability": "history-dispatcher-telegram-v2",
+                    },
+                    "attempt_no": 1,
+                    "worker_id": "teebotus:telegram",
+                    "capability_version": "history-dispatcher-telegram-v2",
+                    "claim_token": "token_" + "a" * 40,
+                    "claim_expires_at": "2026-08-04T08:02:00Z",
+                    "payload": {
+                        "text": "WP070 authorized Telegram canary.",
+                        "project_id": "sha256:14b3611b89e7ebcf11e0131b6bcdb24c6ef27faa57f9d23f3c8338259fa4c0cd",
+                        "project_label": "History Dispatcher",
+                        "history_kind": "task_completion",
+                        "timestamp": "2026-08-04T08:00:00Z",
+                        "source_ordinal": 1,
+                    },
+                    "successful_recipient_refs": [],
+                    "open_recipient_refs": [],
+                    "canary": payload["canary"],
+                }]
+            return {
+                "ok": True,
+                "data": {"ok": True, "schema_version": 2, "claims": claims},
+            }
+        if operation == "provider.v2.register_recipients":
+            return {
+                "ok": True,
+                "data": {
+                    "ok": True,
+                    "recipients": [{
+                        "recipient_ref": payload["recipient_refs"][0],
+                        "state": "pending",
+                    }],
+                },
+            }
+        if operation == "provider.v2.record_recipients":
+            return {
+                "ok": True,
+                "data": {
+                    "ok": True,
+                    "recipients": [{
+                        "recipient_ref": payload["outcomes"][0]["recipient_ref"],
+                        "state": "delivered",
+                    }],
+                },
+            }
+        if operation == "provider.v2.complete":
+            return {"ok": True, "data": {"ok": True, "state": "delivered"}}
+        return {"ok": True, "data": {"ok": True}}
+
+    telegram_calls: list[list[Any]] = []
+
+    def fake_telegram_send(_api: Any, actions: list[Any]) -> list[int]:
+        telegram_calls.append(actions)
+        return [7788]
+
+    outbox_writes: list[str] = []
+
+    def forbid_outbox_write(_store: AccountStore, *_args: Any, **_kwargs: Any) -> None:
+        outbox_writes.append("write")
+        raise AssertionError("normal outbox write is forbidden")
+
+    monkeypatch.setattr(HistoryDispatcherClient, "request_async", fake_dispatcher_request)
+    monkeypatch.setattr(proactive_backends, "send_telegram_actions", fake_telegram_send)
+    monkeypatch.setattr(AccountStore, "write_codex_history_outbox", forbid_outbox_write)
+    monkeypatch.setattr(AccountStore, "write_status_outbox", forbid_outbox_write)
+    monkeypatch.setattr(AccountStore, "write_status_dispatch_results", forbid_outbox_write)
+
+    result = wp070.main(
+        [
+            "apply",
+            "--instances-dir",
+            str(instances_dir),
+            "--instance",
+            "TeeBotus_Logger",
+            "--authorization-json",
+            str(authorization_path),
+            "--output",
+            str(evidence_path),
+        ],
+        provider=provider,
+    )
+
+    assert result == 0
+    assert capsys.readouterr().out == ""
+    assert len(telegram_calls) == 1
+    assert len(telegram_calls[0]) == 1
+    assert dispatcher_calls == [
+        "provider.v2.heartbeat",
+        "provider.v2.claim",
+        "provider.v2.register_recipients",
+        "provider.v2.renew",
+        "provider.v2.record_recipients",
+        "provider.v2.complete",
+        "provider.v2.claim",
+    ]
+    assert outbox_writes == []
+    assert store.read_codex_history_outbox(INSTANCE_STATE_ACCOUNT_ID) == []
+    assert store.read_status_outbox(account_id) == []
+    assert store.read_status_dispatch_results(account_id) == []
+    assert evidence_path.stat().st_mode & 0o777 == 0o600
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    assert evidence["ok"] is True
+    assert evidence["external_message_ref_hash"] == (
+        "sha256:" + hashlib.sha256(b"7788").hexdigest()
+    )
 
 
 def test_authorization_file_requires_owner_only_regular_file(tmp_path: Path) -> None:
