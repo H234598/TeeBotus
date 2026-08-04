@@ -320,14 +320,24 @@ def write_owner_only_json(path: str | Path, value: Mapping[str, Any]) -> None:
     except OSError as exc:
         raise WP070CanaryError("output path is unsafe") from exc
     descriptor = -1
+    original_descriptor = -1
     temp_name: str | None = None
     failure: OSError | WP070CanaryError | None = None
     try:
-        original_identity = _owner_only_output_identity(
+        _validate_owner_only_output_parent(parent_descriptor)
+        original_descriptor = _open_owner_only_output(
             parent_descriptor,
             output_path.name,
             no_follow=no_follow,
         )
+        if original_descriptor >= 0:
+            original_metadata = os.fstat(original_descriptor)
+            original_identity = (
+                original_metadata.st_dev,
+                original_metadata.st_ino,
+            )
+        else:
+            original_identity = None
         temp_name, descriptor = _create_owner_only_temp(
             parent_descriptor,
             output_path.name,
@@ -335,8 +345,7 @@ def write_owner_only_json(path: str | Path, value: Mapping[str, Any]) -> None:
         )
         _write_all(descriptor, data)
         os.fsync(descriptor)
-        os.close(descriptor)
-        descriptor = -1
+        temp_identity = _output_file_identity(os.fstat(descriptor))
         if (
             _owner_only_output_identity(
                 parent_descriptor,
@@ -346,6 +355,14 @@ def write_owner_only_json(path: str | Path, value: Mapping[str, Any]) -> None:
             != original_identity
         ):
             raise WP070CanaryError("output path is unsafe")
+        _validate_owner_only_output_parent(parent_descriptor)
+        _assert_output_path_matches_data(
+            parent_descriptor,
+            temp_name,
+            no_follow=no_follow,
+            expected_identity=temp_identity,
+            expected_data=data,
+        )
         os.replace(
             temp_name,
             output_path.name,
@@ -353,6 +370,23 @@ def write_owner_only_json(path: str | Path, value: Mapping[str, Any]) -> None:
             dst_dir_fd=parent_descriptor,
         )
         temp_name = None
+        try:
+            _assert_output_path_matches_data(
+                parent_descriptor,
+                output_path.name,
+                no_follow=no_follow,
+                expected_identity=temp_identity,
+                expected_data=data,
+            )
+            _validate_owner_only_output_parent(parent_descriptor)
+        except (OSError, WP070CanaryError) as exc:
+            _restore_previous_output(
+                parent_descriptor,
+                output_path.name,
+                original_descriptor=original_descriptor,
+                no_follow=no_follow,
+            )
+            raise WP070CanaryError("output path is unsafe") from exc
         os.fsync(parent_descriptor)
     except (OSError, WP070CanaryError) as exc:
         failure = exc
@@ -360,6 +394,11 @@ def write_owner_only_json(path: str | Path, value: Mapping[str, Any]) -> None:
         if descriptor >= 0:
             try:
                 os.close(descriptor)
+            except OSError as exc:
+                failure = failure or exc
+        if original_descriptor >= 0:
+            try:
+                os.close(original_descriptor)
             except OSError as exc:
                 failure = failure or exc
         if temp_name is not None:
@@ -379,33 +418,243 @@ def write_owner_only_json(path: str | Path, value: Mapping[str, Any]) -> None:
         raise WP070CanaryError("output path is unsafe") from failure
 
 
+def _validate_owner_only_output_parent(parent_descriptor: int) -> None:
+    metadata = os.fstat(parent_descriptor)
+    if (
+        not stat.S_ISDIR(metadata.st_mode)
+        or metadata.st_uid != os.getuid()
+        or stat.S_IMODE(metadata.st_mode) & 0o022
+    ):
+        raise WP070CanaryError("output path is unsafe")
+
+
+def _open_owner_only_output(
+    parent_descriptor: int,
+    name: str,
+    *,
+    no_follow: int,
+) -> int:
+    descriptor = -1
+    try:
+        descriptor = os.open(
+            name,
+            os.O_RDONLY
+            | os.O_NONBLOCK
+            | no_follow
+            | getattr(os, "O_CLOEXEC", 0),
+            dir_fd=parent_descriptor,
+        )
+    except FileNotFoundError:
+        return -1
+    try:
+        metadata = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(metadata.st_mode)
+            or metadata.st_uid != os.getuid()
+            or metadata.st_nlink != 1
+            or stat.S_IMODE(metadata.st_mode) & 0o077
+        ):
+            raise WP070CanaryError("output path is unsafe")
+        return descriptor
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
+def _output_file_identity(metadata: os.stat_result) -> tuple[int, int, int, int, int, int]:
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_uid,
+        stat.S_IMODE(metadata.st_mode),
+        metadata.st_nlink,
+        metadata.st_size,
+    )
+
+
 def _owner_only_output_identity(
     parent_descriptor: int,
     name: str,
     *,
     no_follow: int,
 ) -> tuple[int, int] | None:
-    descriptor = -1
-    try:
-        descriptor = os.open(
-            name,
-            os.O_RDONLY | no_follow | getattr(os, "O_CLOEXEC", 0),
-            dir_fd=parent_descriptor,
-        )
-    except FileNotFoundError:
+    descriptor = _open_owner_only_output(
+        parent_descriptor,
+        name,
+        no_follow=no_follow,
+    )
+    if descriptor < 0:
         return None
     try:
         metadata = os.fstat(descriptor)
     finally:
         os.close(descriptor)
-    if (
-        not stat.S_ISREG(metadata.st_mode)
-        or metadata.st_uid != os.getuid()
-        or metadata.st_nlink != 1
-        or stat.S_IMODE(metadata.st_mode) & 0o077
-    ):
-        raise WP070CanaryError("output path is unsafe")
     return metadata.st_dev, metadata.st_ino
+
+
+def _assert_output_path_matches_data(
+    parent_descriptor: int,
+    name: str,
+    *,
+    no_follow: int,
+    expected_identity: tuple[int, int, int, int, int, int],
+    expected_data: bytes,
+) -> None:
+    descriptor = _open_owner_only_output(
+        parent_descriptor,
+        name,
+        no_follow=no_follow,
+    )
+    if descriptor < 0:
+        raise WP070CanaryError("output path is unsafe")
+    try:
+        if (
+            _output_file_identity(os.fstat(descriptor)) != expected_identity
+            or not _descriptor_matches_data(descriptor, expected_data)
+        ):
+            raise WP070CanaryError("output path is unsafe")
+    finally:
+        os.close(descriptor)
+
+
+def _descriptor_matches_data(descriptor: int, expected: bytes) -> bool:
+    metadata = os.fstat(descriptor)
+    if metadata.st_size != len(expected):
+        return False
+    offset = 0
+    while offset < len(expected):
+        try:
+            chunk = os.pread(descriptor, min(64 * 1024, len(expected) - offset), offset)
+        except InterruptedError:
+            continue
+        if not chunk or chunk != expected[offset : offset + len(chunk)]:
+            return False
+        offset += len(chunk)
+    return True
+
+
+def _restore_previous_output(
+    parent_descriptor: int,
+    output_name: str,
+    *,
+    original_descriptor: int,
+    no_follow: int,
+) -> None:
+    recovery_name: str | None = None
+    recovery_descriptor = -1
+    try:
+        if original_descriptor < 0:
+            try:
+                os.unlink(output_name, dir_fd=parent_descriptor)
+            except FileNotFoundError:
+                pass
+            os.fsync(parent_descriptor)
+            return
+        recovery_name, recovery_descriptor = _create_owner_only_temp(
+            parent_descriptor,
+            output_name,
+            no_follow=no_follow,
+        )
+        _copy_descriptor(original_descriptor, recovery_descriptor)
+        os.fsync(recovery_descriptor)
+        recovery_identity = _output_file_identity(os.fstat(recovery_descriptor))
+        _assert_output_path_matches_descriptor(
+            parent_descriptor,
+            recovery_name,
+            no_follow=no_follow,
+            expected_identity=recovery_identity,
+            expected_descriptor=original_descriptor,
+        )
+        os.replace(
+            recovery_name,
+            output_name,
+            src_dir_fd=parent_descriptor,
+            dst_dir_fd=parent_descriptor,
+        )
+        recovery_name = None
+        _assert_output_path_matches_descriptor(
+            parent_descriptor,
+            output_name,
+            no_follow=no_follow,
+            expected_identity=recovery_identity,
+            expected_descriptor=original_descriptor,
+        )
+        os.fsync(parent_descriptor)
+    except BaseException:
+        try:
+            os.unlink(output_name, dir_fd=parent_descriptor)
+        except FileNotFoundError:
+            pass
+        try:
+            os.fsync(parent_descriptor)
+        except OSError:
+            pass
+        raise
+    finally:
+        if recovery_descriptor >= 0:
+            os.close(recovery_descriptor)
+        if recovery_name is not None:
+            try:
+                os.unlink(recovery_name, dir_fd=parent_descriptor)
+            except FileNotFoundError:
+                pass
+
+
+def _copy_descriptor(source: int, destination: int) -> None:
+    size = os.fstat(source).st_size
+    offset = 0
+    while offset < size:
+        try:
+            chunk = os.pread(source, min(64 * 1024, size - offset), offset)
+        except InterruptedError:
+            continue
+        if not chunk:
+            raise OSError("incomplete output recovery read")
+        _write_all(destination, chunk)
+        offset += len(chunk)
+
+
+def _assert_output_path_matches_descriptor(
+    parent_descriptor: int,
+    name: str,
+    *,
+    no_follow: int,
+    expected_identity: tuple[int, int, int, int, int, int],
+    expected_descriptor: int,
+) -> None:
+    descriptor = _open_owner_only_output(
+        parent_descriptor,
+        name,
+        no_follow=no_follow,
+    )
+    if descriptor < 0:
+        raise WP070CanaryError("output path is unsafe")
+    try:
+        if (
+            _output_file_identity(os.fstat(descriptor)) != expected_identity
+            or not _descriptors_have_same_content(descriptor, expected_descriptor)
+        ):
+            raise WP070CanaryError("output path is unsafe")
+    finally:
+        os.close(descriptor)
+
+
+def _descriptors_have_same_content(left: int, right: int) -> bool:
+    left_size = os.fstat(left).st_size
+    if left_size != os.fstat(right).st_size:
+        return False
+    offset = 0
+    while offset < left_size:
+        length = min(64 * 1024, left_size - offset)
+        try:
+            left_chunk = os.pread(left, length, offset)
+            right_chunk = os.pread(right, length, offset)
+        except InterruptedError:
+            continue
+        if not left_chunk or left_chunk != right_chunk:
+            return False
+        offset += len(left_chunk)
+    return True
 
 
 def _create_owner_only_temp(
@@ -415,7 +664,7 @@ def _create_owner_only_temp(
     no_follow: int,
 ) -> tuple[str, int]:
     flags = (
-        os.O_WRONLY
+        os.O_RDWR
         | os.O_CREAT
         | os.O_EXCL
         | no_follow

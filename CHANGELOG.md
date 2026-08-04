@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.12.3 - 2026-08-04
+
+- Bind WP-070 atomic output replacement to the fsynced temporary inode and restore prior evidence on commit mismatch.
+- Reject FIFO and other non-regular output destinations through nonblocking no-follow classification.
+
 ## 1.12.2 - 2026-08-04
 
 - Restrict public status-auth count maps to fixed proactive status codes and coalesce unknown persisted statuses.

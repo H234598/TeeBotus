@@ -6,6 +6,8 @@ import hashlib
 import io
 import json
 import os
+import subprocess
+import sys
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -628,6 +630,98 @@ def test_owner_only_json_retries_short_writes_and_fsyncs_file_and_directory(
     assert output_path.stat().st_mode & 0o777 == 0o600
     assert output_path.stat().st_nlink == 1
     assert _wp070_output_temps(output_path) == []
+
+
+@pytest.mark.parametrize("attacker_mode", [0o600, 0o644])
+def test_owner_only_json_rejects_temp_path_substitution_and_restores_existing_output(
+    tmp_path: Path,
+    monkeypatch,
+    attacker_mode: int,
+) -> None:
+    output_path = tmp_path / "evidence.json"
+    output_path.write_text("old evidence\n", encoding="utf-8")
+    output_path.chmod(0o600)
+    real_replace = wp070.os.replace
+    replace_calls = 0
+
+    def substitute_temp_before_replace(
+        source: str,
+        target: str,
+        *,
+        src_dir_fd: int,
+        dst_dir_fd: int,
+    ) -> None:
+        nonlocal replace_calls
+        replace_calls += 1
+        if replace_calls == 1:
+            os.unlink(source, dir_fd=src_dir_fd)
+            attacker = os.open(
+                source,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                attacker_mode,
+                dir_fd=src_dir_fd,
+            )
+            try:
+                os.fchmod(attacker, attacker_mode)
+                os.write(attacker, b'{"attacker": true}\n')
+            finally:
+                os.close(attacker)
+        real_replace(
+            source,
+            target,
+            src_dir_fd=src_dir_fd,
+            dst_dir_fd=dst_dir_fd,
+        )
+
+    monkeypatch.setattr(wp070.os, "replace", substitute_temp_before_replace)
+
+    with pytest.raises(wp070.WP070CanaryError, match="output path is unsafe"):
+        wp070.write_owner_only_json(output_path, {"ok": True})
+
+    assert output_path.read_text(encoding="utf-8") == "old evidence\n"
+    assert output_path.stat().st_mode & 0o777 == 0o600
+    assert output_path.stat().st_nlink == 1
+    assert _wp070_output_temps(output_path) == []
+
+
+def test_owner_only_json_rejects_group_writable_parent(tmp_path: Path) -> None:
+    output_dir = tmp_path / "shared"
+    output_dir.mkdir(mode=0o770)
+    output_dir.chmod(0o770)
+    output_path = output_dir / "evidence.json"
+
+    with pytest.raises(wp070.WP070CanaryError, match="output path is unsafe"):
+        wp070.write_owner_only_json(output_path, {"ok": True})
+
+    assert not output_path.exists()
+    assert _wp070_output_temps(output_path) == []
+
+
+def test_owner_only_json_rejects_fifo_without_blocking(tmp_path: Path) -> None:
+    output_path = tmp_path / "evidence.fifo"
+    os.mkfifo(output_path, mode=0o600)
+    command = """
+import sys
+from TeeBotus.admin.wp070_canary import WP070CanaryError, write_owner_only_json
+
+try:
+    write_owner_only_json(sys.argv[1], {"ok": True})
+except WP070CanaryError:
+    raise SystemExit(0)
+raise SystemExit(1)
+"""
+
+    result = subprocess.run(
+        [sys.executable, "-c", command, str(output_path)],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=8,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert output_path.is_fifo()
 
 
 @pytest.mark.parametrize("unsafe_kind", ["symlink", "hardlink", "mode"])
