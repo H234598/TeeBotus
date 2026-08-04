@@ -116,7 +116,6 @@ def _instance_store(
         normalized,
         secret_provider=provider,
         create_dirs=False,
-        memory_backend_enabled=False,
     )
 
 

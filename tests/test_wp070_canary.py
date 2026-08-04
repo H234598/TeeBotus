@@ -340,7 +340,7 @@ def _runtime_store(tmp_path: Path) -> tuple[Path, AccountStore, StaticSecretProv
     return instances_dir, store, provider
 
 
-def test_wp070_stores_disable_external_memory_backend(tmp_path: Path) -> None:
+def test_wp070_stores_use_configured_memory_backend(tmp_path: Path) -> None:
     instances_dir, store, provider = _runtime_store(tmp_path)
 
     assert store.memory_backend_enabled is False
@@ -348,7 +348,7 @@ def test_wp070_stores_disable_external_memory_backend(tmp_path: Path) -> None:
         instances_dir,
         "TeeBotus_Logger",
         provider,
-    ).memory_backend_enabled is False
+    ).memory_backend_enabled is True
 
 
 def _add_status_route(
@@ -411,6 +411,50 @@ def test_runtime_route_loader_filters_auth_privacy_opt_out_and_sender_slot(tmp_p
     assert [route.account_id for route in apply_routes] == [expected]
     assert callable(apply_routes[0].sender)
     assert apply_routes[0].route["route_source_instance"] == "TeeBotus_Logger"
+
+
+def test_runtime_route_loader_reads_authorization_from_sql_backend(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    instances_dir, mapping_store, provider = _runtime_store(tmp_path)
+    account_id = mapping_store.resolve_or_create_account(
+        "telegram:user:sql",
+        display_label="Canary",
+    )
+    mapping_store.update_identity_route(
+        "telegram:user:sql",
+        channel="telegram",
+        chat_id="909",
+        chat_type="private",
+        adapter_slot=1,
+    )
+    monkeypatch.setenv(
+        "TEEBOTUS_ACCOUNT_MEMORY_SQLITE_PATH",
+        str(tmp_path / "account-memory.sqlite3"),
+    )
+    runtime_store = AccountStore(
+        instances_dir / "TeeBotus_Logger" / "data" / "accounts",
+        "TeeBotus_Logger",
+        provider,
+    )
+    runtime_store.write_status_auth_state(
+        account_id,
+        {"schema_version": 1, "authorized": True, "admin_opt_out": False},
+    )
+
+    routes = wp070.load_eligible_canary_routes(
+        instances_dir=instances_dir,
+        instance_name="TeeBotus_Logger",
+        provider=provider,
+        env={
+            "TEEBOTUS_INSTANCES_DIR": str(instances_dir),
+            "TEEBOTUS_LOGGER_TELEGRAM_TOKEN": "configured-slot-one",
+        },
+        include_sender=False,
+    )
+
+    assert [route.account_id for route in routes] == [account_id]
 
 
 def test_wp070_apply_rejects_same_slot_telegram_token_rotation_before_bridge(

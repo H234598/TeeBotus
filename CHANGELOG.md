@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.6 - 2026-08-04
+
+- Fix WP070 Telegram canary authorization to read configured SQL account state instead of stale legacy JSON state.
+
 ## 1.12.5 - 2026-08-04
 
 - Pass generated Secret-Service values to `secret-tool store` instead of creating empty secret items.
