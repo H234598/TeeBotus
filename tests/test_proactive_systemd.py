@@ -6,6 +6,7 @@ from TeeBotus.runtime.proactive_scheduler import load_scheduler_config
 from TeeBotus.proactive_systemd import (
     main,
     render_proactive_scheduler_units,
+    render_proactive_retry_units,
     render_proactive_systemd_unit,
 )
 
@@ -25,7 +26,7 @@ def test_render_generic_proactive_scheduler_uses_central_scheduler_settings(tmp_
 
     assert units.service_name == "teebotus-proactive.service"
     assert units.timer_name == "teebotus-proactive.timer"
-    assert "ExecStart=python3 -m TeeBotus.proactive_scheduler_runtime" in units.service_text
+    assert "-m TeeBotus.proactive_scheduler_runtime" in units.service_text
     assert "--config" in units.service_text
     assert "CPUAffinity=2 3" in units.service_text
     assert "Nice=15" in units.service_text
@@ -51,6 +52,33 @@ def test_render_generic_proactive_scheduler_rejects_mismatched_config(tmp_path) 
         assert "config" in str(exc)
     else:
         raise AssertionError("expected config path mismatch to fail")
+
+
+def test_render_proactive_retry_units_only_starts_failed_bot_after_preflight(tmp_path) -> None:
+    units = render_proactive_retry_units(
+        repo_root=tmp_path,
+        instances_dir="instances",
+        channels="telegram,signal",
+    )
+
+    assert units.service_name == "teebotus-proactive-retry.service"
+    assert units.timer_name == "teebotus-proactive-retry.timer"
+    assert "ExecCondition=systemctl --user is-failed teebotus.service" in units.service_text
+    assert "TeeBotus.runtime.preflight" in units.service_text
+    assert "ExecStart=systemctl --user start teebotus.service" in units.service_text
+    assert "OnUnitInactiveSec=5min" in units.timer_text
+    assert "Persistent=true" in units.timer_text
+
+
+def test_proactive_systemd_generic_print_mode_outputs_scheduler_units(tmp_path, capsys) -> None:
+    result = main(["--generic", "--repo-root", str(tmp_path), "--print"])
+
+    captured = capsys.readouterr()
+    assert result == 0
+    assert "# teebotus-proactive.service" in captured.out
+    assert "# teebotus-proactive.timer" in captured.out
+    assert "# teebotus-proactive-retry.service" in captured.out
+    assert "# teebotus-proactive-retry.timer" in captured.out
 
 
 def test_render_proactive_systemd_unit_defaults_to_tool_planner(tmp_path) -> None:

@@ -1,3 +1,3 @@
 """TeeBotus package."""
 
-__version__ = "1.12.9"
+__version__ = "1.13.0"

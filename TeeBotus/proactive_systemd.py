@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
+import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 from TeeBotus.instructions import load_instructions
+from TeeBotus.runtime.config import RuntimeConfigError, resolve_channels
 from TeeBotus.runtime.proactive_scheduler import DEFAULT_CONFIG_PATH, SchedulerConfig, load_scheduler_config
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +32,94 @@ class ProactiveSchedulerSystemdUnits:
     timer_text: str
 
 
+@dataclass(frozen=True)
+class ProactiveRetrySystemdUnits:
+    service_name: str
+    timer_name: str
+    service_text: str
+    timer_text: str
+
+
+def render_proactive_retry_units(
+    *,
+    repo_root: Path,
+    instances_dir: str,
+    channels: str,
+    env_file: str = ".env",
+    config_path: Path | str | None = None,
+    config: SchedulerConfig | None = None,
+) -> ProactiveRetrySystemdUnits:
+    if config is not None and config_path is not None:
+        raise ValueError("pass either config or config_path, not both")
+    resolved_config_path = Path(config_path or DEFAULT_CONFIG_PATH).expanduser().resolve()
+    resolved_config = config or load_scheduler_config(resolved_config_path)
+    repo = repo_root.expanduser().resolve()
+    python_path = _scheduler_python(repo)
+    instances_path = Path(instances_dir)
+    instances_arg = str(instances_path.resolve() if instances_path.is_absolute() else (repo / instances_path).resolve())
+    env_path = Path(env_file).expanduser()
+    env_arg = str(env_path.resolve() if env_path.is_absolute() else (repo / env_path).resolve())
+    repo_value = _systemd_unit_value(str(repo), label="repo root")
+    env_value = _systemd_unit_value(env_arg, label="env file")
+    try:
+        channel_arg = ",".join(resolve_channels(env={}, cli_channels=str(channels)))
+    except RuntimeConfigError as exc:
+        raise ValueError(f"invalid retry channels: {exc}") from exc
+    preflight_command = " ".join(
+        [
+            _shell_quote(str(python_path)),
+            "-m",
+            "TeeBotus.runtime.preflight",
+            "--instances-dir",
+            _shell_quote(instances_arg),
+            "--channels",
+            _shell_quote(channel_arg),
+            "--env-file",
+            _shell_quote(env_arg),
+        ]
+    )
+    service_text = "\n".join(
+        [
+            "[Unit]",
+            "Description=TeeBotus failed-bot retry preflight",
+            "After=default.target",
+            "",
+            "[Service]",
+            "Type=oneshot",
+            f"WorkingDirectory={repo_value}",
+            f"EnvironmentFile=-{env_value}",
+            "ExecCondition=systemctl --user is-failed teebotus.service",
+            f"ExecStartPre={_systemd_unit_value(preflight_command, label='command line')}",
+            "ExecStart=systemctl --user start teebotus.service",
+            "RestartPreventExitStatus=78",
+            "",
+        ]
+    )
+    timer_text = "\n".join(
+        [
+            "[Unit]",
+            "Description=Retry TeeBotus after transient startup failure",
+            "",
+            "[Timer]",
+            "OnBootSec=2min",
+            "RandomizedDelaySec=8min",
+            f"OnUnitInactiveSec={_systemd_duration(resolved_config.retry_interval_seconds)}",
+            "Persistent=true",
+            "Unit=teebotus-proactive-retry.service",
+            "",
+            "[Install]",
+            "WantedBy=timers.target",
+            "",
+        ]
+    )
+    return ProactiveRetrySystemdUnits(
+        service_name="teebotus-proactive-retry.service",
+        timer_name="teebotus-proactive-retry.timer",
+        service_text=service_text,
+        timer_text=timer_text,
+    )
+
+
 def render_proactive_scheduler_units(
     *,
     repo_root: Path,
@@ -42,6 +134,7 @@ def render_proactive_scheduler_units(
     resolved_config_path = Path(config_path or DEFAULT_CONFIG_PATH).expanduser().resolve()
     resolved_config = config or load_scheduler_config(resolved_config_path)
     repo = repo_root.expanduser().resolve()
+    python_path = _scheduler_python(repo)
     instances_path = Path(instances_dir)
     instances_arg = str(instances_path.resolve() if instances_path.is_absolute() else (repo / instances_path).resolve())
     repo_value = _systemd_unit_value(str(repo), label="repo root")
@@ -50,7 +143,7 @@ def render_proactive_scheduler_units(
     config_arg = _validate_systemd_unit_value(str(resolved_config_path), label="scheduler config")
     command = " ".join(
         [
-            "python3",
+            _shell_quote(str(python_path)),
             "-m",
             "TeeBotus.proactive_scheduler_runtime",
             "--instances-dir",
@@ -110,6 +203,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--instances-dir", default="instances", help="Instances directory passed to TeeBotus.proactive.")
     parser.add_argument("--instance", default="Depressionsbot", help="Instance name for the proactive scheduler.")
     parser.add_argument("--interval", default="5min", help="systemd OnUnitActiveSec interval.")
+    parser.add_argument("--generic", action="store_true", help="Render/install generic scheduler and retry units.")
+    parser.add_argument("--config", default=None, help="Central scheduler JSON path for --generic.")
+    parser.add_argument("--channels", default="telegram,signal", help="Channels for generic retry preflight.")
     planner_group = parser.add_mutually_exclusive_group()
     planner_group.add_argument(
         "--llm-plan",
@@ -131,6 +227,43 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--enable", action="store_true", help="Run systemctl --user daemon-reload and enable --now the timer after writing.")
     args = parser.parse_args(argv)
     repo_root = Path(args.repo_root)
+    if args.generic:
+        try:
+            scheduler_units = render_proactive_scheduler_units(
+                repo_root=repo_root,
+                instances_dir=args.instances_dir,
+                config_path=args.config,
+            )
+            retry_units = render_proactive_retry_units(
+                repo_root=repo_root,
+                instances_dir=args.instances_dir,
+                channels=args.channels,
+                config_path=args.config,
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
+        if args.print_only:
+            for generic_unit in (scheduler_units, retry_units):
+                print(f"# {generic_unit.service_name}")
+                print(generic_unit.service_text, end="")
+                print(f"\n# {generic_unit.timer_name}")
+                print(generic_unit.timer_text, end="")
+            return 0
+        user_dir = Path.home() / ".config" / "systemd" / "user"
+        user_dir.mkdir(parents=True, exist_ok=True)
+        for generic_unit in (scheduler_units, retry_units):
+            service_path = user_dir / generic_unit.service_name
+            timer_path = user_dir / generic_unit.timer_name
+            _write_unit_file(service_path, generic_unit.service_text)
+            _write_unit_file(timer_path, generic_unit.timer_text)
+            print(f"wrote {service_path}")
+            print(f"wrote {timer_path}")
+        if args.enable:
+            subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+            for generic_unit in (scheduler_units, retry_units):
+                subprocess.run(["systemctl", "--user", "enable", "--now", generic_unit.timer_name], check=True)
+            print("enabled generic proactive scheduler and retry timers")
+        return 0
     try:
         planner = args.planner
         if planner == "auto":
@@ -157,8 +290,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     user_dir = Path.home() / ".config" / "systemd" / "user"
     user_dir.mkdir(parents=True, exist_ok=True)
-    (user_dir / unit.service_name).write_text(unit.service_text, encoding="utf-8")
-    (user_dir / unit.timer_name).write_text(unit.timer_text, encoding="utf-8")
+    _write_unit_file(user_dir / unit.service_name, unit.service_text)
+    _write_unit_file(user_dir / unit.timer_name, unit.timer_text)
     print(f"wrote {user_dir / unit.service_name}")
     print(f"wrote {user_dir / unit.timer_name}")
     if args.enable:
@@ -166,6 +299,31 @@ def main(argv: list[str] | None = None) -> int:
         subprocess.run(["systemctl", "--user", "enable", "--now", unit.timer_name], check=True)
         print(f"enabled {unit.timer_name}")
     return 0
+
+
+def _write_unit_file(path: Path, text: str) -> None:
+    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _scheduler_python(repo_root: Path) -> Path:
+    for venv_name in (".venv-py313", ".venv"):
+        candidate = repo_root / venv_name / "bin" / "python"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return Path(os.path.abspath(candidate))
+    resolved = shutil.which("python3")
+    if resolved is None:
+        raise ValueError("python3 was not found for proactive scheduler unit")
+    return Path(os.path.abspath(resolved))
 
 
 def render_proactive_systemd_unit(
