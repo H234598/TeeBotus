@@ -4,6 +4,8 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from TeeBotus.history_dispatcher_bridge import (
     PROVIDER_API_SCHEMA_VERSION,
     TEEBOTUS_CAPABILITY_V2,
@@ -45,7 +47,13 @@ class RecordingClient:
         return response
 
 
-def _reclaim_response(*, attempt_no: int = 2, token_char: str = "n") -> dict[str, Any]:
+def _reclaim_response(
+    *,
+    attempt_no: int = 2,
+    token_char: str = "n",
+    provider_schema_version: object = 1,
+    binding_schema_version: object = 1,
+) -> dict[str, Any]:
     return {
         "ok": True,
         "data": {
@@ -58,9 +66,9 @@ def _reclaim_response(*, attempt_no: int = 2, token_char: str = "n") -> dict[str
                     "event_id": "evt_0001",
                     "target_id": "telegram",
                     "provider_id": "teebotus",
-                    "provider_schema_version": 1,
+                    "provider_schema_version": provider_schema_version,
                     "binding": {
-                        "schema_version": 1,
+                        "schema_version": binding_schema_version,
                         "provider": "teebotus",
                         "bridge_capability": TEEBOTUS_CAPABILITY_V2,
                     },
@@ -168,6 +176,45 @@ def test_expired_spooled_callback_is_reclaimed_rewritten_and_replayed(
     assert provider_spool.events() == []
     assert client.calls[-1][0] == "provider.v2.record_recipients"
     assert client.calls[-1][1]["claim_token"] == new_token
+
+
+@pytest.mark.parametrize(
+    ("provider_schema_version", "binding_schema_version"),
+    [
+        (True, 1),
+        (1.0, 1),
+        ("1", 1),
+        (1, True),
+        (1, 1.0),
+        (1, "1"),
+    ],
+)
+def test_reclaim_rejects_malformed_claim_schema_versions(
+    tmp_path: Path,
+    provider_schema_version: object,
+    binding_schema_version: object,
+) -> None:
+    client = RecordingClient(
+        [
+            _reclaim_response(
+                provider_schema_version=provider_schema_version,
+                binding_schema_version=binding_schema_version,
+            )
+        ]
+    )
+    bridge = HistoryDispatcherBridge(
+        client,  # type: ignore[arg-type]
+        CallbackSpool(tmp_path / "legacy-spool"),
+    )
+
+    with pytest.raises(HistoryDispatcherProtocolError, match="schema"):
+        asyncio.run(
+            bridge.reclaim_provider_v2_callback(
+                target_delivery_id="target_0001",
+                worker_id="teebotus-worker",
+                previous_attempt_no=1,
+            )
+        )
 
 
 def test_non_expiry_callback_failure_does_not_attempt_reclaim(tmp_path: Path) -> None:

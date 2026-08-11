@@ -1247,6 +1247,18 @@ class HistoryDispatcherBridge:
             raise HistoryDispatcherProtocolError(
                 "History-Dispatcher provider reclaim binding mismatch"
             )
+        if type(claim.get("provider_schema_version")) is not int or claim.get(
+            "provider_schema_version"
+        ) != 1:
+            raise HistoryDispatcherProtocolError(
+                "History-Dispatcher provider reclaim schema mismatch"
+            )
+        if type(binding.get("schema_version")) is not int or binding.get(
+            "schema_version"
+        ) != 1:
+            raise HistoryDispatcherProtocolError(
+                "History-Dispatcher provider reclaim binding schema mismatch"
+            )
         attempt_no = _positive_attempt_no(
             claim.get("attempt_no"),
             field="attempt_no",

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.13.33 - 2026-08-11
+
+- Reject provider-v2 reclaim claims with malformed provider or binding schema
+  versions before callback replay.
+
 ## 1.13.32 - 2026-08-11
 
 - Reject provider-v2 mutation and heartbeat responses without exact API schema
