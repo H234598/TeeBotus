@@ -10,7 +10,8 @@ from __future__ import annotations
 import json
 import math
 import os
-from dataclasses import dataclass
+import tempfile
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Mapping
 
@@ -131,6 +132,50 @@ def load_scheduler_config(
     return SchedulerConfig(source=source, enabled_instances=instances)
 
 
+def write_scheduler_config(
+    path: Path | str,
+    updates: Mapping[str, object] | SchedulerConfig,
+) -> SchedulerConfig:
+    """Validate and atomically write central scheduler JSON."""
+
+    config_path = Path(path).expanduser().absolute()
+    _assert_safe_config_path(config_path)
+    current: dict[str, object] = {}
+    if config_path.exists() or config_path.is_symlink():
+        current = _read_central_config(config_path)
+    if isinstance(updates, SchedulerConfig):
+        candidate = _config_payload(updates)
+    elif isinstance(updates, Mapping):
+        candidate = {**current, **dict(updates)}
+    else:
+        raise ConfigError("scheduler config updates must be an object")
+    config = _config_from_mapping(candidate, source="central")
+    encoded = json.dumps(_config_payload(config), ensure_ascii=False, sort_keys=True, indent=2).encode("utf-8")
+    if len(encoded) > MAX_CONFIG_BYTES:
+        raise ConfigError("scheduler config is too large")
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=config_path.parent,
+            prefix=f".{config_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temporary_path = Path(handle.name)
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(encoded)
+            handle.write(b"\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, config_path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+    return config
+
+
 def parse_cpu_times(text: str, *, cpus: tuple[int, ...]) -> dict[int, tuple[int, ...]]:
     """Parse selected ``/proc/stat`` CPU counters without reading the file."""
 
@@ -242,6 +287,24 @@ def _read_central_config(path: Path) -> dict[str, object]:
     if not isinstance(value, dict):
         raise ConfigError("scheduler config must contain a JSON object")
     return value
+
+
+def _assert_safe_config_path(path: Path) -> None:
+    if path.is_symlink():
+        raise ConfigError("scheduler config must not be a symlink")
+    current = Path(path.anchor)
+    for part in path.parent.parts:
+        if part == path.anchor:
+            continue
+        current /= part
+        if current.is_symlink():
+            raise ConfigError(f"scheduler config parent must not be a symlink: {current}")
+
+
+def _config_payload(config: SchedulerConfig) -> dict[str, object]:
+    payload = asdict(config)
+    payload.pop("source", None)
+    return payload
 
 
 def _config_from_mapping(value: Mapping[str, object], *, source: str) -> SchedulerConfig:

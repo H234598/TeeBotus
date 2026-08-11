@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import stat
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from TeeBotus.runtime.proactive_scheduler import (
     parse_io_pressure,
     pressure_decision,
     fast_path_decision,
+    write_scheduler_config,
 )
 
 
@@ -142,3 +144,33 @@ def test_fast_path_reports_only_workful_signals() -> None:
     assert "due_outbox" in due.reasons
     assert marker.has_work is True
     assert marker.crawl_due is True
+
+
+def test_scheduler_config_write_is_validated_atomic_and_owner_only(tmp_path: Path) -> None:
+    path = tmp_path / "scheduler.json"
+    config = write_scheduler_config(
+        path,
+        {"schema_version": 1, "enabled_instances": ["Depressionsbot"], "worker_count": 2},
+    )
+
+    assert config.worker_count == 2
+    assert load_scheduler_config(path, environ={}).worker_count == 2
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert not list(tmp_path.glob(".scheduler.json.*.tmp"))
+
+
+def test_scheduler_config_write_rejects_symlink_and_invalid_update(tmp_path: Path) -> None:
+    target = tmp_path / "target.json"
+    target.write_text("{}", encoding="utf-8")
+    link = tmp_path / "scheduler.json"
+    link.symlink_to(target)
+
+    with pytest.raises(ConfigError, match="symlink"):
+        write_scheduler_config(link, {})
+
+    path = tmp_path / "valid.json"
+    write_scheduler_config(path, {"schema_version": 1, "worker_count": 2})
+    before = path.read_text(encoding="utf-8")
+    with pytest.raises(ConfigError, match="worker_count"):
+        write_scheduler_config(path, {"worker_count": True})
+    assert path.read_text(encoding="utf-8") == before
