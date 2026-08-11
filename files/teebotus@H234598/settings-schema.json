@@ -120,6 +120,8 @@
         "scheduler-fast-interval",
         "scheduler-max-deferral",
         "scheduler-nice",
+        "scheduler-cpu-weight",
+        "scheduler-io-weight",
         "codex-usage-path",
         "codex-usage-command"
       ]
@@ -380,6 +382,22 @@
     "description": "Scheduler Nice value",
     "min": -20,
     "max": 19,
+    "step": 1,
+    "default": 10
+  },
+  "scheduler-cpu-weight": {
+    "type": "spinbutton",
+    "description": "Scheduler CPU weight",
+    "min": 1,
+    "max": 10000,
+    "step": 1,
+    "default": 10
+  },
+  "scheduler-io-weight": {
+    "type": "spinbutton",
+    "description": "Scheduler I/O weight",
+    "min": 1,
+    "max": 10000,
     "step": 1,
     "default": 10
   },

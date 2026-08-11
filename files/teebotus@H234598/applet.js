@@ -256,6 +256,8 @@ TeeBotusApplet.prototype = {
     this.schedulerFastInterval = 300;
     this.schedulerMaxDeferral = 43200;
     this.schedulerNice = 10;
+    this.schedulerCpuWeight = 10;
+    this.schedulerIoWeight = 10;
     this.githubUrl = DEFAULT_GITHUB_URL;
     this.commitsUrl = DEFAULT_COMMITS_URL;
     this.codexUsagePath = DEFAULT_CODEX_USAGE_PATH;
@@ -332,6 +334,8 @@ TeeBotusApplet.prototype = {
     this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-fast-interval", "schedulerFastInterval", null, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-max-deferral", "schedulerMaxDeferral", null, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-nice", "schedulerNice", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-cpu-weight", "schedulerCpuWeight", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-io-weight", "schedulerIoWeight", null, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "github-url", "githubUrl", null, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "commits-url", "commitsUrl", null, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "codex-usage-path", "codexUsagePath", null, null);
@@ -2966,7 +2970,9 @@ TeeBotusApplet.prototype = {
       worker_count: this._boundedInt(this.schedulerWorkerCount, 4, 1, 4),
       fast_interval_seconds: this._boundedInt(this.schedulerFastInterval, 300, 60, 3600),
       max_deferral_seconds: this._boundedInt(this.schedulerMaxDeferral, 43200, 0, 86400),
-      nice: this._signedBoundedInt(this.schedulerNice, 10, -20, 19)
+      nice: this._signedBoundedInt(this.schedulerNice, 10, -20, 19),
+      cpu_weight: this._boundedInt(this.schedulerCpuWeight, 10, 1, 10000),
+      io_weight: this._boundedInt(this.schedulerIoWeight, 10, 1, 10000)
     };
     this._openTerminalForCommand(this._repoPath(), this._pythonArgs().concat([
       "-m", "TeeBotus.runtime.proactive_scheduler_config",

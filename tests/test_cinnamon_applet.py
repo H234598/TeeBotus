@@ -403,6 +403,10 @@ def test_cinnamon_applet_files_are_present_and_wired() -> None:
     assert schema["scheduler-worker-count"]["default"] == 4
     assert schema["scheduler-fast-interval"]["default"] == 300
     assert schema["scheduler-max-deferral"]["default"] == 43200
+    assert schema["scheduler-cpu-weight"]["default"] == 10
+    assert schema["scheduler-io-weight"]["default"] == 10
+    assert "cpu_weight: this._boundedInt(this.schedulerCpuWeight, 10, 1, 10000)" in source
+    assert "io_weight: this._boundedInt(this.schedulerIoWeight, 10, 1, 10000)" in source
     assert "this._applySchedulerConfig()" in source
     assert "TeeBotus.runtime.proactive_scheduler_config" in source
     assert "TeeBotus.proactive_systemd" in source
