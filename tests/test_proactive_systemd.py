@@ -31,7 +31,7 @@ def test_render_generic_proactive_scheduler_uses_central_scheduler_settings(tmp_
     assert "--config" in units.service_text
     assert "CPUAffinity=2 3" in units.service_text
     assert "Nice=15" in units.service_text
-    assert "RuntimeMaxSec=70min" in units.service_text
+    assert "TimeoutStartSec=70min" in units.service_text
     assert "UMask=0077" in units.service_text
     assert "NoNewPrivileges=true" in units.service_text
     assert "PrivateTmp=true" in units.service_text

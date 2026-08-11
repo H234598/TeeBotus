@@ -181,7 +181,7 @@ def render_proactive_scheduler_units(
             f"CPUWeight={resolved_config.cpu_weight}",
             f"IOWeight={resolved_config.io_weight}",
             "IOSchedulingClass=idle",
-            f"RuntimeMaxSec={_systemd_duration(resolved_config.runtime_max_seconds)}",
+            f"TimeoutStartSec={_systemd_duration(resolved_config.runtime_max_seconds)}",
             "",
         ]
     )
