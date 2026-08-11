@@ -226,6 +226,61 @@ def test_bridge_provider_v2_claim_uses_fixed_provider_capability_and_request_id(
     ]
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("attempt_no", True),
+        ("attempt_no", 1.0),
+        ("attempt_no", "1"),
+        ("provider_schema_version", True),
+        ("provider_schema_version", 1.0),
+        ("provider_schema_version", "1"),
+    ],
+)
+def test_bridge_provider_v2_rejects_malformed_claim_schema_fields(
+    tmp_path: Path,
+    field: str,
+    value: object,
+) -> None:
+    response = _claim_response()
+    response["data"]["claims"][0][field] = value
+    client = _RecordingClient([response])
+    bridge = HistoryDispatcherBridge(
+        client,  # type: ignore[arg-type]
+        CallbackSpool(tmp_path / "legacy-spool"),
+        provider_spool=_provider_spool(tmp_path),
+    )
+
+    with pytest.raises(HistoryDispatcherProtocolError, match="schema|attempt_no"):
+        asyncio.run(
+            bridge.claim_provider_v2(
+                "teebotus-worker",
+                request_id="bad-claim",
+            )
+        )
+
+
+def test_bridge_provider_v2_rejects_malformed_binding_schema_version(
+    tmp_path: Path,
+) -> None:
+    response = _claim_response()
+    response["data"]["claims"][0]["binding"]["schema_version"] = "1"
+    client = _RecordingClient([response])
+    bridge = HistoryDispatcherBridge(
+        client,  # type: ignore[arg-type]
+        CallbackSpool(tmp_path / "legacy-spool"),
+        provider_spool=_provider_spool(tmp_path),
+    )
+
+    with pytest.raises(HistoryDispatcherProtocolError, match="binding schema"):
+        asyncio.run(
+            bridge.claim_provider_v2(
+                "teebotus-worker",
+                request_id="bad-binding",
+            )
+        )
+
+
 def test_bridge_provider_v2_claim_maps_and_validates_exact_canary(tmp_path: Path) -> None:
     response = _claim_response()
     claim = response["data"]["claims"][0]

@@ -162,14 +162,9 @@ def _claim_token(value: object) -> str:
 
 
 def _positive_attempt_no(value: object, *, field: str) -> int:
-    if isinstance(value, bool):
+    if type(value) is not int:
         raise HistoryDispatcherProtocolError(f"{field} must be an integer")
-    try:
-        attempt_no = int(value)
-    except (TypeError, ValueError) as exc:
-        raise HistoryDispatcherProtocolError(
-            f"{field} must be an integer"
-        ) from exc
+    attempt_no = value
     if attempt_no < 1 or attempt_no > 2**31 - 1:
         raise HistoryDispatcherProtocolError(f"{field} is out of range")
     return attempt_no
@@ -1102,6 +1097,12 @@ class HistoryDispatcherBridge:
                 raise HistoryDispatcherProtocolError(
                     "provider claim capability mismatch"
                 )
+            if type(claim.get("provider_schema_version")) is not int or claim.get(
+                "provider_schema_version"
+            ) != 1:
+                raise HistoryDispatcherProtocolError(
+                    "provider claim schema mismatch"
+                )
             if claim.get("worker_id") != normalized_worker:
                 raise HistoryDispatcherProtocolError(
                     "provider claim worker mismatch"
@@ -1119,6 +1120,16 @@ class HistoryDispatcherBridge:
                 raise HistoryDispatcherProtocolError(
                     "provider claim binding mismatch"
                 )
+            if type(binding.get("schema_version")) is not int or binding.get(
+                "schema_version"
+            ) != 1:
+                raise HistoryDispatcherProtocolError(
+                    "provider claim binding schema mismatch"
+                )
+            claim["attempt_no"] = _positive_attempt_no(
+                claim.get("attempt_no"),
+                field="attempt_no",
+            )
             claim["claim_token"] = _claim_token(
                 claim.get("claim_token")
             )

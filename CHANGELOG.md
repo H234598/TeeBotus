@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.13.31 - 2026-08-11
+
+- Validate provider-v2 RPC claim attempt and schema fields without numeric
+  coercion before the claim can reach the worker.
+
 ## 1.13.30 - 2026-08-11
 
 - Reject malformed provider-v2 `attempt_no` and canary `claim_token` values
