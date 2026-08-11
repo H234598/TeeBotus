@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.13.34 - 2026-08-11
+
+- Reject provider-v2 claims that report a recipient as successful while the
+  current registration state is still open; stop before send or completion.
+
 ## 1.13.33 - 2026-08-11
 
 - Reject provider-v2 reclaim claims with malformed provider or binding schema

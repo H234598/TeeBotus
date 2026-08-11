@@ -613,10 +613,25 @@ async def dispatch_provider_v2_batch(
                 "recipient registration did not return requested recipients"
             )
 
-        successful = {
+        raw_successful = claim.get("successful_recipient_refs")
+        if not isinstance(raw_successful, list):
+            raise ProviderV2WorkerError(
+                "claim successful recipient refs are invalid"
+            )
+        reported_successful = {
             _safe_ref(value, field="successful_recipient_ref")
-            for value in claim.get("successful_recipient_refs", [])
+            for value in raw_successful
         }
+        conflicting_successes = {
+            ref
+            for ref in reported_successful.intersection(states)
+            if states[ref] not in _SUCCESS_STATES
+        }
+        if conflicting_successes:
+            raise ProviderV2WorkerError(
+                "claim successful recipient state mismatch"
+            )
+        successful = set(reported_successful)
         successful.update(
             ref for ref, state in states.items() if state in _SUCCESS_STATES
         )

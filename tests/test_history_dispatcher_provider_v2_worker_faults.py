@@ -20,6 +20,7 @@ class FaultBridge:
             "state": "partial",
         }
         self.register_state = "possible_duplicate"
+        self.successful_recipient_refs: list[str] = []
 
     async def flush_provider_v2_spool(self) -> dict[str, int]:
         self.calls.append(("flush", {}))
@@ -50,7 +51,7 @@ class FaultBridge:
                 "claim_token": "token_" + "f" * 40,
                 "claim_expires_at": "2026-07-30T22:00:00Z",
                 "payload": {"text": "fault payload"},
-                "successful_recipient_refs": [],
+                "successful_recipient_refs": self.successful_recipient_refs,
                 "open_recipient_refs": ["uncertain_admin"],
             }
         ]
@@ -105,6 +106,27 @@ def test_possible_duplicate_recipient_is_never_sent_again() -> None:
     assert "complete" in [name for name, _body in bridge.calls]
     complete = next(body for name, body in bridge.calls if name == "complete")
     assert complete["outcome"] == "possible_duplicate"
+
+
+def test_conflicting_success_claim_never_reports_pending_recipient_delivered() -> None:
+    bridge = FaultBridge()
+    bridge.register_state = "pending"
+    bridge.successful_recipient_refs = ["uncertain_admin"]
+    sends: list[str] = []
+
+    with pytest.raises(ProviderV2WorkerError, match="successful recipient state"):
+        asyncio.run(
+            dispatch_provider_v2_batch(
+                bridge,  # type: ignore[arg-type]
+                worker_id="teebotus-worker",
+                recipient_refs=("uncertain_admin",),
+                send=lambda _claim, recipient: sends.append(recipient),
+                request_id_factory=_request_id,
+            )
+        )
+
+    assert sends == []
+    assert "complete" not in [name for name, _body in bridge.calls]
 
 
 def test_spooled_completion_blocks_batch_after_recipient_result_was_recorded() -> None:
