@@ -573,6 +573,29 @@ def test_provider_callback_spool_scan_does_not_depend_on_unbounded_path_glob(
     assert events[0][0] == valid
 
 
+def test_provider_callback_spool_reader_does_not_depend_on_unbounded_path_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider_spool = _provider_spool(tmp_path)
+    valid = provider_spool.enqueue({
+        "operation": "provider.v2.complete",
+        "request_id": "fd-read",
+        "body": {"target_delivery_id": "target", "worker_id": "worker"},
+    })
+    monkeypatch.setattr(
+        Path,
+        "read_bytes",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("read_bytes")
+        ),
+    )
+
+    events = provider_spool.events()
+
+    assert len(events) == 1
+    assert events[0][0] == valid
+
+
 def test_provider_callback_flush_stays_blocked_on_tampered_file(tmp_path: Path) -> None:
     provider_spool = _provider_spool(tmp_path)
     tampered = provider_spool.root / "tampered.bin"

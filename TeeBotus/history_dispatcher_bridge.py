@@ -262,6 +262,38 @@ def _open_spool_lock(path: Path, *, error: str):
         raise
 
 
+def _read_spool_file(path: Path, *, max_bytes: int) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as exc:
+        raise ValueError("spool file is unsafe") from exc
+    try:
+        metadata = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(metadata.st_mode)
+            or metadata.st_nlink != 1
+            or metadata.st_uid != os.getuid()
+        ):
+            raise ValueError("spool file is unsafe")
+        if metadata.st_size > max_bytes:
+            raise ValueError("spool file exceeds size limit")
+        result = bytearray()
+        while len(result) <= max_bytes:
+            chunk = os.read(
+                descriptor,
+                min(64 * 1024, max_bytes + 1 - len(result)),
+            )
+            if not chunk:
+                break
+            result.extend(chunk)
+        if len(result) > max_bytes:
+            raise ValueError("spool file exceeds size limit")
+        return bytes(result)
+    finally:
+        os.close(descriptor)
+
+
 def _iter_spool_paths(root: Path, suffix: str) -> Iterator[Path]:
     try:
         with os.scandir(root) as entries:
@@ -385,6 +417,10 @@ class CallbackSpool:
                         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
     def enqueue(self, event: Mapping[str, Any]) -> Path:
+        with self.flush_lock():
+            return self._enqueue_unlocked(event)
+
+    def _enqueue_unlocked(self, event: Mapping[str, Any]) -> Path:
         event_data = dict(event)
         event_id = str(event_data.get("event_id") or uuid.uuid4().hex)
         if not event_id or any(
@@ -411,7 +447,7 @@ class CallbackSpool:
             try:
                 os.link(temporary, target)
             except FileExistsError:
-                if target.is_symlink() or target.read_bytes() != raw:
+                if _read_spool_file(target, max_bytes=MAX_SPOOL_EVENT_BYTES) != raw:
                     raise ValueError(
                         "dispatcher callback event id already contains "
                         f"different payload: {event_id}"
@@ -433,17 +469,14 @@ class CallbackSpool:
         for path in _iter_spool_paths(self.root, ".json"):
             if len(result) >= max_events:
                 break
-            if path.is_symlink() or not path.is_file():
-                continue
             try:
-                if path.stat().st_size > MAX_SPOOL_EVENT_BYTES:
-                    LOGGER.error(
-                        "Ignoring oversized dispatcher spool event: %s",
-                        path.name,
-                    )
-                    continue
-                value = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                value = json.loads(
+                    _read_spool_file(
+                        path,
+                        max_bytes=MAX_SPOOL_EVENT_BYTES,
+                    ).decode("utf-8")
+                )
+            except (OSError, UnicodeDecodeError, ValueError, json.JSONDecodeError):
                 LOGGER.exception(
                     "Ignoring malformed dispatcher spool event: %s",
                     path.name,
@@ -704,9 +737,12 @@ class ProviderCallbackSpool:
                 os.link(temporary, target)
                 _fsync_directory(self.root)
             except FileExistsError:
-                if target.is_symlink() or not target.is_file():
-                    raise ValueError("provider callback path is unsafe")
-                existing = self._decrypt(target.read_bytes())
+                existing = self._decrypt(
+                    _read_spool_file(
+                        target,
+                        max_bytes=MAX_PROVIDER_SPOOL_FILE_BYTES,
+                    )
+                )
                 if existing != event_data:
                     raise ValueError(
                         "provider callback event id already contains "
@@ -760,16 +796,13 @@ class ProviderCallbackSpool:
         for path in _iter_spool_paths(self.root, ".bin"):
             if len(result) >= max_events:
                 break
-            if path.is_symlink() or not path.is_file():
-                continue
             try:
-                if path.stat().st_size > MAX_PROVIDER_SPOOL_FILE_BYTES:
-                    LOGGER.error(
-                        "Ignoring oversized provider callback: %s",
-                        path.name,
+                event = self._decrypt(
+                    _read_spool_file(
+                        path,
+                        max_bytes=MAX_PROVIDER_SPOOL_FILE_BYTES,
                     )
-                    continue
-                event = self._decrypt(path.read_bytes())
+                )
             except (OSError, ValueError):
                 LOGGER.exception(
                     "Ignoring malformed provider callback: %s",

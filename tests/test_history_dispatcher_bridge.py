@@ -178,6 +178,31 @@ def test_callback_spool_scan_does_not_depend_on_unbounded_path_glob(
     assert spool.events() == [(valid, {"event_id": "event-bounded", "event_type": "delivered"})]
 
 
+def test_callback_spool_reader_does_not_depend_on_unbounded_path_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spool = CallbackSpool(tmp_path / "spool")
+    valid = spool.enqueue({"event_id": "event-fd-read", "event_type": "delivered"})
+    monkeypatch.setattr(
+        Path,
+        "read_bytes",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("read_bytes")
+        ),
+    )
+    monkeypatch.setattr(
+        Path,
+        "read_text",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("read_text")
+        ),
+    )
+
+    assert spool.events() == [
+        (valid, {"event_id": "event-fd-read", "event_type": "delivered"})
+    ]
+
+
 def test_bridge_keeps_spooled_event_when_inner_dispatcher_result_fails(tmp_path: Path) -> None:
     spool = CallbackSpool(tmp_path / "spool")
 
