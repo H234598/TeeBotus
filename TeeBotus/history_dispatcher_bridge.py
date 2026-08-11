@@ -309,6 +309,13 @@ def _iter_spool_paths(root: Path, suffix: str) -> Iterator[Path]:
         LOGGER.exception("Could not scan dispatcher spool")
 
 
+def _validate_spool_discard_path(root: Path, path: Path, suffix: str) -> Path:
+    target = Path(path)
+    if target.parent != root or target.suffix != suffix:
+        raise ValueError("discard path is unsafe")
+    return target
+
+
 class HistoryDispatcherClient:
     def __init__(
         self,
@@ -487,8 +494,9 @@ class CallbackSpool:
         return result
 
     def discard(self, path: Path) -> None:
+        target = _validate_spool_discard_path(self.root, path, ".json")
         try:
-            path.unlink()
+            target.unlink()
         except FileNotFoundError:
             pass
 
@@ -813,8 +821,9 @@ class ProviderCallbackSpool:
         return result
 
     def discard(self, path: Path) -> None:
+        target = _validate_spool_discard_path(self.root, path, ".bin")
         try:
-            path.unlink()
+            target.unlink()
             _fsync_directory(self.root)
         except FileNotFoundError:
             pass

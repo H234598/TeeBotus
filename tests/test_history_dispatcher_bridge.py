@@ -157,6 +157,19 @@ def test_callback_spool_does_not_overwrite_conflicting_event_id(tmp_path: Path) 
     assert path.read_text(encoding="utf-8") == '{"event_id":"same-event","event_type":"sent"}'
 
 
+def test_callback_spool_discard_rejects_paths_outside_root_and_lock(tmp_path: Path) -> None:
+    spool = CallbackSpool(tmp_path / "spool")
+    outside = tmp_path / "outside.json"
+    outside.write_text("must remain", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="discard path is unsafe"):
+        spool.discard(outside)
+    with pytest.raises(ValueError, match="discard path is unsafe"):
+        spool.discard(spool.root / ".CallbackSpool.lock")
+
+    assert outside.read_text(encoding="utf-8") == "must remain"
+
+
 def test_callback_spool_skips_invalid_files_without_starving_valid_batch_entries(tmp_path: Path) -> None:
     spool = CallbackSpool(tmp_path / "spool")
     for index in range(100):

@@ -497,6 +497,23 @@ def test_provider_callback_spool_rejects_symlinked_lock(tmp_path: Path) -> None:
             pass
 
 
+def test_provider_callback_spool_discard_rejects_paths_outside_root_and_lock(
+    tmp_path: Path,
+) -> None:
+    provider_spool = _provider_spool(tmp_path)
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"must remain")
+
+    with pytest.raises(ValueError, match="discard path is unsafe"):
+        provider_spool.discard(outside)
+    with pytest.raises(ValueError, match="discard path is unsafe"):
+        provider_spool.discard(
+            provider_spool.root / ".ProviderCallbackSpool.lock"
+        )
+
+    assert outside.read_bytes() == b"must remain"
+
+
 def test_provider_callback_flush_stays_blocked_when_batch_limit_leaves_pending_file(tmp_path: Path) -> None:
     provider_spool = _provider_spool(tmp_path)
     token = "token_" + "d" * 40
