@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.13.29 - 2026-08-11
+
+- Validate provider-v2 claim tokens before recipient registration so malformed
+  bridge claims fail closed without reaching the send path.
+
 ## 1.13.19 - 2026-08-11
 
 - Read proactive scheduler source metadata through no-following directory

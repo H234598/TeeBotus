@@ -31,6 +31,7 @@ _ALLOWED_OUTCOMES = frozenset(
     }
 )
 _SAFE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+_CLAIM_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,512}$")
 _REASON_RE = re.compile(r"[^a-z0-9_]+")
 
 
@@ -90,6 +91,12 @@ def _safe_ref(value: object, *, field: str) -> str:
     if not _SAFE_REF_RE.fullmatch(normalized):
         raise ProviderV2WorkerError(f"{field} is invalid")
     return normalized
+
+
+def _safe_claim_token(value: object) -> str:
+    if not isinstance(value, str) or not _CLAIM_TOKEN_RE.fullmatch(value):
+        raise ProviderV2WorkerError("claim_token is invalid")
+    return value
 
 
 def _default_request_id(
@@ -532,7 +539,7 @@ async def dispatch_provider_v2_batch(
         )
         event_id = _safe_ref(claim.get("event_id"), field="event_id")
         attempt_no = max(1, int(claim.get("attempt_no") or 1))
-        claim_token = str(claim.get("claim_token") or "")
+        claim_token = _safe_claim_token(claim.get("claim_token"))
 
         registered = await bridge.register_provider_v2_recipients(
             target_delivery_id=target_delivery_id,

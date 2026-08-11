@@ -284,6 +284,23 @@ def test_provider_v2_worker_blocks_all_new_sends_when_callback_spool_is_not_clea
     assert [name for name, _body in bridge.calls] == ["flush", "heartbeat"]
 
 
+def test_provider_v2_worker_rejects_invalid_claim_token_before_registration() -> None:
+    bridge = FakeBridge()
+    bridge.claims = [{**_claim(), "claim_token": ""}]
+
+    with pytest.raises(provider_worker.ProviderV2WorkerError, match="claim_token is invalid"):
+        asyncio.run(
+            dispatch_provider_v2_batch(
+                bridge,
+                worker_id="teebotus-worker",
+                recipient_refs=("open_admin",),
+                send=lambda _claim, _recipient: {"status": "delivered"},
+                request_id_factory=_request_id,
+            )
+        )
+    assert not any(name == "register" for name, _body in bridge.calls)
+
+
 def test_provider_v2_worker_does_not_complete_when_recipient_callback_was_spooled() -> None:
     bridge = FakeBridge()
     bridge.register_result = {
