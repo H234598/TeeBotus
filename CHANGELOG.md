@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.13.16 - 2026-08-11
+
+- Bound proactive scheduler heavy-runner exceptions to a failed run report so
+  one provider crash preserves the prior checkpoint for the next retry.
+
 ## 1.13.15 - 2026-08-11
 
 - Show `provider_v2` transport/source roles consistently in runtime status, chat status, and Cinnamon project-history labels while keeping local Legacy-v1 queue warnings visible.

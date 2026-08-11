@@ -135,6 +135,39 @@ def test_successful_idle_crawl_advances_backoff_and_failure_keeps_checkpoint(tmp
     assert persisted_after_failure == persisted_after_success
 
 
+def test_heavy_runner_exception_is_bounded_and_keeps_checkpoint(tmp_path: Path) -> None:
+    state_path = tmp_path / "state.json"
+    initial = {
+        "schema_version": 1,
+        "instances": {
+            "Depressionsbot": {
+                "source_revision": "same",
+                "last_run_at": 100.0,
+                "next_crawl_at": 150.0,
+                "crawl_level": 0,
+            }
+        },
+    }
+    state_path.write_text(json.dumps(initial), encoding="utf-8")
+
+    def raising_runner(_instance: str) -> int:
+        raise RuntimeError("provider failure")
+
+    report = run_scheduler_once(
+        instances_dir=tmp_path / "instances",
+        config=replace(SchedulerConfig(source="test"), crawl_intervals_seconds=(50, 100, 200)),
+        state_path=state_path,
+        now=150.0,
+        revision_provider=lambda _path: "same",
+        heavy_runner=raising_runner,
+    )
+
+    assert report.ok is False
+    assert report.heavy_started is True
+    assert report.reasons == ("Depressionsbot:crawl_due:failed",)
+    assert json.loads(state_path.read_text(encoding="utf-8")) == initial
+
+
 def test_scheduler_state_rejects_symlinked_parent(tmp_path: Path) -> None:
     real_state_dir = tmp_path / "real-state"
     real_state_dir.mkdir()

@@ -138,7 +138,12 @@ def run_scheduler_once(
         heavy_started = True
         reason = "+".join(decision.reasons)
         runner = heavy_runner or _default_heavy_runner(instances_dir)
-        result = runner(instance)
+        try:
+            result = runner(instance)
+        except Exception:
+            ok = False
+            reasons.append(f"{instance}:{reason}:failed")
+            continue
         if int(result or 0) != 0:
             ok = False
             reasons.append(f"{instance}:{reason}:failed")
