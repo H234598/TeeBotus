@@ -3012,8 +3012,11 @@ TeeBotusApplet.prototype = {
       model_planning_budget: this._boundedInt(this.schedulerModelPlanningBudget, 1, 0, 1)
     };
     this._openTerminalForCommand(this._repoPath(), this._pythonArgs().concat([
-      "-m", "TeeBotus.runtime.proactive_scheduler_config",
+      "-m", "TeeBotus.runtime.proactive_scheduler_apply",
       "--path", this._schedulerConfigPath(),
+      "--repo-root", this._repoPath(),
+      "--instances-dir", "instances",
+      "--channels", this._channels().join(","),
       "--values-json", JSON.stringify(values)
     ]));
   },

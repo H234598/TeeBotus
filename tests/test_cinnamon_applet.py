@@ -423,7 +423,8 @@ def test_cinnamon_applet_files_are_present_and_wired() -> None:
     assert "cpu_weight: this._boundedInt(this.schedulerCpuWeight, 10, 1, 10000)" in source
     assert "io_weight: this._boundedInt(this.schedulerIoWeight, 10, 1, 10000)" in source
     assert "this._applySchedulerConfig()" in source
-    assert "TeeBotus.runtime.proactive_scheduler_config" in source
+    assert "TeeBotus.runtime.proactive_scheduler_apply" in source
+    assert '"--repo-root", this._repoPath()' in source
     assert "TeeBotus.proactive_systemd" in source
     assert '"--channels", this._channels().join(",")' in source
     assert schema["status-refresh-seconds"]["default"] == 60
