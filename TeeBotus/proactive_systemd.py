@@ -33,6 +33,12 @@ class ProactiveSchedulerSystemdUnits:
 
 
 @dataclass(frozen=True)
+class ProactivePressureSystemdUnit:
+    service_name: str
+    service_text: str
+
+
+@dataclass(frozen=True)
 class ProactiveRetrySystemdUnits:
     service_name: str
     timer_name: str
@@ -159,7 +165,8 @@ def render_proactive_scheduler_units(
         [
             "[Unit]",
             "Description=TeeBotus generic proactive scheduler",
-            "After=default.target",
+            "After=default.target teebotus-proactive-pressure.service",
+            "Wants=teebotus-proactive-pressure.service",
             "",
             "[Service]",
             "Type=oneshot",
@@ -201,6 +208,61 @@ def render_proactive_scheduler_units(
         service_text=service_text,
         timer_text=timer_text,
     )
+
+
+def render_proactive_pressure_unit(
+    *,
+    repo_root: Path,
+    config_path: Path | str | None = None,
+    config: SchedulerConfig | None = None,
+) -> ProactivePressureSystemdUnit:
+    """Render the low-cost persistent sampler used by the generic scheduler."""
+
+    if config is not None and config_path is not None:
+        raise ValueError("pass either config or config_path, not both")
+    resolved_config_path = Path(config_path or DEFAULT_CONFIG_PATH).expanduser().resolve()
+    resolved_config = config or load_scheduler_config(resolved_config_path)
+    repo = repo_root.expanduser().resolve()
+    python_path = _scheduler_python(repo)
+    repo_value = _systemd_unit_value(str(repo), label="repo root")
+    env_value = _systemd_unit_value(str(repo / ".env"), label="env file")
+    config_arg = _validate_systemd_unit_value(str(resolved_config_path), label="scheduler config")
+    command = " ".join(
+        [
+            _shell_quote(str(python_path)),
+            "-m",
+            "TeeBotus.runtime.proactive_pressure",
+            "--config",
+            _shell_quote(config_arg),
+        ]
+    )
+    service_text = "\n".join(
+        [
+            "[Unit]",
+            "Description=TeeBotus proactive pressure sampler",
+            "After=default.target",
+            "",
+            "[Service]",
+            "Type=simple",
+            "UMask=0077",
+            "NoNewPrivileges=true",
+            "PrivateTmp=true",
+            f"WorkingDirectory={repo_value}",
+            f"EnvironmentFile=-{env_value}",
+            f"ExecStart={_systemd_unit_value(command, label='command line')}",
+            f"CPUAffinity={' '.join(str(cpu) for cpu in resolved_config.cpu_affinity)}",
+            f"Nice={resolved_config.nice}",
+            f"CPUWeight={resolved_config.cpu_weight}",
+            f"IOWeight={resolved_config.io_weight}",
+            "Restart=on-failure",
+            "RestartSec=10s",
+            "",
+            "[Install]",
+            "WantedBy=default.target",
+            "",
+        ]
+    )
+    return ProactivePressureSystemdUnit("teebotus-proactive-pressure.service", service_text)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -246,9 +308,15 @@ def main(argv: list[str] | None = None) -> int:
                 channels=args.channels,
                 config_path=args.config,
             )
+            pressure_unit = render_proactive_pressure_unit(
+                repo_root=repo_root,
+                config_path=args.config,
+            )
         except ValueError as exc:
             parser.error(str(exc))
         if args.print_only:
+            print(f"# {pressure_unit.service_name}")
+            print(pressure_unit.service_text, end="")
             for generic_unit in (scheduler_units, retry_units):
                 print(f"# {generic_unit.service_name}")
                 print(generic_unit.service_text, end="")
@@ -257,6 +325,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         user_dir = Path.home() / ".config" / "systemd" / "user"
         user_dir.mkdir(parents=True, exist_ok=True)
+        pressure_path = user_dir / pressure_unit.service_name
+        _write_unit_file(pressure_path, pressure_unit.service_text)
+        print(f"wrote {pressure_path}")
         for generic_unit in (scheduler_units, retry_units):
             service_path = user_dir / generic_unit.service_name
             timer_path = user_dir / generic_unit.timer_name
@@ -266,6 +337,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"wrote {timer_path}")
         if args.enable:
             subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+            subprocess.run(["systemctl", "--user", "enable", "--now", pressure_unit.service_name], check=True)
             for generic_unit in (scheduler_units, retry_units):
                 subprocess.run(["systemctl", "--user", "enable", "--now", generic_unit.timer_name], check=True)
             print("enabled generic proactive scheduler and retry timers")

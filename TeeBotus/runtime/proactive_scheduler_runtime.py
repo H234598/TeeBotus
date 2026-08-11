@@ -20,9 +20,12 @@ from typing import Callable
 from TeeBotus.runtime.proactive_scheduler import (
     ConfigError,
     FastPathSignals,
+    PressureSample,
     SchedulerConfig,
     fast_path_decision,
     load_scheduler_config,
+    pressure_decision,
+    read_pressure_state,
 )
 
 STATE_SCHEMA_VERSION = 1
@@ -30,6 +33,7 @@ MAX_STATE_BYTES = 1_048_576
 RevisionProvider = Callable[[Path], str]
 HeavyRunner = Callable[[str], int]
 FastPathProvider = Callable[[Path, float], FastPathSignals]
+PressureProvider = Callable[[], PressureSample]
 PROACTIVE_SCHEDULER_MARKER_DIRNAME = "proactive-scheduler"
 MAX_FAST_PATH_MARKER_BYTES = 8_192
 
@@ -50,6 +54,7 @@ def run_scheduler_once(
     revision_provider: RevisionProvider | None = None,
     heavy_runner: HeavyRunner | None = None,
     fast_path_provider: FastPathProvider | None = None,
+    pressure_provider: PressureProvider | None = None,
 ) -> SchedulerRunReport:
     """Run cheap checks and invoke heavy work only for due instances."""
 
@@ -69,6 +74,11 @@ def run_scheduler_once(
     changed = False
     intervals = config.crawl_intervals_seconds
     fast_path_reader = fast_path_provider or instance_fast_path_signals
+    pressure_reader = pressure_provider or read_pressure_state
+    try:
+        pressure_sample = pressure_reader()
+    except (ConfigError, OSError, ValueError):
+        pressure_sample = PressureSample(None, None, 0.0)
 
     for instance in selected:
         instance_dir = instances_dir / instance
@@ -98,6 +108,31 @@ def run_scheduler_once(
         if not decision.has_work:
             reasons.append(f"{instance}:idle")
             continue
+
+        deferred_since = _finite_float(checkpoint.get("pressure_deferred_since"))
+        pressure = pressure_decision(
+            pressure_sample,
+            now=now,
+            deferred_since=deferred_since,
+            max_defer_seconds=config.max_deferral_seconds,
+            cpu_threshold_percent=config.cpu_pressure_threshold_percent,
+            io_threshold_percent=config.io_pressure_threshold_percent,
+        )
+        critical_work = any(
+            reason in decision.reasons for reason in ("due_outbox", "leased_outbox", "due_reminders", "crisis_actions")
+        )
+        if not critical_work and not pressure.allow_noncritical:
+            if deferred_since is None:
+                checkpoint["pressure_deferred_since"] = now
+                instance_state[instance] = dict(checkpoint)
+                changed = True
+            reasons.append(f"{instance}:{pressure.reason}")
+            continue
+        if deferred_since is not None:
+            checkpoint = dict(checkpoint)
+            checkpoint.pop("pressure_deferred_since", None)
+            instance_state[instance] = checkpoint
+            changed = True
 
         heavy_started = True
         reason = "+".join(decision.reasons)

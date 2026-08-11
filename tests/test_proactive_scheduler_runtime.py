@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from TeeBotus.runtime.proactive_scheduler import ConfigError, SchedulerConfig
+from TeeBotus.runtime.proactive_scheduler import ConfigError, PressureSample, SchedulerConfig
 from TeeBotus.runtime import proactive_scheduler_runtime as scheduler_runtime
 from TeeBotus.runtime.proactive_scheduler_runtime import run_scheduler_once
 
@@ -214,6 +214,83 @@ def test_due_account_marker_bypasses_crawl_backoff(tmp_path: Path) -> None:
         revision_provider=lambda _path: "same",
         heavy_runner=lambda instance: calls.append(instance) or 0,
         fast_path_provider=marker_reader,
+    )
+
+    assert report.heavy_started is True
+    assert report.reasons == ("Depressionsbot:due_outbox",)
+    assert calls == ["Depressionsbot"]
+
+
+def test_high_pressure_defers_background_crawl_and_persists_defer_start(tmp_path: Path) -> None:
+    state_path = tmp_path / "state.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "instances": {
+                    "Depressionsbot": {
+                        "source_revision": "same",
+                        "next_crawl_at": 100.0,
+                        "crawl_level": 1,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls: list[str] = []
+    config = replace(SchedulerConfig(source="test"), max_deferral_seconds=1_000)
+
+    report = run_scheduler_once(
+        instances_dir=tmp_path,
+        config=config,
+        state_path=state_path,
+        now=200.0,
+        revision_provider=lambda _path: "same",
+        heavy_runner=lambda instance: calls.append(instance) or 0,
+        pressure_provider=lambda: PressureSample(90.0, 90.0, 200.0),
+    )
+
+    checkpoint = json.loads(state_path.read_text(encoding="utf-8"))["instances"]["Depressionsbot"]
+    assert report.heavy_started is False
+    assert report.reasons == ("Depressionsbot:pressure_high",)
+    assert checkpoint["pressure_deferred_since"] == 200.0
+    assert calls == []
+
+
+def test_high_pressure_does_not_defer_due_outbox_work(tmp_path: Path) -> None:
+    state_path = tmp_path / "state.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "instances": {
+                    "Depressionsbot": {
+                        "source_revision": "same",
+                        "next_crawl_at": 1_000.0,
+                        "crawl_level": 1,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    marker_dir = tmp_path / "Depressionsbot" / "data" / "runtime" / "proactive-scheduler"
+    marker_dir.mkdir(parents=True)
+    (marker_dir / "account.json").write_text(
+        json.dumps({"schema_version": 1, "next_due_at": 100.0}),
+        encoding="utf-8",
+    )
+    calls: list[str] = []
+
+    report = run_scheduler_once(
+        instances_dir=tmp_path,
+        config=SchedulerConfig(source="test"),
+        state_path=state_path,
+        now=200.0,
+        revision_provider=lambda _path: "same",
+        heavy_runner=lambda instance: calls.append(instance) or 0,
+        pressure_provider=lambda: PressureSample(90.0, 90.0, 200.0),
     )
 
     assert report.heavy_started is True

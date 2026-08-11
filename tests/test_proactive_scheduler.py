@@ -14,9 +14,11 @@ from TeeBotus.runtime.proactive_scheduler import (
     parse_cpu_times,
     parse_io_pressure,
     pressure_decision,
+    read_pressure_state,
     fast_path_decision,
     write_scheduler_config,
 )
+from TeeBotus.runtime.proactive_pressure import CpuPressureWindow, write_pressure_state
 
 
 def test_missing_scheduler_config_uses_depressionsbot_default(tmp_path: Path) -> None:
@@ -132,6 +134,26 @@ def test_unknown_or_stale_pressure_does_not_block_work() -> None:
 
     assert pressure_decision(unknown, now=100.0, deferred_since=None, max_defer_seconds=100).reason == "pressure_unknown"
     assert pressure_decision(stale, now=100.0, deferred_since=None, max_defer_seconds=100, max_age_seconds=10).reason == "pressure_unknown"
+
+
+def test_cpu_pressure_window_uses_selected_cpus_and_rolling_delta() -> None:
+    window = CpuPressureWindow(window_seconds=60)
+
+    assert window.update(100.0, {8: (100, 0, 0, 900), 9: (100, 0, 0, 900)}) is None
+    assert window.update(105.0, {8: (100, 0, 100, 900), 9: (100, 0, 0, 1_000)}) == pytest.approx(50.0)
+    assert window.update(170.0, {8: (100, 0, 200, 900), 9: (100, 0, 0, 1_100)}) == pytest.approx(50.0)
+
+
+def test_pressure_state_round_trip_and_symlink_rejection(tmp_path: Path) -> None:
+    path = tmp_path / "pressure.json"
+    sample = PressureSample(cpu_percent=42.5, io_full_avg60=3.0, observed_at=123.0)
+    write_pressure_state(path, sample)
+
+    assert read_pressure_state(path) == sample
+    link = tmp_path / "pressure-link.json"
+    link.symlink_to(path)
+    with pytest.raises(ConfigError, match="symlink"):
+        read_pressure_state(link)
 
 
 def test_fast_path_reports_only_workful_signals() -> None:

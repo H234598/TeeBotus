@@ -16,8 +16,11 @@ from pathlib import Path
 from typing import Mapping
 
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "teebotus" / "scheduler.json"
+DEFAULT_PRESSURE_STATE_PATH = Path.home() / ".local" / "state" / "teebotus" / "proactive-pressure.json"
 CONFIG_SCHEMA_VERSION = 1
+PRESSURE_STATE_SCHEMA_VERSION = 1
 MAX_CONFIG_BYTES = 65_536
+MAX_PRESSURE_STATE_BYTES = 8_192
 DEFAULT_ENABLED_INSTANCES = ("Depressionsbot",)
 DEFAULT_CRAWL_INTERVALS = (300, 600, 1_200, 1_800, 3_600, 7_200)
 
@@ -110,6 +113,44 @@ class FastPathDecision:
     has_work: bool
     reasons: tuple[str, ...]
     crawl_due: bool
+
+
+def read_pressure_state(path: Path | str | None = None) -> PressureSample:
+    """Read the bounded sampler state; missing state means pressure unknown."""
+
+    state_path = Path(path or DEFAULT_PRESSURE_STATE_PATH).expanduser()
+    _assert_safe_config_path(state_path)
+    if not state_path.exists():
+        return PressureSample(None, None, 0.0)
+    if not state_path.is_file():
+        raise ConfigError("pressure state must be a regular file")
+    try:
+        if state_path.stat().st_size > MAX_PRESSURE_STATE_BYTES:
+            raise ConfigError("pressure state is too large")
+        value = json.loads(state_path.read_text(encoding="utf-8"))
+    except ConfigError:
+        raise
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ConfigError(f"cannot read pressure state: {exc}") from exc
+    if not isinstance(value, dict) or value.get("schema_version") != PRESSURE_STATE_SCHEMA_VERSION:
+        raise ConfigError("pressure state schema is invalid")
+    return PressureSample(
+        _finite_number_or_none(value.get("cpu_percent")),
+        _finite_number_or_none(value.get("io_full_avg60")),
+        _finite_number_or_zero(value.get("observed_at")),
+    )
+
+
+def _finite_number_or_none(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    parsed = float(value)
+    return parsed if math.isfinite(parsed) and parsed >= 0 else None
+
+
+def _finite_number_or_zero(value: object) -> float:
+    parsed = _finite_number_or_none(value)
+    return parsed if parsed is not None else 0.0
 
 
 def load_scheduler_config(

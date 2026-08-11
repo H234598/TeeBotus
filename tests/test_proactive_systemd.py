@@ -5,6 +5,7 @@ from pathlib import Path
 from TeeBotus.runtime.proactive_scheduler import load_scheduler_config
 from TeeBotus.proactive_systemd import (
     main,
+    render_proactive_pressure_unit,
     render_proactive_scheduler_units,
     render_proactive_retry_units,
     render_proactive_systemd_unit,
@@ -34,9 +35,23 @@ def test_render_generic_proactive_scheduler_uses_central_scheduler_settings(tmp_
     assert "UMask=0077" in units.service_text
     assert "NoNewPrivileges=true" in units.service_text
     assert "PrivateTmp=true" in units.service_text
+    assert "Wants=teebotus-proactive-pressure.service" in units.service_text
+    assert "After=default.target teebotus-proactive-pressure.service" in units.service_text
     assert "OnUnitInactiveSec=5min" in units.timer_text
     assert "OnUnitActiveSec=" not in units.timer_text
     assert "RandomizedDelaySec=8min" in units.timer_text
+
+
+def test_render_proactive_pressure_unit_uses_central_scheduler_settings(tmp_path) -> None:
+    config_path = tmp_path / "scheduler.json"
+    config_path.write_text('{"schema_version": 1, "pressure_sample_interval_seconds": 5}', encoding="utf-8")
+
+    unit = render_proactive_pressure_unit(repo_root=tmp_path, config_path=config_path)
+
+    assert unit.service_name == "teebotus-proactive-pressure.service"
+    assert "-m TeeBotus.runtime.proactive_pressure" in unit.service_text
+    assert "Restart=on-failure" in unit.service_text
+    assert "CPUAffinity=8 9 10 11" in unit.service_text
 
 
 def test_render_generic_proactive_scheduler_rejects_mismatched_config(tmp_path) -> None:
