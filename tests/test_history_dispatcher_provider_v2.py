@@ -412,10 +412,10 @@ def test_bridge_provider_v2_rejects_wrong_schema_and_provider(tmp_path: Path) ->
 def test_bridge_provider_v2_register_record_complete_and_heartbeat(tmp_path: Path) -> None:
     client = _RecordingClient(
         [
-            {"ok": True, "data": {"ok": True, "recipients": []}},
-            {"ok": True, "data": {"ok": True, "recipients": []}},
-            {"ok": True, "data": {"ok": True, "state": "delivered"}},
-            {"ok": True, "data": {"ok": True}},
+            {"ok": True, "data": {"ok": True, "schema_version": 2, "recipients": []}},
+            {"ok": True, "data": {"ok": True, "schema_version": 2, "recipients": []}},
+            {"ok": True, "data": {"ok": True, "schema_version": 2, "state": "delivered"}},
+            {"ok": True, "data": {"ok": True, "schema_version": 2}},
         ]
     )
     bridge = HistoryDispatcherBridge(
@@ -476,6 +476,31 @@ def test_bridge_provider_v2_register_record_complete_and_heartbeat(tmp_path: Pat
     assert client.calls[-1][1]["capability_version"] == TEEBOTUS_CAPABILITY_V2
 
 
+@pytest.mark.parametrize("schema_version", [1, True, 2.0, "2"])
+def test_bridge_provider_v2_rejects_wrong_mutation_response_schema(
+    tmp_path: Path,
+    schema_version: object,
+) -> None:
+    client = _RecordingClient([
+        {"ok": True, "data": {"ok": True, "schema_version": schema_version}}
+    ])
+    bridge = HistoryDispatcherBridge(
+        client,  # type: ignore[arg-type]
+        CallbackSpool(tmp_path / "legacy-spool"),
+        provider_spool=_provider_spool(tmp_path),
+    )
+
+    with pytest.raises(HistoryDispatcherProtocolError, match="schema mismatch"):
+        asyncio.run(
+            bridge.heartbeat_provider_v2(
+                worker_id="worker",
+                state="idle",
+                details={},
+                request_id="bad-response-schema",
+            )
+        )
+
+
 def test_provider_callback_spool_is_encrypted_and_replays_exact_request(
     tmp_path: Path,
 ) -> None:
@@ -483,7 +508,7 @@ def test_provider_callback_spool_is_encrypted_and_replays_exact_request(
     client = _RecordingClient(
         [
             unavailable,
-            {"ok": True, "data": {"ok": True, "recipients": []}},
+            {"ok": True, "data": {"ok": True, "schema_version": 2, "recipients": []}},
         ]
     )
     provider_spool = _provider_spool(tmp_path)
@@ -598,7 +623,7 @@ def test_provider_callback_flush_stays_blocked_when_batch_limit_leaves_pending_f
             },
         })
     client = _RecordingClient([
-        {"ok": True, "data": {"ok": True}}
+        {"ok": True, "data": {"ok": True, "schema_version": 2}}
         for _index in range(100)
     ])
     bridge = HistoryDispatcherBridge(
@@ -622,7 +647,7 @@ def test_provider_callback_flush_completion_gate_does_not_use_path_glob(
         "request_id": "completion-gate",
         "body": {"target_delivery_id": "target", "worker_id": "worker"},
     })
-    client = _RecordingClient([{"ok": True, "data": {"ok": True}}])
+    client = _RecordingClient([{"ok": True, "data": {"ok": True, "schema_version": 2}}])
     bridge = HistoryDispatcherBridge(
         client,  # type: ignore[arg-type]
         CallbackSpool(tmp_path / "legacy-spool"),

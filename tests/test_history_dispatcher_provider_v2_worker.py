@@ -189,7 +189,10 @@ def test_provider_v2_worker_flushes_legacy_events_with_real_bridge(tmp_path) -> 
             request_id: str | None = None,
         ) -> dict[str, Any]:
             self.operations.append(operation)
-            return {"ok": True, "data": {"ok": True}}
+            data = {"ok": True}
+            if operation.startswith("provider.v2."):
+                data["schema_version"] = 2
+            return {"ok": True, "data": data}
 
     client = Client()
     spool = CallbackSpool(tmp_path / "legacy-spool")

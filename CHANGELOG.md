@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.13.32 - 2026-08-11
+
+- Reject provider-v2 mutation and heartbeat responses without exact API schema
+  version `2` before treating them as successful.
+
 ## 1.13.31 - 2026-08-11
 
 - Validate provider-v2 RPC claim attempt and schema fields without numeric

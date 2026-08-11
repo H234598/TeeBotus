@@ -865,6 +865,13 @@ def _provider_response_data(
         raise HistoryDispatcherProtocolError(
             str(error or f"History-Dispatcher {operation} returned invalid data")
         )
+    if (
+        type(data.get("schema_version")) is not int
+        or data.get("schema_version") != PROVIDER_API_SCHEMA_VERSION
+    ):
+        raise HistoryDispatcherProtocolError(
+            f"History-Dispatcher {operation} response schema mismatch"
+        )
     return dict(data)
 
 

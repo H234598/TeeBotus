@@ -80,7 +80,7 @@ def _reclaim_response(*, attempt_no: int = 2, token_char: str = "n") -> dict[str
 
 
 def _success() -> dict[str, Any]:
-    return {"ok": True, "data": {"ok": True, "recipients": []}}
+    return {"ok": True, "data": {"ok": True, "schema_version": 2, "recipients": []}}
 
 
 def test_expired_spooled_callback_is_reclaimed_rewritten_and_replayed(
