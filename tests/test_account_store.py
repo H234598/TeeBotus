@@ -3690,6 +3690,22 @@ def test_account_store_sqlite_backend_keeps_newer_legacy_jsonl_row_for_same_id(t
     assert store.read_proactive_outbox(account_id) == rows
 
 
+def test_write_proactive_outbox_updates_non_content_scheduler_marker(tmp_path):
+    store = AccountStore(tmp_path / "accounts", "Depressionsbot", provider())
+    account_id = store.resolve_or_create_account(telegram_identity_key(1))
+
+    store.write_proactive_outbox(
+        account_id,
+        [{"id": "due", "status": "queued", "due_at": "2026-08-11T08:00:00+00:00"}],
+    )
+
+    marker_path = store.root.parent / "runtime" / "proactive-scheduler" / f"{account_id}.json"
+    marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    assert marker["schema_version"] == 1
+    assert marker["next_due_at"] == pytest.approx(1786435200.0)
+    assert "message_text" not in marker
+
+
 def test_account_store_sqlite_codex_history_readonly_does_not_migrate_legacy_jsonl(tmp_path, monkeypatch):
     sqlite_path = tmp_path / "memory.sqlite3"
     monkeypatch.setenv("TEEBOTUS_ACCOUNT_MEMORY_BACKEND", "sqlite")

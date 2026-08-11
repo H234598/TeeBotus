@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import tempfile
 from dataclasses import dataclass
@@ -27,6 +28,9 @@ STATE_SCHEMA_VERSION = 1
 MAX_STATE_BYTES = 1_048_576
 RevisionProvider = Callable[[Path], str]
 HeavyRunner = Callable[[str], int]
+FastPathProvider = Callable[[Path, float], FastPathSignals]
+PROACTIVE_SCHEDULER_MARKER_DIRNAME = "proactive-scheduler"
+MAX_FAST_PATH_MARKER_BYTES = 8_192
 
 
 @dataclass(frozen=True)
@@ -44,6 +48,7 @@ def run_scheduler_once(
     now: float,
     revision_provider: RevisionProvider | None = None,
     heavy_runner: HeavyRunner | None = None,
+    fast_path_provider: FastPathProvider | None = None,
 ) -> SchedulerRunReport:
     """Run cheap checks and invoke heavy work only for due instances."""
 
@@ -62,6 +67,7 @@ def run_scheduler_once(
     ok = True
     changed = False
     intervals = config.crawl_intervals_seconds
+    fast_path_reader = fast_path_provider or instance_fast_path_signals
 
     for instance in selected:
         instance_dir = instances_dir / instance
@@ -73,8 +79,20 @@ def run_scheduler_once(
         marker_changed = previous_revision is not None and str(previous_revision) != current_revision
         next_crawl_at = _finite_float(checkpoint.get("next_crawl_at"))
         crawl_due = next_crawl_at is None or now >= next_crawl_at
+        try:
+            marker_signals = fast_path_reader(instance_dir, now)
+        except (ConfigError, OSError, ValueError):
+            marker_signals = FastPathSignals(checkpoint_pending=True)
         decision = fast_path_decision(
-            FastPathSignals(change_marker_changed=marker_changed, crawl_due=crawl_due)
+            FastPathSignals(
+                due_outbox=marker_signals.due_outbox,
+                leased_outbox=marker_signals.leased_outbox,
+                due_reminders=marker_signals.due_reminders,
+                crisis_actions=marker_signals.crisis_actions,
+                change_marker_changed=marker_changed,
+                checkpoint_pending=marker_signals.checkpoint_pending,
+                crawl_due=crawl_due,
+            )
         )
         if not decision.has_work:
             reasons.append(f"{instance}:idle")
@@ -128,6 +146,50 @@ def instance_source_revision(instance_dir: Path) -> str:
         digest.update(str(path).encode("utf-8", "surrogateescape"))
         digest.update(f":{stat_result.st_dev}:{stat_result.st_ino}:{stat_result.st_size}:{stat_result.st_mtime_ns}\n".encode())
     return digest.hexdigest()
+
+
+def instance_fast_path_signals(instance_dir: Path, now: float) -> FastPathSignals:
+    """Read bounded, non-content scheduler markers for one instance."""
+
+    marker_dir = instance_dir / "data" / "runtime" / PROACTIVE_SCHEDULER_MARKER_DIRNAME
+    if marker_dir.is_symlink():
+        raise ConfigError("proactive scheduler marker directory must not be a symlink")
+    if not marker_dir.exists():
+        return FastPathSignals()
+    if not marker_dir.is_dir():
+        raise ConfigError("proactive scheduler marker directory is invalid")
+
+    result = {
+        "due_outbox": 0,
+        "leased_outbox": 0,
+        "due_reminders": 0,
+        "crisis_actions": 0,
+        "checkpoint_pending": False,
+    }
+    with os.scandir(marker_dir) as entries:
+        for entry in entries:
+            try:
+                entry_stat = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if not entry.is_file(follow_symlinks=False) or entry_stat.st_size > MAX_FAST_PATH_MARKER_BYTES:
+                continue
+            try:
+                payload = json.loads(Path(entry.path).read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+                raise ConfigError("proactive scheduler marker is unreadable") from exc
+            if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+                raise ConfigError("proactive scheduler marker schema is invalid")
+            due_at = payload.get("next_due_at")
+            if isinstance(due_at, (int, float)) and not isinstance(due_at, bool) and math.isfinite(float(due_at)) and float(due_at) <= now:
+                result["due_outbox"] = 1
+            for key in ("leased_outbox", "due_reminders", "crisis_actions"):
+                value = payload.get(key)
+                if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                    result[key] = 1
+            if payload.get("checkpoint_pending") is True:
+                result["checkpoint_pending"] = True
+    return FastPathSignals(**result)
 
 
 def main(argv: list[str] | None = None) -> int:

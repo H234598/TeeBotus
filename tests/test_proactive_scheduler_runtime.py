@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from TeeBotus.runtime.proactive_scheduler import ConfigError, SchedulerConfig
+from TeeBotus.runtime import proactive_scheduler_runtime as scheduler_runtime
 from TeeBotus.runtime.proactive_scheduler_runtime import run_scheduler_once
 
 
@@ -30,6 +31,8 @@ def test_idle_scheduler_does_not_call_heavy_runner_or_import_proactive(tmp_path:
         encoding="utf-8",
     )
     calls: list[str] = []
+    marker_reader = getattr(scheduler_runtime, "instance_fast_path_signals", None)
+    assert callable(marker_reader)
 
     report = run_scheduler_once(
         instances_dir=tmp_path / "instances",
@@ -147,3 +150,60 @@ def test_scheduler_state_rejects_symlinked_parent(tmp_path: Path) -> None:
             revision_provider=lambda _path: "same",
             heavy_runner=lambda _instance: 0,
         )
+
+
+def test_instance_fast_path_signals_detect_due_account_marker(tmp_path: Path) -> None:
+    marker_dir = tmp_path / "data" / "runtime" / "proactive-scheduler"
+    marker_dir.mkdir(parents=True)
+    (marker_dir / "account.json").write_text(
+        json.dumps({"schema_version": 1, "next_due_at": 100.0}),
+        encoding="utf-8",
+    )
+
+    marker_reader = getattr(scheduler_runtime, "instance_fast_path_signals", None)
+    assert callable(marker_reader)
+    signals = marker_reader(tmp_path, now=200.0)
+
+    assert signals.due_outbox == 1
+
+
+def test_due_account_marker_bypasses_crawl_backoff(tmp_path: Path) -> None:
+    state_path = tmp_path / "state.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "instances": {
+                    "Depressionsbot": {
+                        "source_revision": "same",
+                        "next_crawl_at": 1_000.0,
+                        "crawl_level": 4,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    marker_dir = tmp_path / "Depressionsbot" / "data" / "runtime" / "proactive-scheduler"
+    marker_dir.mkdir(parents=True)
+    (marker_dir / "account.json").write_text(
+        json.dumps({"schema_version": 1, "next_due_at": 100.0}),
+        encoding="utf-8",
+    )
+    calls: list[str] = []
+    marker_reader = getattr(scheduler_runtime, "instance_fast_path_signals", None)
+    assert callable(marker_reader)
+
+    report = run_scheduler_once(
+        instances_dir=tmp_path,
+        config=SchedulerConfig(source="test"),
+        state_path=state_path,
+        now=200.0,
+        revision_provider=lambda _path: "same",
+        heavy_runner=lambda instance: calls.append(instance) or 0,
+        fast_path_provider=marker_reader,
+    )
+
+    assert report.heavy_started is True
+    assert report.reasons == ("Depressionsbot:due_outbox",)
+    assert calls == ["Depressionsbot"]

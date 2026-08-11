@@ -9,6 +9,7 @@ from functools import wraps
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import re
@@ -26,6 +27,8 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Protocol, TypeVar
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+LOGGER = logging.getLogger("TeeBotus.runtime.accounts")
 
 try:
     import fcntl
@@ -4283,6 +4286,22 @@ class AccountStore:
     def write_proactive_outbox(self, account_id: str, rows: list[dict[str, Any]]) -> None:
         account_id = validate_sha512_token(account_id, field_name="account_id")
         self._write_account_jsonl_collection(account_id, PROACTIVE_OUTBOX_FILENAME, PROACTIVE_OUTBOX_COLLECTION, list(rows))
+        try:
+            self._write_proactive_scheduler_marker(account_id, rows)
+        except (AccountStoreError, OSError, ValueError):
+            LOGGER.warning("Could not update proactive scheduler marker instance=%s", self.instance_name, exc_info=True)
+
+    def _write_proactive_scheduler_marker(self, account_id: str, rows: Iterable[Mapping[str, Any]]) -> None:
+        next_due_at = _next_proactive_outbox_due_epoch(rows)
+        marker_path = self.root.parent / "runtime" / "proactive-scheduler" / f"{account_id}.json"
+        _atomic_write_json(
+            marker_path,
+            {
+                "schema_version": 1,
+                "next_due_at": next_due_at,
+                "updated_at": time.time(),
+            },
+        )
 
     @_serialize_account_memory
     def read_crisis_location_outbox(self, account_id: str) -> list[dict[str, Any]]:
@@ -6542,6 +6561,30 @@ def _append_account_profile_value(index_doc: dict[str, Any], key: str, value: st
     if value not in values:
         values.append(value)
     del values[:-ACCOUNT_MEMORY_RECENT_LIMIT]
+
+
+def _next_proactive_outbox_due_epoch(rows: Iterable[Mapping[str, Any]]) -> float | None:
+    now = datetime.now(timezone.utc)
+    earliest: datetime | None = None
+    for item in rows:
+        if not isinstance(item, Mapping) or str(item.get("status") or "queued").strip().casefold() != "queued":
+            continue
+        effective_due = now
+        invalid = False
+        for field_name in ("due_at", "retry_at"):
+            raw_value = str(item.get(field_name) or "").strip()
+            if not raw_value:
+                continue
+            parsed = _parse_state_timestamp(raw_value)
+            if parsed is None:
+                invalid = True
+                break
+            effective_due = max(effective_due, parsed)
+        if invalid:
+            effective_due = now
+        if earliest is None or effective_due < earliest:
+            earliest = effective_due
+    return earliest.timestamp() if earliest is not None else None
 
 
 def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
