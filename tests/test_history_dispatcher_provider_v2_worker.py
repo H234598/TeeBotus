@@ -8,6 +8,10 @@ from typing import Any
 
 import pytest
 
+from TeeBotus.history_dispatcher_bridge import (
+    CallbackSpool,
+    HistoryDispatcherBridge,
+)
 import TeeBotus.history_dispatcher_provider_v2_worker as provider_worker
 from TeeBotus.history_dispatcher_provider_v2_worker import dispatch_provider_v2_batch
 
@@ -88,6 +92,18 @@ class FakeBridge:
         return dict(self.complete_result)
 
 
+class LegacyFlushBridge(FakeBridge):
+    async def flush_spool(self) -> dict[str, int]:
+        self.calls.append(("legacy-flush", {}))
+        return {"delivered": 0, "failed": 0}
+
+
+class FailingLegacyFlushBridge(LegacyFlushBridge):
+    async def flush_spool(self) -> dict[str, int]:
+        self.calls.append(("legacy-flush", {}))
+        return {"delivered": 0, "failed": 1}
+
+
 def _request_id(phase: str, target_delivery_id: str, attempt_no: int) -> str:
     return f"pv2-{phase}-{target_delivery_id}-{attempt_no}"
 
@@ -116,6 +132,83 @@ def test_provider_v2_worker_skips_claim_when_no_routable_recipient() -> None:
         "status_counts": {},
     }
     assert [name for name, _body in bridge.calls] == ["flush", "heartbeat"]
+
+
+def test_provider_v2_worker_flushes_legacy_callback_spool_before_provider_spool() -> None:
+    bridge = LegacyFlushBridge()
+
+    result = asyncio.run(
+        dispatch_provider_v2_batch(
+            bridge,
+            worker_id="teebotus-worker",
+            recipient_refs=(),
+            send=lambda _claim, _recipient: None,
+            request_id_factory=_request_id,
+        )
+    )
+
+    assert result["ok"] is True
+    assert [name for name, _body in bridge.calls] == [
+        "legacy-flush",
+        "flush",
+        "heartbeat",
+    ]
+
+
+def test_provider_v2_worker_blocks_when_legacy_callback_spool_flush_fails() -> None:
+    bridge = FailingLegacyFlushBridge()
+    sends: list[str] = []
+
+    result = asyncio.run(
+        dispatch_provider_v2_batch(
+            bridge,
+            worker_id="teebotus-worker",
+            recipient_refs=("open_admin",),
+            send=lambda _claim, recipient: sends.append(recipient),
+            request_id_factory=_request_id,
+        )
+    )
+
+    assert result["ok"] is False
+    assert result["blocked"] is True
+    assert result["reason"] == "legacy_callback_spool_blocked"
+    assert sends == []
+    assert [name for name, _body in bridge.calls] == ["legacy-flush", "heartbeat"]
+
+
+def test_provider_v2_worker_flushes_legacy_events_with_real_bridge(tmp_path) -> None:
+    class Client:
+        def __init__(self) -> None:
+            self.operations: list[str] = []
+
+        async def request_async(
+            self,
+            operation: str,
+            _body: object,
+            *,
+            request_id: str | None = None,
+        ) -> dict[str, Any]:
+            self.operations.append(operation)
+            return {"ok": True, "data": {"ok": True}}
+
+    client = Client()
+    spool = CallbackSpool(tmp_path / "legacy-spool")
+    bridge = HistoryDispatcherBridge(client, spool)  # type: ignore[arg-type]
+    spool.enqueue({"event_id": "legacy-event", "event_type": "delivered"})
+
+    result = asyncio.run(
+        dispatch_provider_v2_batch(
+            bridge,
+            worker_id="teebotus-worker",
+            recipient_refs=(),
+            send=lambda _claim, _recipient: None,
+            request_id_factory=_request_id,
+        )
+    )
+
+    assert result["ok"] is True
+    assert client.operations == ["delivery.record", "provider.v2.heartbeat"]
+    assert spool.events() == []
 
 
 def test_provider_v2_worker_sends_only_open_recipient_and_completes() -> None:

@@ -66,6 +66,11 @@ Unbekannte Werte fallen weiterhin auf `legacy`. Ein Fehler innerhalb von
 `provider_v2` aktiviert jedoch keinen anderen Modus; der Lauf schlägt
 fail-closed fehl oder bleibt durch den Callback-Spool blockiert.
 
+Vor neuen Provider-v2-Claims leert der Worker kompatible Legacy-Events auf
+demselben Bridge-Objekt. Ein fehlgeschlagener Legacy-Flush blockiert neue
+Provider-Sends und erzeugt einen blockierten Heartbeat; kein Callback wird
+stillschweigend verworfen oder umgangen.
+
 Der Queuepoller ist von der Collection getrennt und standardmäßig nicht
 aktiviert:
 

@@ -220,6 +220,23 @@ async def _heartbeat(
     )
 
 
+async def _flush_legacy_callback_spool(bridge: ProviderBridge) -> dict[str, int]:
+    flush = getattr(bridge, "flush_spool", None)
+    if not callable(flush):
+        return {"delivered": 0, "failed": 0}
+    result = await flush()
+    if not isinstance(result, Mapping):
+        raise ProviderV2WorkerError("legacy callback spool flush result is invalid")
+    try:
+        failed = int(result.get("failed", 0) or 0)
+        delivered = int(result.get("delivered", 0) or 0)
+    except (TypeError, ValueError) as exc:
+        raise ProviderV2WorkerError("legacy callback spool flush result is invalid") from exc
+    if failed < 0 or delivered < 0:
+        raise ProviderV2WorkerError("legacy callback spool flush result is invalid")
+    return {"delivered": delivered, "failed": failed}
+
+
 def _canary_recipient_state(
     response: Mapping[str, Any],
     *,
@@ -435,6 +452,22 @@ async def dispatch_provider_v2_batch(
     factory = request_id_factory or _default_request_id
     safe_limit = max(1, min(int(limit), MAX_PROVIDER_BATCH))
     safe_lease = max(10, min(int(lease_seconds), 1800))
+
+    legacy_flushed = await _flush_legacy_callback_spool(bridge)
+    if legacy_flushed["failed"] > 0:
+        await _heartbeat(
+            bridge,
+            worker_id=normalized_worker,
+            state="blocked",
+            details={"reason": "legacy_callback_spool_blocked"},
+            request_id_factory=factory,
+            phase="heartbeat-legacy-spool-blocked",
+        )
+        return _empty_result(
+            reason="legacy_callback_spool_blocked",
+            ok=False,
+            blocked=True,
+        )
 
     flushed = await bridge.flush_provider_v2_spool()
     if int(flushed.get("failed", 0) or 0) > 0:
