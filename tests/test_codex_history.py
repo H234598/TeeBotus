@@ -5020,15 +5020,8 @@ def test_codex_history_watch_once_cli_imports_session_directory(tmp_path: Path, 
         provider=provider(),
     )
 
-    assert result == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["ok"] is True
-    assert payload["instances"][0]["status_counts"] == {"imported": 1}
-
-    report = build_codex_history_report(instances_dir=tmp_path, instances=("Depressionsbot",), provider=provider())
-    assert report["totals"]["outbox_items"] == 1
-    latest = report["instances"][0]["codex_history"]["latest_by_repo"][0]
-    assert latest["repo_name"] == "watch-cli-demo"
+    assert result == 2
+    assert "collector_moved_to_history_dispatcher" in capsys.readouterr().err
 
 
 def test_codex_history_watch_once_cli_accepts_hidden_codex_session_root(tmp_path: Path, capsys) -> None:
@@ -5053,11 +5046,8 @@ def test_codex_history_watch_once_cli_accepts_hidden_codex_session_root(tmp_path
         provider=provider(),
     )
 
-    assert result == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["ok"] is True
-    assert payload["sessions_roots"] == [str(sessions_root.resolve())]
-    assert payload["instances"][0]["status_counts"] == {"imported": 1}
+    assert result == 2
+    assert "collector_moved_to_history_dispatcher" in capsys.readouterr().err
 
 
 def test_codex_history_watch_once_can_post_index_after_import(tmp_path: Path, capsys) -> None:
@@ -5083,15 +5073,8 @@ def test_codex_history_watch_once_can_post_index_after_import(tmp_path: Path, ca
         provider=provider(),
     )
 
-    assert result == 0
-    payload = json.loads(capsys.readouterr().out)
-    instance = payload["instances"][0]
-    assert instance["status_counts"] == {"imported": 1}
-    assert instance["post_index"]["ok"] is True
-    assert instance["post_index"]["export"]["exported"] == 1
-    exported_files = list((tmp_path / "Depressionsbot" / "data" / "Codex_History_Bibliothek").rglob("*.md"))
-    assert exported_files
-    assert any("watch-post-index-demo" in path.read_text(encoding="utf-8") for path in exported_files)
+    assert result == 2
+    assert "collector_moved_to_history_dispatcher" in capsys.readouterr().err
 
 
 def test_codex_history_watch_once_can_post_index_qdrant_dry_run(tmp_path: Path, capsys) -> None:
@@ -5118,12 +5101,8 @@ def test_codex_history_watch_once_can_post_index_qdrant_dry_run(tmp_path: Path, 
         provider=provider(),
     )
 
-    assert result == 0
-    payload = json.loads(capsys.readouterr().out)
-    post_index = payload["instances"][0]["post_index"]
-    assert post_index["export"]["exported"] == 1
-    assert post_index["qdrant"][0]["status"] == "dry_run"
-    assert post_index["qdrant"][0]["point_count"] == 1
+    assert result == 2
+    assert "collector_moved_to_history_dispatcher" in capsys.readouterr().err
 
 
 def test_watch_codex_session_roots_polls_and_deduplicates_between_iterations(tmp_path: Path) -> None:
@@ -6205,15 +6184,8 @@ def test_codex_history_watch_cli_can_run_bounded_poll_loop(tmp_path: Path, capsy
         provider=provider(),
     )
 
-    assert result == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["ok"] is True
-    assert payload["mode"] == "watch"
-    assert payload["follow"] is False
-    assert payload["event_mode"] == "snapshot"
-    assert payload["instances"][0]["iterations"] == 1
-    assert payload["instances"][0]["event_mode"] == "snapshot"
-    assert payload["instances"][0]["status_counts"] == {"imported": 1}
+    assert result == 2
+    assert "collector_moved_to_history_dispatcher" in capsys.readouterr().err
 
 
 def test_codex_history_watch_dispatch_cli_defaults_to_unlimited(
@@ -6247,10 +6219,9 @@ def test_codex_history_watch_dispatch_cli_defaults_to_unlimited(
         ]
     )
 
-    assert result == 0
-    assert limits == [0]
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["instances"][0]["dispatch"]["instances"][0]["status_counts"] == {}
+    assert result == 2
+    assert "collector_moved_to_history_dispatcher" in capsys.readouterr().err
+    assert limits == []
 
 
 def test_watch_codex_session_roots_normalizes_iteration_options(tmp_path: Path) -> None:
@@ -6361,7 +6332,7 @@ def test_codex_history_watch_once_rejects_missing_instance(tmp_path: Path, capsy
 
     captured = capsys.readouterr()
     assert result == 2
-    assert "requested instances not found: NichtVorhanden" in captured.err
+    assert "collector_moved_to_history_dispatcher" in captured.err
 
 
 def test_codex_history_dispatch_rejects_missing_instance(tmp_path: Path, capsys) -> None:

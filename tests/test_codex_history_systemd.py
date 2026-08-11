@@ -415,7 +415,11 @@ def test_codex_history_systemd_print_mode_outputs_service(tmp_path: Path, capsys
     captured = capsys.readouterr()
     assert result == 0
     assert "# teebotus-codex-history-collector.service" in captured.out
-    assert f"ExecStart={_default_python()} -m TeeBotus.admin codex-history watch" in captured.out
+    assert "RefuseManualStart=yes" in captured.out
+    assert "ConditionPathExists=/run/teebotus/history-dispatcher-collector-disabled" in captured.out
+    assert "ExecStart=/usr/bin/false" in captured.out
+    assert "# Historical command (disabled): python -m TeeBotus.admin codex-history watch" in captured.out
+    assert f"ExecStart={_default_python()} -m TeeBotus.admin codex-history watch" not in captured.out
 
 
 def test_codex_history_systemd_print_mode_can_output_index_timer(tmp_path: Path, capsys) -> None:
@@ -449,41 +453,28 @@ def test_codex_history_systemd_print_mode_can_output_collector_timer(tmp_path: P
     assert "# teebotus-codex-history-collector-scan.service" in captured.out
     assert "# teebotus-codex-history-collector.timer" in captured.out
     assert "Type=oneshot" in captured.out
-    assert "--once" in captured.out
-    assert captured.out.count("--sessions-root") == 1
-    assert f"--sessions-root {tmp_path / 'sessions'}" in captured.out
-    assert "--limit 1000" in captured.out
-    assert "--dispatch-limit 0" in captured.out
-    assert "OnUnitActiveSec=24h" in captured.out
+    assert "RefuseManualStart=yes" in captured.out
+    assert "--once" not in captured.out
+    assert "--sessions-root" not in captured.out
+    assert "--limit 1000" not in captured.out
+    assert "OnUnitActiveSec=1h" in captured.out
 
 
-def test_codex_history_systemd_enable_runs_system_systemctl(monkeypatch, tmp_path: Path) -> None:
+def test_codex_history_systemd_enable_is_refused_before_writing(monkeypatch, tmp_path: Path, capsys) -> None:
     calls: list[list[str]] = []
 
-    def fake_run(command, check=False, **_kwargs):
-        calls.append(list(command))
-        if "is-active" in command:
-            return subprocess.CompletedProcess(command, 3)
-        return subprocess.CompletedProcess(command, 0)
-
-    monkeypatch.setattr("TeeBotus.codex_history_systemd.subprocess.run", fake_run)
+    monkeypatch.setattr("TeeBotus.codex_history_systemd.subprocess.run", lambda command, **_kwargs: calls.append(list(command)))
     system_dir = tmp_path / "system"
 
     result = main(["--repo-root", str(tmp_path), "--system-dir", str(system_dir), "--enable"])
 
-    assert result == 0
-    assert (system_dir / "teebotus-codex-history-collector.service").exists()
-    assert calls == [
-        ["systemctl", "daemon-reload"],
-        ["systemctl", "is-active", "--quiet", "teebotus-codex-history-collector.timer"],
-        ["systemctl", "is-enabled", "--quiet", "teebotus-codex-history-collector.timer"],
-        ["systemctl", "disable", "--now", "teebotus-codex-history-collector.timer"],
-        ["systemctl", "enable", "teebotus-codex-history-collector.service"],
-        ["systemctl", "restart", "teebotus-codex-history-collector.service"],
-    ]
+    assert result == 2
+    assert "collector_moved_to_history_dispatcher" in capsys.readouterr().err
+    assert not system_dir.exists()
+    assert calls == []
 
 
-def test_codex_history_systemd_timer_mode_disables_persistent_collector(monkeypatch, tmp_path: Path) -> None:
+def test_codex_history_systemd_timer_enable_is_refused(monkeypatch, tmp_path: Path, capsys) -> None:
     calls: list[list[str]] = []
 
     def fake_run(command, check=False, **_kwargs):
@@ -495,17 +486,13 @@ def test_codex_history_systemd_timer_mode_disables_persistent_collector(monkeypa
 
     result = main(["--repo-root", str(tmp_path), "--system-dir", str(system_dir), "--collector-timer", "--enable"])
 
-    assert result == 0
-    assert calls == [
-        ["systemctl", "daemon-reload"],
-        ["systemctl", "is-active", "--quiet", "teebotus-codex-history-collector.service"],
-        ["systemctl", "disable", "--now", "teebotus-codex-history-collector.service"],
-        ["systemctl", "enable", "teebotus-codex-history-collector.timer"],
-        ["systemctl", "restart", "teebotus-codex-history-collector.timer"],
-    ]
+    assert result == 2
+    assert "collector_moved_to_history_dispatcher" in capsys.readouterr().err
+    assert not system_dir.exists()
+    assert calls == []
 
 
-def test_codex_history_systemd_user_unit_keeps_legacy_user_manager_mode(monkeypatch, tmp_path: Path) -> None:
+def test_codex_history_systemd_user_enable_is_refused(monkeypatch, tmp_path: Path, capsys) -> None:
     calls: list[list[str]] = []
 
     def fake_run(command, check=False, **_kwargs):
@@ -517,17 +504,10 @@ def test_codex_history_systemd_user_unit_keeps_legacy_user_manager_mode(monkeypa
 
     result = main(["--repo-root", str(tmp_path), "--user-unit", "--service-name", "teebotus-codex-history.service", "--enable"])
 
-    assert result == 0
-    user_service = tmp_path / ".config" / "systemd" / "user" / "teebotus-codex-history.service"
-    assert user_service.exists()
-    assert "User=root" not in user_service.read_text(encoding="utf-8")
-    assert calls == [
-        ["systemctl", "--user", "daemon-reload"],
-        ["systemctl", "--user", "is-active", "--quiet", "teebotus-codex-history-collector.timer"],
-        ["systemctl", "--user", "disable", "--now", "teebotus-codex-history-collector.timer"],
-        ["systemctl", "--user", "enable", "teebotus-codex-history.service"],
-        ["systemctl", "--user", "restart", "teebotus-codex-history.service"],
-    ]
+    assert result == 2
+    assert "collector_moved_to_history_dispatcher" in capsys.readouterr().err
+    assert not (tmp_path / ".config").exists()
+    assert calls == []
 
 
 def test_codex_history_systemd_install_replaces_target_symlink_without_following_it(monkeypatch, tmp_path: Path) -> None:
@@ -545,10 +525,10 @@ def test_codex_history_systemd_install_replaces_target_symlink_without_following
     assert victim.read_text(encoding="utf-8") == "keep\n"
     assert target.is_file()
     assert not target.is_symlink()
-    assert "ExecStart=" in target.read_text(encoding="utf-8")
+    assert "RefuseManualStart=yes" in target.read_text(encoding="utf-8")
 
 
-def test_codex_history_systemd_enable_with_index_timer_writes_and_enables_timer(monkeypatch, tmp_path: Path) -> None:
+def test_codex_history_systemd_enable_with_index_timer_is_refused(monkeypatch, tmp_path: Path, capsys) -> None:
     calls: list[list[str]] = []
 
     def fake_run(command, check=False, **_kwargs):
@@ -560,19 +540,10 @@ def test_codex_history_systemd_enable_with_index_timer_writes_and_enables_timer(
 
     result = main(["--repo-root", str(tmp_path), "--system-dir", str(system_dir), "--index-timer", "--enable"])
 
-    assert result == 0
-    assert (system_dir / "teebotus-codex-history-collector.service").exists()
-    assert (system_dir / "teebotus-codex-history-index.service").exists()
-    assert (system_dir / "teebotus-codex-history-index.timer").exists()
-    assert calls == [
-        ["systemctl", "daemon-reload"],
-        ["systemctl", "is-active", "--quiet", "teebotus-codex-history-collector.timer"],
-        ["systemctl", "disable", "--now", "teebotus-codex-history-collector.timer"],
-        ["systemctl", "enable", "teebotus-codex-history-collector.service"],
-        ["systemctl", "restart", "teebotus-codex-history-collector.service"],
-        ["systemctl", "enable", "teebotus-codex-history-index.timer"],
-        ["systemctl", "restart", "teebotus-codex-history-index.timer"],
-    ]
+    assert result == 2
+    assert "collector_moved_to_history_dispatcher" in capsys.readouterr().err
+    assert not system_dir.exists()
+    assert calls == []
 
 
 def test_codex_history_systemd_default_repo_root_is_project_root(tmp_path: Path, monkeypatch, capsys) -> None:
@@ -585,4 +556,4 @@ def test_codex_history_systemd_default_repo_root_is_project_root(tmp_path: Path,
 
     captured = capsys.readouterr()
     assert result == 0
-    assert f"WorkingDirectory={tmp_path.resolve()}" in captured.out
+    assert "RefuseManualStart=yes" in captured.out
