@@ -206,8 +206,7 @@ def _safe_instance_name(value: str) -> bool:
 
 
 def _read_state(path: Path) -> dict[str, object]:
-    if path.is_symlink():
-        raise ConfigError("scheduler state must not be a symlink")
+    _assert_safe_state_path(path)
     if not path.exists():
         return {"schema_version": STATE_SCHEMA_VERSION, "instances": {}}
     if not path.is_file() or path.stat().st_size > MAX_STATE_BYTES:
@@ -225,8 +224,7 @@ def _read_state(path: Path) -> dict[str, object]:
 
 
 def _write_state(path: Path, value: dict[str, object]) -> None:
-    if path.is_symlink():
-        raise ConfigError("scheduler state must not be a symlink")
+    _assert_safe_state_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(value, sort_keys=True, separators=(",", ":"))
     temporary_path: Path | None = None
@@ -248,6 +246,18 @@ def _write_state(path: Path, value: dict[str, object]) -> None:
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
+
+
+def _assert_safe_state_path(path: Path) -> None:
+    if path.is_symlink():
+        raise ConfigError("scheduler state must not be a symlink")
+    current = Path(path.anchor)
+    for part in path.parent.parts:
+        if part == path.anchor:
+            continue
+        current /= part
+        if current.is_symlink():
+            raise ConfigError("scheduler state parent must not be a symlink")
 
 
 def _bounded_level(value: object, count: int) -> int:

@@ -5,7 +5,9 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from TeeBotus.runtime.proactive_scheduler import SchedulerConfig
+import pytest
+
+from TeeBotus.runtime.proactive_scheduler import ConfigError, SchedulerConfig
 from TeeBotus.runtime.proactive_scheduler_runtime import run_scheduler_once
 
 
@@ -128,3 +130,20 @@ def test_successful_idle_crawl_advances_backoff_and_failure_keeps_checkpoint(tmp
     persisted_after_failure = json.loads(state_path.read_text(encoding="utf-8"))
     assert failure.ok is False
     assert persisted_after_failure == persisted_after_success
+
+
+def test_scheduler_state_rejects_symlinked_parent(tmp_path: Path) -> None:
+    real_state_dir = tmp_path / "real-state"
+    real_state_dir.mkdir()
+    linked_state_dir = tmp_path / "state"
+    linked_state_dir.symlink_to(real_state_dir, target_is_directory=True)
+
+    with pytest.raises(ConfigError, match="parent"):
+        run_scheduler_once(
+            instances_dir=tmp_path / "instances",
+            config=SchedulerConfig(source="test"),
+            state_path=linked_state_dir / "scheduler.json",
+            now=100.0,
+            revision_provider=lambda _path: "same",
+            heavy_runner=lambda _instance: 0,
+        )
