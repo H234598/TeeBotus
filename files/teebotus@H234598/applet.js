@@ -1281,9 +1281,19 @@ TeeBotusApplet.prototype = {
   },
 
   _codexHistoryQueueLabel: function(fields) {
-    return fields && fields.dispatch_mode === "bridge" && fields.dispatch_role === "source"
-      ? "lokale Outbox offen"
-      : "offen";
+    if (!fields) {
+      return "offen";
+    }
+    if (fields.dispatch_mode === "bridge" && fields.dispatch_role === "source") {
+      return "lokale Outbox offen";
+    }
+    if (fields.dispatch_mode === "provider_v2" && fields.dispatch_role === "transport") {
+      return "Provider-v2-Transport offen";
+    }
+    if (fields.dispatch_mode === "provider_v2" && fields.dispatch_role === "source") {
+      return "Provider-v2-Quelle offen";
+    }
+    return "offen";
   },
 
   _codexHistoryProblemText: function(fields) {

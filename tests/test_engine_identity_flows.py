@@ -2339,6 +2339,34 @@ def test_status_reports_codex_history_queue_and_failures(tmp_path):
     ) in text
 
 
+def test_chat_status_reports_provider_v2_transport_role(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEEBOTUS_HISTORY_DISPATCHER_MODE", "provider_v2")
+    monkeypatch.setenv("TEEBOTUS_CODEX_HISTORY_DISPATCH_INSTANCES", "Depressionsbot")
+    account_store = store(tmp_path)
+    account_store.append_codex_history_item(
+        INSTANCE_STATE_ACCOUNT_ID,
+        {
+            "status": "queued",
+            "summary_prefix": "v1.8.0 #0001",
+            "project": {"repo_name": "TeeBotus"},
+            "summary": {"title": "Provider-v2-Transport"},
+        },
+    )
+
+    text = build_status_reply(
+        sender_id="1",
+        instance_name="Depressionsbot",
+        project_root=tmp_path,
+        account_store=account_store,
+        include_admin_details=True,
+    )
+
+    assert (
+        "- Codex-History: status=warning queued=1 failed=0 total=1 "
+        "problem_statuses=queued:1 dispatch_mode=provider_v2 dispatch_role=transport"
+    ) in text
+
+
 def test_engine_status_shows_admin_details_to_runtime_admin(tmp_path, monkeypatch):
     monkeypatch.setenv("TEEBOTUS_STATUS_AUTH_CODE", "18hhGfuu3")
     account_store = store(tmp_path)

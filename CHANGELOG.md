@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.13.15 - 2026-08-11
+
+- Show `provider_v2` transport/source roles consistently in runtime status, chat status, and Cinnamon project-history labels while keeping local Legacy-v1 queue warnings visible.
+
 ## 1.12.6 - 2026-08-04
 
 - Fix WP070 Telegram canary authorization to read configured SQL account state instead of stale legacy JSON state.

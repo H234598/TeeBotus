@@ -3600,6 +3600,14 @@ def test_cinnamon_applet_separates_local_bridge_queue_from_central_dispatcher_qu
     }
 
 
+def test_cinnamon_applet_labels_provider_v2_transport_queue() -> None:
+    result = _run_js_applet_expression(
+        'applet._formatProjectHistoryLine("codex_history=TeeBotus_Logger status=warning queued=4 failed=0 total=8 dispatch_mode=provider_v2 dispatch_role=transport")'
+    )
+
+    assert result == "Codex-History TeeBotus_Logger: Warnung; Provider-v2-Transport offen 4; fehlgeschlagen 0; gesamt 8"
+
+
 def test_cinnamon_applet_formats_runtime_directory_and_agent_pilot_lines() -> None:
     result = _run_js_applet_expression(
         """

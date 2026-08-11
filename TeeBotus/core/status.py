@@ -119,6 +119,7 @@ CODEX_HISTORY_STATUS_TOKENS = CODEX_HISTORY_SUCCESS_STATUSES | {
 HISTORY_DISPATCHER_MODE_ENV = "TEEBOTUS_HISTORY_DISPATCHER_MODE"
 CODEX_HISTORY_DISPATCH_INSTANCES_ENV = "TEEBOTUS_CODEX_HISTORY_DISPATCH_INSTANCES"
 DEFAULT_CODEX_HISTORY_DISPATCH_INSTANCES = ("TeeBotus_Logger", "TeeBotusLogger", "TBL")
+CODEX_HISTORY_DISPATCHER_MODES = frozenset({"legacy", "shadow", "bridge", "provider_v2"})
 
 
 def _status_secret_provider() -> SecretToolInstanceSecretProvider:
@@ -885,7 +886,13 @@ def codex_history_status_lines(
     delegated_source = _codex_history_queue_is_delegated(safe_instance_name)
     delegated_problem_count = int(summary.get("non_delegable_problem_count", 0) or 0)
     summary_status = "ok" if delegated_source and delegated_problem_count == 0 else summary["status"]
-    delegation_fields = " dispatch_mode=bridge dispatch_role=source" if delegated_source else ""
+    dispatch_mode = _codex_history_dispatcher_mode()
+    dispatch_role = _codex_history_dispatch_role(safe_instance_name, delegated_source=delegated_source)
+    delegation_fields = (
+        f" dispatch_mode={dispatch_mode} dispatch_role={dispatch_role}"
+        if dispatch_role
+        else ""
+    )
     history_problem_statuses = "" if delegated_source and delegated_problem_count == 0 else str(summary.get("problem_statuses") or "")
     history_problem_details = (
         (f"skipped={summary['skipped']} " if summary.get("skipped") else "")
@@ -945,6 +952,8 @@ def _codex_history_chat_status_lines(*, account_store: AccountStore | None, inst
         ]
     safe_instance_name = str(instance_name or getattr(account_store, "instance_name", "") or "").strip()
     delegated_source = _codex_history_queue_is_delegated(safe_instance_name)
+    dispatch_mode = _codex_history_dispatcher_mode()
+    dispatch_role = _codex_history_dispatch_role(safe_instance_name, delegated_source=delegated_source)
     delegated_problem_count = int(summary.get("non_delegable_problem_count", 0) or 0)
     status = "ok" if delegated_source and delegated_problem_count == 0 else summary["status"]
     problem_statuses = "" if delegated_source and delegated_problem_count == 0 else str(summary.get("problem_statuses") or "")
@@ -956,6 +965,11 @@ def _codex_history_chat_status_lines(*, account_store: AccountStore | None, inst
     if summary.get("skip_reasons"):
         detail_parts.append(f"skip_reasons={_status_field_value(summary['skip_reasons'])}")
     detail = (" " + " ".join(detail_parts)) if detail_parts else ""
+    dispatch_detail = (
+        f" dispatch_mode={dispatch_mode} dispatch_role={dispatch_role}"
+        if dispatch_role
+        else ""
+    )
     latest = ""
     if summary["latest_repo"] != "<none>" or summary["latest_prefix"] != "<none>":
         latest = f" latest={summary['latest_repo']} {summary['latest_prefix']}"
@@ -963,7 +977,7 @@ def _codex_history_chat_status_lines(*, account_store: AccountStore | None, inst
         "[Projekt-History]",
         (
             f"- Codex-History: status={status} queued={summary['queued']} "
-            f"failed={summary['failed']} total={summary['total']}{detail}{latest}"
+            f"failed={summary['failed']} total={summary['total']}{detail}{dispatch_detail}{latest}"
         ),
     ]
 
@@ -1191,8 +1205,19 @@ def _codex_history_status_token(value: object) -> str:
     return token if token in CODEX_HISTORY_STATUS_TOKENS else "unknown"
 
 
-def _codex_history_queue_is_delegated(instance_name: str) -> bool:
+def _codex_history_dispatcher_mode() -> str:
     mode = str(os.environ.get(HISTORY_DISPATCHER_MODE_ENV, "legacy") or "legacy").strip().casefold()
+    return mode if mode in CODEX_HISTORY_DISPATCHER_MODES else "legacy"
+
+
+def _codex_history_dispatch_role(instance_name: str, *, delegated_source: bool) -> str:
+    if delegated_source:
+        return "source"
+    return "transport" if _codex_history_dispatcher_mode() == "provider_v2" else ""
+
+
+def _codex_history_queue_is_delegated(instance_name: str) -> bool:
+    mode = _codex_history_dispatcher_mode()
     if mode != "bridge":
         return False
     raw_allowed = os.environ.get(CODEX_HISTORY_DISPATCH_INSTANCES_ENV)
