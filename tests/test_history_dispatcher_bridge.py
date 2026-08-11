@@ -147,6 +147,16 @@ def test_callback_spool_skips_invalid_files_without_starving_valid_batch_entries
     assert events == [(valid, {"event_id": "999-valid", "item_id": "item", "event_type": "delivered"})]
 
 
+def test_callback_spool_scan_does_not_depend_on_unbounded_path_glob(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spool = CallbackSpool(tmp_path / "spool")
+    valid = spool.enqueue({"event_id": "event-bounded", "event_type": "delivered"})
+    monkeypatch.setattr(Path, "glob", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("glob")))
+
+    assert spool.events() == [(valid, {"event_id": "event-bounded", "event_type": "delivered"})]
+
+
 def test_bridge_keeps_spooled_event_when_inner_dispatcher_result_fails(tmp_path: Path) -> None:
     spool = CallbackSpool(tmp_path / "spool")
 

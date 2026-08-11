@@ -11,7 +11,7 @@ import stat
 import struct
 import threading
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -240,6 +240,21 @@ def _fsync_directory(path: Path) -> None:
         os.close(descriptor)
 
 
+def _iter_spool_paths(root: Path, suffix: str) -> Iterator[Path]:
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if not entry.name.endswith(suffix):
+                    continue
+                try:
+                    if entry.is_file(follow_symlinks=False):
+                        yield Path(entry.path)
+                except OSError:
+                    continue
+    except OSError:
+        LOGGER.exception("Could not scan dispatcher spool")
+
+
 class HistoryDispatcherClient:
     def __init__(
         self,
@@ -376,7 +391,7 @@ class CallbackSpool:
     ) -> list[tuple[Path, dict[str, Any]]]:
         result: list[tuple[Path, dict[str, Any]]] = []
         max_events = max(1, min(int(limit), MAX_SPOOL_EVENTS_PER_FLUSH))
-        for path in sorted(self.root.glob("*.json")):
+        for path in _iter_spool_paths(self.root, ".json"):
             if len(result) >= max_events:
                 break
             if path.is_symlink() or not path.is_file():
@@ -680,7 +695,7 @@ class ProviderCallbackSpool:
     ) -> list[tuple[Path, dict[str, Any]]]:
         result: list[tuple[Path, dict[str, Any]]] = []
         max_events = max(1, min(int(limit), MAX_SPOOL_EVENTS_PER_FLUSH))
-        for path in sorted(self.root.glob("*.bin")):
+        for path in _iter_spool_paths(self.root, ".bin"):
             if len(result) >= max_events:
                 break
             if path.is_symlink() or not path.is_file():
