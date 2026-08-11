@@ -238,6 +238,17 @@ def test_instance_source_revision_rejects_symlinked_account_parent(tmp_path: Pat
         scheduler_runtime.instance_source_revision(tmp_path)
 
 
+def test_instance_source_revision_rejects_symlinked_source_file(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.sqlite3"
+    outside.write_bytes(b"external")
+    accounts = tmp_path / "data" / "accounts"
+    accounts.mkdir(parents=True)
+    (accounts / "Account_Memory.sqlite3").symlink_to(outside)
+
+    with pytest.raises(ConfigError, match="must not be a symlink"):
+        scheduler_runtime.instance_source_revision(tmp_path)
+
+
 def test_due_account_marker_bypasses_crawl_backoff(tmp_path: Path) -> None:
     state_path = tmp_path / "state.json"
     state_path.write_text(

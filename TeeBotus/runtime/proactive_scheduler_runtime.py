@@ -180,15 +180,13 @@ def instance_source_revision(instance_dir: Path) -> str:
     )
     digest = hashlib.sha256()
     for path in candidates:
-        # Do not let a writable instance tree redirect the revision probe
-        # outside its configured root.  Metadata-only reads still influence
-        # whether expensive provider work starts.
-        _assert_no_symlink_path(path, object_name="proactive source")
         try:
-            stat_result = path.stat()
+            stat_result = _safe_metadata_stat(path)
         except OSError:
             continue
-        if not path.is_file() and not path.is_dir():
+        if stat_result is None:
+            continue
+        if not stat.S_ISREG(stat_result.st_mode) and not stat.S_ISDIR(stat_result.st_mode):
             continue
         digest.update(str(path).encode("utf-8", "surrogateescape"))
         digest.update(f":{stat_result.st_dev}:{stat_result.st_ino}:{stat_result.st_size}:{stat_result.st_mtime_ns}\n".encode())
@@ -381,6 +379,34 @@ def _write_state(path: Path, value: dict[str, object]) -> None:
 
 def _assert_safe_state_path(path: Path) -> None:
     _assert_no_symlink_path(path, object_name="scheduler state")
+
+
+def _safe_metadata_stat(path: Path) -> os.stat_result | None:
+    """Stat a path through no-following descriptors without reading content."""
+
+    absolute = Path(os.path.abspath(path))
+    open_flags = getattr(os, "O_PATH", os.O_RDONLY) | os.O_NOFOLLOW | os.O_CLOEXEC
+    current_fd = os.open(absolute.anchor, open_flags | os.O_DIRECTORY)
+    try:
+        parts = absolute.parts
+        for index, part in enumerate(parts[1:], start=1):
+            next_fd = os.open(part, open_flags, dir_fd=current_fd)
+            try:
+                metadata = os.fstat(next_fd)
+            except BaseException:
+                os.close(next_fd)
+                raise
+            if stat.S_ISLNK(metadata.st_mode):
+                os.close(next_fd)
+                raise ConfigError("proactive source must not be a symlink")
+            if index < len(parts) - 1 and not stat.S_ISDIR(metadata.st_mode):
+                os.close(next_fd)
+                return None
+            os.close(current_fd)
+            current_fd = next_fd
+        return os.fstat(current_fd)
+    finally:
+        os.close(current_fd)
 
 
 def _assert_no_symlink_path(path: Path, *, object_name: str) -> None:

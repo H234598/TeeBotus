@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.13.19 - 2026-08-11
+
+- Read proactive scheduler source metadata through no-following directory
+  descriptors, closing the check-to-stat symlink race without reading account
+  contents.
+
 ## 1.13.18 - 2026-08-11
 
 - Bound proactive scheduler marker-directory scans to 1,024 markers per
