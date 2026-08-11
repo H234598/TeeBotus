@@ -212,6 +212,17 @@ def test_instance_fast_path_rejects_symlinked_marker_parent(tmp_path: Path) -> N
         marker_reader(tmp_path, now=200.0)
 
 
+def test_instance_source_revision_rejects_symlinked_account_parent(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    accounts = tmp_path / "data" / "accounts"
+    accounts.parent.mkdir()
+    accounts.symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(ConfigError, match="must not be a symlink"):
+        scheduler_runtime.instance_source_revision(tmp_path)
+
+
 def test_due_account_marker_bypasses_crawl_backoff(tmp_path: Path) -> None:
     state_path = tmp_path / "state.json"
     state_path.write_text(

@@ -179,11 +179,15 @@ def instance_source_revision(instance_dir: Path) -> str:
     )
     digest = hashlib.sha256()
     for path in candidates:
+        # Do not let a writable instance tree redirect the revision probe
+        # outside its configured root.  Metadata-only reads still influence
+        # whether expensive provider work starts.
+        _assert_no_symlink_path(path, object_name="proactive source")
         try:
             stat_result = path.stat()
         except OSError:
             continue
-        if path.is_symlink() or not path.is_file() and not path.is_dir():
+        if not path.is_file() and not path.is_dir():
             continue
         digest.update(str(path).encode("utf-8", "surrogateescape"))
         digest.update(f":{stat_result.st_dev}:{stat_result.st_ino}:{stat_result.st_size}:{stat_result.st_mtime_ns}\n".encode())

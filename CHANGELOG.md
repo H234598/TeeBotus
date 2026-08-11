@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.13.17 - 2026-08-11
+
+- Reject symlinked proactive scheduler source paths before revision probing so
+  external metadata cannot influence fast-path work decisions.
+
 ## 1.13.16 - 2026-08-11
 
 - Bound proactive scheduler heavy-runner exceptions to a failed run report so
