@@ -12,9 +12,9 @@ from pathlib import Path
 from typing import Callable
 
 from TeeBotus.runtime.proactive_scheduler import (
-    DEFAULT_PRESSURE_STATE_PATH,
     PressureSample,
     SchedulerConfig,
+    default_pressure_state_path,
     parse_cpu_times,
     parse_io_pressure,
 )
@@ -118,12 +118,12 @@ def run_sampler(*, config: SchedulerConfig, state_path: Path, iterations: int | 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Sample local Linux CPU and I/O pressure for TeeBotus.")
     parser.add_argument("--config", default=None)
-    parser.add_argument("--state-path", default=str(DEFAULT_PRESSURE_STATE_PATH))
+    parser.add_argument("--state-path", default=None)
     args = parser.parse_args(argv)
     from TeeBotus.runtime.proactive_scheduler import load_scheduler_config
 
     config = load_scheduler_config(args.config)
-    run_sampler(config=config, state_path=Path(args.state_path).expanduser())
+    run_sampler(config=config, state_path=Path(args.state_path).expanduser() if args.state_path else default_pressure_state_path())
     return 0
 
 

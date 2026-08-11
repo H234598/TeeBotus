@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Mapping
 
 DEFAULT_CONFIG_PATH = Path.home() / ".config" / "teebotus" / "scheduler.json"
-DEFAULT_PRESSURE_STATE_PATH = Path.home() / ".local" / "state" / "teebotus" / "proactive-pressure.json"
 CONFIG_SCHEMA_VERSION = 1
 PRESSURE_STATE_SCHEMA_VERSION = 1
 MAX_CONFIG_BYTES = 65_536
@@ -115,10 +114,18 @@ class FastPathDecision:
     crawl_due: bool
 
 
+def default_pressure_state_path() -> Path:
+    runtime_home = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime_home:
+        return Path(runtime_home).expanduser() / "teebotus" / "proactive-pressure.json"
+    state_home = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")).expanduser()
+    return state_home / "teebotus" / "proactive-pressure.json"
+
+
 def read_pressure_state(path: Path | str | None = None) -> PressureSample:
     """Read the bounded sampler state; missing state means pressure unknown."""
 
-    state_path = Path(path or DEFAULT_PRESSURE_STATE_PATH).expanduser()
+    state_path = Path(path).expanduser() if path is not None else default_pressure_state_path()
     _assert_safe_config_path(state_path)
     if not state_path.exists():
         return PressureSample(None, None, 0.0)

@@ -8,6 +8,7 @@ import pytest
 
 from TeeBotus.runtime.proactive_scheduler import (
     ConfigError,
+    default_pressure_state_path,
     FastPathSignals,
     PressureSample,
     load_scheduler_config,
@@ -154,6 +155,13 @@ def test_pressure_state_round_trip_and_symlink_rejection(tmp_path: Path) -> None
     link.symlink_to(path)
     with pytest.raises(ConfigError, match="symlink"):
         read_pressure_state(link)
+
+
+def test_default_pressure_state_prefers_volatile_runtime(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+
+    assert default_pressure_state_path() == tmp_path / "runtime" / "teebotus" / "proactive-pressure.json"
 
 
 def test_fast_path_reports_only_workful_signals() -> None:
