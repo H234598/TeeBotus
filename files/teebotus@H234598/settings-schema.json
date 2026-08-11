@@ -118,10 +118,22 @@
         "scheduler-cpu-affinity",
         "scheduler-worker-count",
         "scheduler-fast-interval",
+        "scheduler-crawl-intervals",
         "scheduler-max-deferral",
         "scheduler-nice",
         "scheduler-cpu-weight",
         "scheduler-io-weight",
+        "scheduler-cpu-pressure-threshold",
+        "scheduler-io-pressure-threshold",
+        "scheduler-pressure-sample-interval",
+        "scheduler-pressure-window",
+        "scheduler-soft-runtime",
+        "scheduler-grace-runtime",
+        "scheduler-retry-interval",
+        "scheduler-retry-backoff-min",
+        "scheduler-retry-backoff-max",
+        "scheduler-max-delivery-attempts",
+        "scheduler-model-planning-budget",
         "codex-usage-path",
         "codex-usage-command"
       ]
@@ -369,6 +381,12 @@
     "step": 60,
     "default": 300
   },
+  "scheduler-crawl-intervals": {
+    "type": "entry",
+    "description": "Crawl intervals in seconds",
+    "tooltip": "Comma-separated non-decreasing intervals. Default: 300,600,1200,1800,3600,7200.",
+    "default": "300,600,1200,1800,3600,7200"
+  },
   "scheduler-max-deferral": {
     "type": "spinbutton",
     "description": "Maximum pressure deferral in seconds",
@@ -400,6 +418,94 @@
     "max": 10000,
     "step": 1,
     "default": 10
+  },
+  "scheduler-cpu-pressure-threshold": {
+    "type": "spinbutton",
+    "description": "CPU pressure threshold percent",
+    "min": 0,
+    "max": 100,
+    "step": 1,
+    "default": 60
+  },
+  "scheduler-io-pressure-threshold": {
+    "type": "spinbutton",
+    "description": "I/O pressure threshold percent",
+    "min": 0,
+    "max": 100,
+    "step": 1,
+    "default": 60
+  },
+  "scheduler-pressure-sample-interval": {
+    "type": "spinbutton",
+    "description": "Pressure sample interval in seconds",
+    "min": 1,
+    "max": 300,
+    "step": 1,
+    "default": 5
+  },
+  "scheduler-pressure-window": {
+    "type": "spinbutton",
+    "description": "Pressure rolling window in seconds",
+    "min": 5,
+    "max": 3600,
+    "step": 5,
+    "default": 60
+  },
+  "scheduler-soft-runtime": {
+    "type": "spinbutton",
+    "description": "Soft runtime limit in seconds",
+    "min": 60,
+    "max": 86400,
+    "step": 60,
+    "default": 3600
+  },
+  "scheduler-grace-runtime": {
+    "type": "spinbutton",
+    "description": "Runtime grace period in seconds",
+    "min": 0,
+    "max": 3600,
+    "step": 60,
+    "default": 600
+  },
+  "scheduler-retry-interval": {
+    "type": "spinbutton",
+    "description": "Retry interval in seconds",
+    "min": 60,
+    "max": 3600,
+    "step": 60,
+    "default": 300
+  },
+  "scheduler-retry-backoff-min": {
+    "type": "spinbutton",
+    "description": "Minimum retry backoff in seconds",
+    "min": 1,
+    "max": 3600,
+    "step": 1,
+    "default": 60
+  },
+  "scheduler-retry-backoff-max": {
+    "type": "spinbutton",
+    "description": "Maximum retry backoff in seconds",
+    "min": 1,
+    "max": 86400,
+    "step": 60,
+    "default": 900
+  },
+  "scheduler-max-delivery-attempts": {
+    "type": "spinbutton",
+    "description": "Maximum delivery attempts",
+    "min": 1,
+    "max": 4,
+    "step": 1,
+    "default": 4
+  },
+  "scheduler-model-planning-budget": {
+    "type": "spinbutton",
+    "description": "Model planning budget per cycle",
+    "min": 0,
+    "max": 1,
+    "step": 1,
+    "default": 1
   },
   "codex-usage-path": {
     "type": "entry",

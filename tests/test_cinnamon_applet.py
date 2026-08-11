@@ -402,9 +402,24 @@ def test_cinnamon_applet_files_are_present_and_wired() -> None:
     assert schema["scheduler-enabled"]["default"] is True
     assert schema["scheduler-worker-count"]["default"] == 4
     assert schema["scheduler-fast-interval"]["default"] == 300
+    assert schema["scheduler-crawl-intervals"]["default"] == "300,600,1200,1800,3600,7200"
     assert schema["scheduler-max-deferral"]["default"] == 43200
     assert schema["scheduler-cpu-weight"]["default"] == 10
     assert schema["scheduler-io-weight"]["default"] == 10
+    assert schema["scheduler-cpu-pressure-threshold"]["default"] == 60
+    assert schema["scheduler-io-pressure-threshold"]["default"] == 60
+    assert schema["scheduler-pressure-sample-interval"]["default"] == 5
+    assert schema["scheduler-pressure-window"]["default"] == 60
+    assert schema["scheduler-soft-runtime"]["default"] == 3600
+    assert schema["scheduler-grace-runtime"]["default"] == 600
+    assert schema["scheduler-retry-interval"]["default"] == 300
+    assert schema["scheduler-retry-backoff-min"]["default"] == 60
+    assert schema["scheduler-retry-backoff-max"]["default"] == 900
+    assert schema["scheduler-max-delivery-attempts"]["default"] == 4
+    assert schema["scheduler-model-planning-budget"]["default"] == 1
+    assert "crawl_intervals_seconds: this._schedulerCrawlIntervals()" in source
+    assert "pressure_sample_interval_seconds" in source
+    assert "runtime_max_seconds" in source
     assert "cpu_weight: this._boundedInt(this.schedulerCpuWeight, 10, 1, 10000)" in source
     assert "io_weight: this._boundedInt(this.schedulerIoWeight, 10, 1, 10000)" in source
     assert "this._applySchedulerConfig()" in source
@@ -763,6 +778,17 @@ def test_cinnamon_applet_settings_cover_visible_sections_and_safety() -> None:
     assert "xterm and konsole use -e" in schema["terminal-command"]["tooltip"]
     assert schema["codex-usage-path"]["default"] == "/home/teladi/codex-usage"
     assert schema["codex-usage-command"]["default"] == "codex-usage"
+
+
+def test_cinnamon_applet_scheduler_crawl_intervals_are_bounded() -> None:
+    result = _run_js_applet_expression(
+        "(function() { applet.schedulerCrawlIntervals = '300,600,1200'; let valid = applet._schedulerCrawlIntervals(); applet.schedulerCrawlIntervals = '1200,300'; let invalid = applet._schedulerCrawlIntervals(); return {valid: valid, invalid: invalid}; })()"
+    )
+
+    assert result == {
+        "valid": [300, 600, 1200],
+        "invalid": [300, 600, 1200, 1800, 3600, 7200],
+    }
 
 
 def test_cinnamon_applet_qdrant_actions_keep_url_local_only() -> None:

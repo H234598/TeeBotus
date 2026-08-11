@@ -254,10 +254,22 @@ TeeBotusApplet.prototype = {
     this.schedulerCpuAffinity = "8,9,10,11";
     this.schedulerWorkerCount = 4;
     this.schedulerFastInterval = 300;
+    this.schedulerCrawlIntervals = "300,600,1200,1800,3600,7200";
     this.schedulerMaxDeferral = 43200;
     this.schedulerNice = 10;
     this.schedulerCpuWeight = 10;
     this.schedulerIoWeight = 10;
+    this.schedulerCpuPressureThreshold = 60;
+    this.schedulerIoPressureThreshold = 60;
+    this.schedulerPressureSampleInterval = 5;
+    this.schedulerPressureWindow = 60;
+    this.schedulerSoftRuntime = 3600;
+    this.schedulerGraceRuntime = 600;
+    this.schedulerRetryInterval = 300;
+    this.schedulerRetryBackoffMin = 60;
+    this.schedulerRetryBackoffMax = 900;
+    this.schedulerMaxDeliveryAttempts = 4;
+    this.schedulerModelPlanningBudget = 1;
     this.githubUrl = DEFAULT_GITHUB_URL;
     this.commitsUrl = DEFAULT_COMMITS_URL;
     this.codexUsagePath = DEFAULT_CODEX_USAGE_PATH;
@@ -332,10 +344,22 @@ TeeBotusApplet.prototype = {
     this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-cpu-affinity", "schedulerCpuAffinity", null, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-worker-count", "schedulerWorkerCount", null, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-fast-interval", "schedulerFastInterval", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-crawl-intervals", "schedulerCrawlIntervals", null, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-max-deferral", "schedulerMaxDeferral", null, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-nice", "schedulerNice", null, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-cpu-weight", "schedulerCpuWeight", null, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-io-weight", "schedulerIoWeight", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-cpu-pressure-threshold", "schedulerCpuPressureThreshold", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-io-pressure-threshold", "schedulerIoPressureThreshold", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-pressure-sample-interval", "schedulerPressureSampleInterval", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-pressure-window", "schedulerPressureWindow", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-soft-runtime", "schedulerSoftRuntime", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-grace-runtime", "schedulerGraceRuntime", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-retry-interval", "schedulerRetryInterval", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-retry-backoff-min", "schedulerRetryBackoffMin", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-retry-backoff-max", "schedulerRetryBackoffMax", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-max-delivery-attempts", "schedulerMaxDeliveryAttempts", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-model-planning-budget", "schedulerModelPlanningBudget", null, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "github-url", "githubUrl", null, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "commits-url", "commitsUrl", null, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "codex-usage-path", "codexUsagePath", null, null);
@@ -2969,10 +2993,23 @@ TeeBotusApplet.prototype = {
       cpu_affinity: this._schedulerCpuAffinity(),
       worker_count: this._boundedInt(this.schedulerWorkerCount, 4, 1, 4),
       fast_interval_seconds: this._boundedInt(this.schedulerFastInterval, 300, 60, 3600),
+      crawl_intervals_seconds: this._schedulerCrawlIntervals(),
       max_deferral_seconds: this._boundedInt(this.schedulerMaxDeferral, 43200, 0, 86400),
       nice: this._signedBoundedInt(this.schedulerNice, 10, -20, 19),
       cpu_weight: this._boundedInt(this.schedulerCpuWeight, 10, 1, 10000),
-      io_weight: this._boundedInt(this.schedulerIoWeight, 10, 1, 10000)
+      io_weight: this._boundedInt(this.schedulerIoWeight, 10, 1, 10000),
+      cpu_pressure_threshold_percent: this._boundedInt(this.schedulerCpuPressureThreshold, 60, 0, 100),
+      io_pressure_threshold_percent: this._boundedInt(this.schedulerIoPressureThreshold, 60, 0, 100),
+      pressure_sample_interval_seconds: this._boundedInt(this.schedulerPressureSampleInterval, 5, 1, 300),
+      pressure_window_seconds: this._boundedInt(this.schedulerPressureWindow, 60, 5, 3600),
+      soft_runtime_seconds: this._boundedInt(this.schedulerSoftRuntime, 3600, 60, 86400),
+      grace_runtime_seconds: this._boundedInt(this.schedulerGraceRuntime, 600, 0, 3600),
+      runtime_max_seconds: this._boundedInt(this.schedulerSoftRuntime, 3600, 60, 86400) + this._boundedInt(this.schedulerGraceRuntime, 600, 0, 3600),
+      retry_interval_seconds: this._boundedInt(this.schedulerRetryInterval, 300, 60, 3600),
+      retry_backoff_min_seconds: this._boundedInt(this.schedulerRetryBackoffMin, 60, 1, 3600),
+      retry_backoff_max_seconds: this._boundedInt(this.schedulerRetryBackoffMax, 900, 1, 86400),
+      max_delivery_attempts: this._boundedInt(this.schedulerMaxDeliveryAttempts, 4, 1, 4),
+      model_planning_budget: this._boundedInt(this.schedulerModelPlanningBudget, 1, 0, 1)
     };
     this._openTerminalForCommand(this._repoPath(), this._pythonArgs().concat([
       "-m", "TeeBotus.runtime.proactive_scheduler_config",
@@ -3207,6 +3244,19 @@ TeeBotusApplet.prototype = {
       values.push(value);
     }
     return values.length > 0 ? values : [8, 9, 10, 11];
+  },
+
+  _schedulerCrawlIntervals: function() {
+    let fallback = [300, 600, 1200, 1800, 3600, 7200];
+    let values = [];
+    for (let part of String(this.schedulerCrawlIntervals || fallback.join(",")).split(",")) {
+      let value = this._strictInt(String(part || "").trim());
+      if (value === null || value < 60 || value > 7200 || (values.length > 0 && value < values[values.length - 1])) {
+        return fallback;
+      }
+      values.push(value);
+    }
+    return values.length > 0 ? values : fallback;
   },
 
   _channels: function() {
