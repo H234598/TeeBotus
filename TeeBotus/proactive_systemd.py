@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from TeeBotus.instructions import load_instructions
+from TeeBotus.runtime.proactive_scheduler import DEFAULT_CONFIG_PATH, SchedulerConfig, load_scheduler_config
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -17,6 +18,90 @@ class ProactiveSystemdUnit:
     timer_name: str
     service_text: str
     timer_text: str
+
+
+@dataclass(frozen=True)
+class ProactiveSchedulerSystemdUnits:
+    service_name: str
+    timer_name: str
+    service_text: str
+    timer_text: str
+
+
+def render_proactive_scheduler_units(
+    *,
+    repo_root: Path,
+    instances_dir: str,
+    config_path: Path | str | None = None,
+    config: SchedulerConfig | None = None,
+) -> ProactiveSchedulerSystemdUnits:
+    """Render one generic scheduler service/timer from typed config."""
+
+    if config is not None and config_path is not None:
+        raise ValueError("pass either config or config_path, not both")
+    resolved_config_path = Path(config_path or DEFAULT_CONFIG_PATH).expanduser().resolve()
+    resolved_config = config or load_scheduler_config(resolved_config_path)
+    repo = repo_root.expanduser().resolve()
+    instances_path = Path(instances_dir)
+    instances_arg = str(instances_path.resolve() if instances_path.is_absolute() else (repo / instances_path).resolve())
+    repo_value = _systemd_unit_value(str(repo), label="repo root")
+    env_value = _systemd_unit_value(str(repo / ".env"), label="env file")
+    instances_arg = _validate_systemd_unit_value(instances_arg, label="instances dir")
+    config_arg = _validate_systemd_unit_value(str(resolved_config_path), label="scheduler config")
+    command = " ".join(
+        [
+            "python3",
+            "-m",
+            "TeeBotus.proactive_scheduler_runtime",
+            "--instances-dir",
+            _shell_quote(instances_arg),
+            "--config",
+            _shell_quote(config_arg),
+        ]
+    )
+    service_text = "\n".join(
+        [
+            "[Unit]",
+            "Description=TeeBotus generic proactive scheduler",
+            "After=default.target",
+            "",
+            "[Service]",
+            "Type=oneshot",
+            f"WorkingDirectory={repo_value}",
+            f"EnvironmentFile=-{env_value}",
+            f"ExecStart={_systemd_unit_value(command, label='command line')}",
+            f"CPUAffinity={' '.join(str(cpu) for cpu in resolved_config.cpu_affinity)}",
+            f"Nice={resolved_config.nice}",
+            f"CPUWeight={resolved_config.cpu_weight}",
+            f"IOWeight={resolved_config.io_weight}",
+            "IOSchedulingClass=idle",
+            f"RuntimeMaxSec={_systemd_duration(resolved_config.runtime_max_seconds)}",
+            "",
+        ]
+    )
+    timer_text = "\n".join(
+        [
+            "[Unit]",
+            "Description=Run TeeBotus generic proactive scheduler",
+            "",
+            "[Timer]",
+            "OnBootSec=2min",
+            "RandomizedDelaySec=8min",
+            f"OnUnitInactiveSec={_systemd_duration(resolved_config.fast_interval_seconds)}",
+            "Persistent=true",
+            "Unit=teebotus-proactive.service",
+            "",
+            "[Install]",
+            "WantedBy=timers.target",
+            "",
+        ]
+    )
+    return ProactiveSchedulerSystemdUnits(
+        service_name="teebotus-proactive.service",
+        timer_name="teebotus-proactive.timer",
+        service_text=service_text,
+        timer_text=timer_text,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -178,6 +263,14 @@ def _systemd_interval(value: str) -> str:
     if any(char.isspace() for char in text):
         raise ValueError("systemd interval must not contain whitespace")
     return text
+
+
+def _systemd_duration(seconds: int) -> str:
+    if seconds <= 0:
+        raise ValueError("systemd duration must be positive")
+    if seconds % 60 == 0:
+        return f"{seconds // 60}min"
+    return f"{seconds}s"
 
 
 def _systemd_unit_value(value: str, *, label: str) -> str:

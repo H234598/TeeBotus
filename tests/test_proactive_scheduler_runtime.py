@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+import json
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+from TeeBotus.runtime.proactive_scheduler import SchedulerConfig
+from TeeBotus.runtime.proactive_scheduler_runtime import run_scheduler_once
+
+
+def test_idle_scheduler_does_not_call_heavy_runner_or_import_proactive(tmp_path: Path) -> None:
+    state_path = tmp_path / "state.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "instances": {
+                    "Depressionsbot": {
+                        "source_revision": "same",
+                        "last_run_at": 100.0,
+                        "next_crawl_at": 1_000.0,
+                        "crawl_level": 1,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls: list[str] = []
+
+    report = run_scheduler_once(
+        instances_dir=tmp_path / "instances",
+        config=SchedulerConfig(source="test"),
+        state_path=state_path,
+        now=200.0,
+        revision_provider=lambda _path: "same",
+        heavy_runner=lambda instance: calls.append(instance) or 0,
+    )
+
+    assert report.ok is True
+    assert report.heavy_started is False
+    assert report.reasons == ("Depressionsbot:idle",)
+    assert calls == []
+    assert "TeeBotus.proactive" not in sys.modules
+
+
+def test_changed_marker_runs_heavy_work_and_resets_crawl_backoff(tmp_path: Path) -> None:
+    state_path = tmp_path / "state.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "instances": {
+                    "Depressionsbot": {
+                        "source_revision": "old",
+                        "last_run_at": 100.0,
+                        "next_crawl_at": 1_000.0,
+                        "crawl_level": 4,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls: list[str] = []
+    config = replace(SchedulerConfig(source="test"), crawl_intervals_seconds=(300, 600, 1_200))
+
+    report = run_scheduler_once(
+        instances_dir=tmp_path / "instances",
+        config=config,
+        state_path=state_path,
+        now=200.0,
+        revision_provider=lambda _path: "new",
+        heavy_runner=lambda instance: calls.append(instance) or 0,
+    )
+
+    persisted = json.loads(state_path.read_text(encoding="utf-8"))
+    checkpoint = persisted["instances"]["Depressionsbot"]
+    assert report.heavy_started is True
+    assert report.reasons == ("Depressionsbot:change_marker",)
+    assert calls == ["Depressionsbot"]
+    assert checkpoint["crawl_level"] == 0
+    assert checkpoint["next_crawl_at"] == 500.0
+
+
+def test_successful_idle_crawl_advances_backoff_and_failure_keeps_checkpoint(tmp_path: Path) -> None:
+    state_path = tmp_path / "state.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "instances": {
+                    "Depressionsbot": {
+                        "source_revision": "same",
+                        "last_run_at": 100.0,
+                        "next_crawl_at": 150.0,
+                        "crawl_level": 0,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    config = replace(SchedulerConfig(source="test"), crawl_intervals_seconds=(50, 100, 200))
+
+    success = run_scheduler_once(
+        instances_dir=tmp_path / "instances",
+        config=config,
+        state_path=state_path,
+        now=150.0,
+        revision_provider=lambda _path: "same",
+        heavy_runner=lambda _instance: 0,
+    )
+    persisted_after_success = json.loads(state_path.read_text(encoding="utf-8"))
+    assert success.ok is True
+    assert persisted_after_success["instances"]["Depressionsbot"]["crawl_level"] == 1
+    assert persisted_after_success["instances"]["Depressionsbot"]["next_crawl_at"] == 250.0
+
+    failure = run_scheduler_once(
+        instances_dir=tmp_path / "instances",
+        config=config,
+        state_path=state_path,
+        now=250.0,
+        revision_provider=lambda _path: "same",
+        heavy_runner=lambda _instance: 1,
+    )
+    persisted_after_failure = json.loads(state_path.read_text(encoding="utf-8"))
+    assert failure.ok is False
+    assert persisted_after_failure == persisted_after_success

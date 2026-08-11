@@ -1,0 +1,280 @@
+"""One-shot runtime for the lightweight proactive scheduler.
+
+Heavy proactive code is imported only after a source revision or crawl
+checkpoint says that work exists.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from TeeBotus.runtime.proactive_scheduler import (
+    ConfigError,
+    FastPathSignals,
+    SchedulerConfig,
+    fast_path_decision,
+    load_scheduler_config,
+)
+
+STATE_SCHEMA_VERSION = 1
+MAX_STATE_BYTES = 1_048_576
+RevisionProvider = Callable[[Path], str]
+HeavyRunner = Callable[[str], int]
+
+
+@dataclass(frozen=True)
+class SchedulerRunReport:
+    ok: bool
+    heavy_started: bool
+    reasons: tuple[str, ...]
+
+
+def run_scheduler_once(
+    *,
+    instances_dir: Path,
+    config: SchedulerConfig,
+    state_path: Path,
+    now: float,
+    revision_provider: RevisionProvider | None = None,
+    heavy_runner: HeavyRunner | None = None,
+) -> SchedulerRunReport:
+    """Run cheap checks and invoke heavy work only for due instances."""
+
+    if not config.enabled:
+        return SchedulerRunReport(True, False, ("disabled",))
+
+    selected = _selected_instances(instances_dir, config.enabled_instances)
+    if not selected:
+        return SchedulerRunReport(True, False, ("no_instances",))
+
+    state = _read_state(state_path)
+    instance_state = state["instances"]
+    revision_reader = revision_provider or instance_source_revision
+    reasons: list[str] = []
+    heavy_started = False
+    ok = True
+    changed = False
+    intervals = config.crawl_intervals_seconds
+
+    for instance in selected:
+        instance_dir = instances_dir / instance
+        checkpoint = instance_state.get(instance)
+        if not isinstance(checkpoint, dict):
+            checkpoint = {}
+        current_revision = str(revision_reader(instance_dir))
+        previous_revision = checkpoint.get("source_revision")
+        marker_changed = previous_revision is not None and str(previous_revision) != current_revision
+        next_crawl_at = _finite_float(checkpoint.get("next_crawl_at"))
+        crawl_due = next_crawl_at is None or now >= next_crawl_at
+        decision = fast_path_decision(
+            FastPathSignals(change_marker_changed=marker_changed, crawl_due=crawl_due)
+        )
+        if not decision.has_work:
+            reasons.append(f"{instance}:idle")
+            continue
+
+        heavy_started = True
+        reason = "+".join(decision.reasons)
+        runner = heavy_runner or _default_heavy_runner(instances_dir)
+        result = runner(instance)
+        if int(result or 0) != 0:
+            ok = False
+            reasons.append(f"{instance}:{reason}:failed")
+            continue
+
+        old_level = _bounded_level(checkpoint.get("crawl_level"), len(intervals))
+        level = 0 if marker_changed or not checkpoint else min(old_level + 1, len(intervals) - 1)
+        instance_state[instance] = {
+            "source_revision": current_revision,
+            "last_run_at": now,
+            "next_crawl_at": now + intervals[level],
+            "crawl_level": level,
+        }
+        changed = True
+        reasons.append(f"{instance}:{reason}")
+
+    if changed:
+        _write_state(state_path, state)
+    return SchedulerRunReport(ok, heavy_started, tuple(reasons))
+
+
+def instance_source_revision(instance_dir: Path) -> str:
+    """Hash cheap metadata only; never read account contents in fast path."""
+
+    candidates = (
+        instance_dir / "data" / "accounts",
+        instance_dir / "data" / "accounts" / "Account_Memory.sqlite3",
+        instance_dir / "data" / "accounts" / "Account_Memory.sqlite3-wal",
+        instance_dir / "data" / "accounts" / "Account_Memory.sqlite3-shm",
+        instance_dir / "data" / "accounts" / "Account_Memory.backup.sqlite3",
+        instance_dir / "data" / "accounts" / "Account_Memory.backup.sqlite3-wal",
+        instance_dir / "data" / "runtime" / "Proactive_Scheduler_Marker.json",
+    )
+    digest = hashlib.sha256()
+    for path in candidates:
+        try:
+            stat_result = path.stat()
+        except OSError:
+            continue
+        if path.is_symlink() or not path.is_file() and not path.is_dir():
+            continue
+        digest.update(str(path).encode("utf-8", "surrogateescape"))
+        digest.update(f":{stat_result.st_dev}:{stat_result.st_ino}:{stat_result.st_size}:{stat_result.st_mtime_ns}\n".encode())
+    return digest.hexdigest()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run one lightweight TeeBotus proactive scheduler cycle.")
+    parser.add_argument("--instances-dir", default="instances")
+    parser.add_argument("--config", default=None)
+    parser.add_argument("--state-path", default=None)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        config = load_scheduler_config(args.config)
+        instances_dir = Path(args.instances_dir).expanduser()
+        state_path = Path(args.state_path).expanduser() if args.state_path else _default_state_path()
+        report = run_scheduler_once(
+            instances_dir=instances_dir,
+            config=config,
+            state_path=state_path,
+            now=_now(),
+            heavy_runner=_default_heavy_runner(instances_dir),
+        )
+    except (ConfigError, OSError, ValueError) as exc:
+        parser.error(str(exc))
+    payload = {"ok": report.ok, "heavy_started": report.heavy_started, "reasons": list(report.reasons)}
+    if args.json:
+        print(json.dumps(payload, sort_keys=True))
+    else:
+        print("; ".join(report.reasons) or "idle")
+    return 0 if report.ok else 1
+
+
+def _default_heavy_runner(instances_dir: Path) -> HeavyRunner:
+    def run(instance: str) -> int:
+        # Delayed import is core scheduler behavior: idle checks stay cheap.
+        from TeeBotus.proactive import main as proactive_main
+
+        return int(
+            proactive_main(
+                [
+                    "--instances-dir",
+                    str(instances_dir),
+                    f"--instance={instance}",
+                    "--dispatch",
+                ]
+            )
+            or 0
+        )
+
+    return run
+
+
+def _selected_instances(instances_dir: Path, configured: tuple[str, ...]) -> tuple[str, ...]:
+    if configured == ("all",):
+        if not instances_dir.exists() or instances_dir.is_symlink():
+            return ()
+        return tuple(
+            sorted(
+                path.name
+                for path in instances_dir.iterdir()
+                if path.is_dir() and not path.is_symlink() and _safe_instance_name(path.name)
+            )
+        )
+    return tuple(name for name in configured if _safe_instance_name(name))
+
+
+def _safe_instance_name(value: str) -> bool:
+    path = Path(value)
+    return (
+        bool(value)
+        and value not in {".", ".."}
+        and not path.is_absolute()
+        and path.name == value
+        and "/" not in value
+        and "\\" not in value
+        and "\0" not in value
+    )
+
+
+def _read_state(path: Path) -> dict[str, object]:
+    if path.is_symlink():
+        raise ConfigError("scheduler state must not be a symlink")
+    if not path.exists():
+        return {"schema_version": STATE_SCHEMA_VERSION, "instances": {}}
+    if not path.is_file() or path.stat().st_size > MAX_STATE_BYTES:
+        raise ConfigError("scheduler state is invalid or too large")
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ConfigError(f"cannot read scheduler state: {exc}") from exc
+    if not isinstance(value, dict) or value.get("schema_version") != STATE_SCHEMA_VERSION:
+        raise ConfigError("scheduler state schema is invalid")
+    instances = value.get("instances")
+    if not isinstance(instances, dict):
+        raise ConfigError("scheduler state instances must be an object")
+    return {"schema_version": STATE_SCHEMA_VERSION, "instances": instances}
+
+
+def _write_state(path: Path, value: dict[str, object]) -> None:
+    if path.is_symlink():
+        raise ConfigError("scheduler state must not be a symlink")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(value, sort_keys=True, separators=(",", ":"))
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temporary_path = Path(handle.name)
+            os.chmod(handle.name, 0o600)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
+def _bounded_level(value: object, count: int) -> int:
+    if count <= 0:
+        return 0
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return max(0, min(value, count - 1))
+
+
+def _finite_float(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    result = float(value)
+    return result if result == result and abs(result) != float("inf") else None
+
+
+def _default_state_path() -> Path:
+    state_home = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")).expanduser()
+    return state_home / "teebotus" / "proactive-scheduler.json"
+
+
+def _now() -> float:
+    import time
+
+    return time.time()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

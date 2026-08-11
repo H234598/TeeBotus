@@ -2,7 +2,55 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from TeeBotus.proactive_systemd import main, render_proactive_systemd_unit
+from TeeBotus.runtime.proactive_scheduler import load_scheduler_config
+from TeeBotus.proactive_systemd import (
+    main,
+    render_proactive_scheduler_units,
+    render_proactive_systemd_unit,
+)
+
+
+def test_render_generic_proactive_scheduler_uses_central_scheduler_settings(tmp_path) -> None:
+    config_path = tmp_path / "scheduler.json"
+    config_path.write_text(
+        '{"schema_version": 1, "cpu_affinity": [2, 3], "worker_count": 2, '
+        '"nice": 15, "runtime_max_seconds": 4200}',
+        encoding="utf-8",
+    )
+    units = render_proactive_scheduler_units(
+        repo_root=tmp_path,
+        instances_dir="instances",
+        config_path=config_path,
+    )
+
+    assert units.service_name == "teebotus-proactive.service"
+    assert units.timer_name == "teebotus-proactive.timer"
+    assert "ExecStart=python3 -m TeeBotus.proactive_scheduler_runtime" in units.service_text
+    assert "--config" in units.service_text
+    assert "CPUAffinity=2 3" in units.service_text
+    assert "Nice=15" in units.service_text
+    assert "RuntimeMaxSec=70min" in units.service_text
+    assert "OnUnitInactiveSec=5min" in units.timer_text
+    assert "OnUnitActiveSec=" not in units.timer_text
+    assert "RandomizedDelaySec=8min" in units.timer_text
+
+
+def test_render_generic_proactive_scheduler_rejects_mismatched_config(tmp_path) -> None:
+    config_path = tmp_path / "scheduler.json"
+    config_path.write_text("{}", encoding="utf-8")
+    config = load_scheduler_config(config_path, environ={})
+
+    try:
+        render_proactive_scheduler_units(
+            repo_root=tmp_path,
+            instances_dir="instances",
+            config_path=tmp_path / "other.json",
+            config=config,
+        )
+    except ValueError as exc:
+        assert "config" in str(exc)
+    else:
+        raise AssertionError("expected config path mismatch to fail")
 
 
 def test_render_proactive_systemd_unit_defaults_to_tool_planner(tmp_path) -> None:
