@@ -497,6 +497,20 @@ def test_provider_callback_spool_rejects_symlinked_lock(tmp_path: Path) -> None:
             pass
 
 
+def test_provider_callback_spool_rejects_symlinked_root_parent(tmp_path: Path) -> None:
+    real_parent = tmp_path / "real-parent"
+    real_parent.mkdir()
+    linked_parent = tmp_path / "linked-parent"
+    linked_parent.symlink_to(real_parent, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="spool root path contains a symlink"):
+        ProviderCallbackSpool(
+            linked_parent / "spool",
+            secret_provider=StaticSecretProvider(b"k" * 32),
+            instance_name="TeeBotus_Logger",
+        )
+
+
 def test_provider_callback_spool_discard_rejects_paths_outside_root_and_lock(
     tmp_path: Path,
 ) -> None:

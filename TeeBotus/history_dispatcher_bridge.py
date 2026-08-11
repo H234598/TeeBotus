@@ -340,6 +340,15 @@ def _validate_spool_discard_path(root: Path, path: Path, suffix: str) -> Path:
     return target
 
 
+def _assert_no_symlink_parent(path: Path) -> None:
+    absolute = Path(os.path.abspath(path))
+    current = Path(absolute.anchor)
+    for part in absolute.parent.parts[1:]:
+        current /= part
+        if current.is_symlink():
+            raise ValueError("spool root path contains a symlink")
+
+
 class HistoryDispatcherClient:
     def __init__(
         self,
@@ -410,6 +419,7 @@ class HistoryDispatcherClient:
 class CallbackSpool:
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root).expanduser()
+        _assert_no_symlink_parent(self.root)
         if self.root.is_symlink():
             raise ValueError("callback spool root must not be a symlink")
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -547,6 +557,7 @@ class ProviderCallbackSpool:
         if not isinstance(key, bytes) or len(key) != 32:
             raise ValueError("provider callback spool key must be 32 bytes")
         self.root = Path(root).expanduser()
+        _assert_no_symlink_parent(self.root)
         if self.root.is_symlink():
             raise ValueError("provider callback spool root must not be a symlink")
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)

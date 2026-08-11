@@ -136,6 +136,21 @@ def test_callback_spool_rejects_symlinked_root(tmp_path: Path) -> None:
         CallbackSpool(symlink_root)
 
 
+def test_callback_spool_rejects_symlinked_root_parent(tmp_path: Path) -> None:
+    real_parent = tmp_path / "real-parent"
+    real_parent.mkdir()
+    linked_parent = tmp_path / "linked-parent"
+    linked_parent.symlink_to(real_parent, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="spool root path contains a symlink"):
+        CallbackSpool(linked_parent / "spool")
+
+    broken_parent = tmp_path / "broken-parent"
+    broken_parent.symlink_to(tmp_path / "missing-parent", target_is_directory=True)
+    with pytest.raises(ValueError, match="spool root path contains a symlink"):
+        CallbackSpool(broken_parent / "spool")
+
+
 def test_callback_spool_rejects_symlinked_lock(tmp_path: Path) -> None:
     spool = CallbackSpool(tmp_path / "spool")
     lock_target = tmp_path / "lock-target"
