@@ -469,6 +469,34 @@ def test_provider_callback_spool_is_encrypted_and_replays_exact_request(
     assert client.calls[0] == client.calls[1]
 
 
+def test_provider_callback_spool_allows_reentrant_enqueue_under_flush_lock(
+    tmp_path: Path,
+) -> None:
+    provider_spool = _provider_spool(tmp_path)
+
+    with provider_spool.flush_lock():
+        provider_spool.enqueue({
+            "operation": "provider.v2.complete",
+            "request_id": "reentrant-enqueue",
+            "body": {"target_delivery_id": "target", "worker_id": "worker"},
+        })
+
+    assert len(provider_spool.events()) == 1
+
+
+def test_provider_callback_spool_rejects_symlinked_lock(tmp_path: Path) -> None:
+    provider_spool = _provider_spool(tmp_path)
+    lock_target = tmp_path / "lock-target"
+    lock_target.write_text("", encoding="utf-8")
+    lock_path = provider_spool.root / ".ProviderCallbackSpool.lock"
+    lock_path.unlink()
+    lock_path.symlink_to(lock_target)
+
+    with pytest.raises(ValueError, match="lock is unsafe"):
+        with provider_spool.flush_lock():
+            pass
+
+
 def test_provider_callback_flush_stays_blocked_when_batch_limit_leaves_pending_file(tmp_path: Path) -> None:
     provider_spool = _provider_spool(tmp_path)
     token = "token_" + "d" * 40

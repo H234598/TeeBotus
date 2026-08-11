@@ -136,6 +136,17 @@ def test_callback_spool_rejects_symlinked_root(tmp_path: Path) -> None:
         CallbackSpool(symlink_root)
 
 
+def test_callback_spool_rejects_symlinked_lock(tmp_path: Path) -> None:
+    spool = CallbackSpool(tmp_path / "spool")
+    lock_target = tmp_path / "lock-target"
+    lock_target.write_text("", encoding="utf-8")
+    (spool.root / ".CallbackSpool.lock").symlink_to(lock_target)
+
+    with pytest.raises(ValueError, match="lock is unsafe"):
+        with spool.flush_lock():
+            pass
+
+
 def test_callback_spool_does_not_overwrite_conflicting_event_id(tmp_path: Path) -> None:
     spool = CallbackSpool(tmp_path / "spool")
     path = spool.enqueue({"event_id": "same-event", "event_type": "sent"})

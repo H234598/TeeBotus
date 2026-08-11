@@ -240,6 +240,28 @@ def _fsync_directory(path: Path) -> None:
         os.close(descriptor)
 
 
+def _open_spool_lock(path: Path, *, error: str):
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(path, flags, 0o600)
+    except OSError as exc:
+        raise ValueError(error) from exc
+    try:
+        metadata = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(metadata.st_mode)
+            or metadata.st_nlink != 1
+            or metadata.st_uid != os.getuid()
+            or stat.S_IMODE(metadata.st_mode) & 0o077
+        ):
+            raise ValueError(error)
+        os.fchmod(descriptor, 0o600)
+        return os.fdopen(descriptor, "r+")
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
 def _iter_spool_paths(root: Path, suffix: str) -> Iterator[Path]:
     try:
         with os.scandir(root) as entries:
@@ -332,20 +354,33 @@ class CallbackSpool:
             raise ValueError("callback spool root must be a directory")
         os.chmod(self.root, 0o700)
         self._flush_thread_lock = threading.RLock()
+        self._flush_lock_state = threading.local()
 
     @contextmanager
     def flush_lock(self):
         with self._flush_thread_lock:
+            depth = int(getattr(self._flush_lock_state, "depth", 0))
+            if depth:
+                self._flush_lock_state.depth = depth + 1
+                try:
+                    yield
+                finally:
+                    self._flush_lock_state.depth = depth
+                return
             lock_path = self.root / CALLBACK_SPOOL_LOCK_FILENAME
-            with lock_path.open("a+") as handle:
+            with _open_spool_lock(
+                lock_path,
+                error="callback spool lock is unsafe",
+            ) as handle:
                 locked = False
                 try:
-                    os.chmod(lock_path, 0o600)
                     if fcntl is not None:
                         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
                         locked = True
+                    self._flush_lock_state.depth = 1
                     yield
                 finally:
+                    self._flush_lock_state.depth = 0
                     if locked:
                         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
@@ -465,6 +500,12 @@ class ProviderCallbackSpool:
             + normalized_instance.encode("utf-8")
         )
         self._flush_thread_lock = threading.RLock()
+        self._flush_lock_state = threading.local()
+        with _open_spool_lock(
+            self.root / PROVIDER_CALLBACK_SPOOL_LOCK_FILENAME,
+            error="provider callback spool lock is unsafe",
+        ):
+            pass
 
     def is_empty(self) -> bool:
         """Return whether no callback or unsafe spool entry exists, without writes."""
@@ -494,16 +535,28 @@ class ProviderCallbackSpool:
     @contextmanager
     def flush_lock(self):
         with self._flush_thread_lock:
+            depth = int(getattr(self._flush_lock_state, "depth", 0))
+            if depth:
+                self._flush_lock_state.depth = depth + 1
+                try:
+                    yield
+                finally:
+                    self._flush_lock_state.depth = depth
+                return
             lock_path = self.root / PROVIDER_CALLBACK_SPOOL_LOCK_FILENAME
-            with lock_path.open("a+") as handle:
+            with _open_spool_lock(
+                lock_path,
+                error="provider callback spool lock is unsafe",
+            ) as handle:
                 locked = False
                 try:
-                    os.chmod(lock_path, 0o600)
                     if fcntl is not None:
                         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
                         locked = True
+                    self._flush_lock_state.depth = 1
                     yield
                 finally:
+                    self._flush_lock_state.depth = 0
                     if locked:
                         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
@@ -630,6 +683,10 @@ class ProviderCallbackSpool:
         return self._validate_envelope(value)
 
     def enqueue(self, event: Mapping[str, Any]) -> Path:
+        with self.flush_lock():
+            return self._enqueue_unlocked(event)
+
+    def _enqueue_unlocked(self, event: Mapping[str, Any]) -> Path:
         event_data = self._validate_envelope(event)
         event_id = str(event_data["event_id"])
         target = self.root / f"{event_id}.bin"
@@ -1431,4 +1488,5 @@ class HistoryDispatcherBridge:
     async def provider_v2_spool_is_empty(self) -> bool:
         if self.provider_spool is None:
             return False
-        return self.provider_spool.is_empty()
+        with self.provider_spool.flush_lock():
+            return self.provider_spool.is_empty()
