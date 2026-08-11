@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import os
+import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -152,12 +153,7 @@ def instance_fast_path_signals(instance_dir: Path, now: float) -> FastPathSignal
     """Read bounded, non-content scheduler markers for one instance."""
 
     marker_dir = instance_dir / "data" / "runtime" / PROACTIVE_SCHEDULER_MARKER_DIRNAME
-    if marker_dir.is_symlink():
-        raise ConfigError("proactive scheduler marker directory must not be a symlink")
-    if not marker_dir.exists():
-        return FastPathSignals()
-    if not marker_dir.is_dir():
-        raise ConfigError("proactive scheduler marker directory is invalid")
+    _assert_no_symlink_path(marker_dir, object_name="proactive scheduler marker directory")
 
     result = {
         "due_outbox": 0,
@@ -166,29 +162,52 @@ def instance_fast_path_signals(instance_dir: Path, now: float) -> FastPathSignal
         "crisis_actions": 0,
         "checkpoint_pending": False,
     }
-    with os.scandir(marker_dir) as entries:
-        for entry in entries:
-            try:
-                entry_stat = entry.stat(follow_symlinks=False)
-            except FileNotFoundError:
-                continue
-            if not entry.is_file(follow_symlinks=False) or entry_stat.st_size > MAX_FAST_PATH_MARKER_BYTES:
-                continue
-            try:
-                payload = json.loads(Path(entry.path).read_text(encoding="utf-8"))
-            except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-                raise ConfigError("proactive scheduler marker is unreadable") from exc
-            if not isinstance(payload, dict) or payload.get("schema_version") != 1:
-                raise ConfigError("proactive scheduler marker schema is invalid")
-            due_at = payload.get("next_due_at")
-            if isinstance(due_at, (int, float)) and not isinstance(due_at, bool) and math.isfinite(float(due_at)) and float(due_at) <= now:
-                result["due_outbox"] = 1
-            for key in ("leased_outbox", "due_reminders", "crisis_actions"):
-                value = payload.get(key)
-                if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-                    result[key] = 1
-            if payload.get("checkpoint_pending") is True:
-                result["checkpoint_pending"] = True
+    try:
+        marker_dir_fd = os.open(
+            marker_dir,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW,
+        )
+    except FileNotFoundError:
+        return FastPathSignals()
+    except NotADirectoryError as exc:
+        raise ConfigError("proactive scheduler marker directory is invalid") from exc
+    try:
+        with os.scandir(marker_dir_fd) as entries:
+            for entry in entries:
+                try:
+                    marker_fd = os.open(
+                        entry.name,
+                        os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW,
+                        dir_fd=marker_dir_fd,
+                    )
+                except OSError:
+                    continue
+                try:
+                    entry_stat = os.fstat(marker_fd)
+                    if not stat.S_ISREG(entry_stat.st_mode) or entry_stat.st_size > MAX_FAST_PATH_MARKER_BYTES:
+                        continue
+                    raw = os.read(marker_fd, MAX_FAST_PATH_MARKER_BYTES + 1)
+                finally:
+                    os.close(marker_fd)
+                if len(raw) > MAX_FAST_PATH_MARKER_BYTES:
+                    continue
+                try:
+                    payload = json.loads(raw.decode("utf-8"))
+                except (UnicodeError, json.JSONDecodeError) as exc:
+                    raise ConfigError("proactive scheduler marker is unreadable") from exc
+                if not isinstance(payload, dict) or payload.get("schema_version") != 1:
+                    raise ConfigError("proactive scheduler marker schema is invalid")
+                due_at = payload.get("next_due_at")
+                if isinstance(due_at, (int, float)) and not isinstance(due_at, bool) and math.isfinite(float(due_at)) and float(due_at) <= now:
+                    result["due_outbox"] = 1
+                for key in ("leased_outbox", "due_reminders", "crisis_actions"):
+                    value = payload.get(key)
+                    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                        result[key] = 1
+                if payload.get("checkpoint_pending") is True:
+                    result["checkpoint_pending"] = True
+    finally:
+        os.close(marker_dir_fd)
     return FastPathSignals(**result)
 
 
@@ -311,15 +330,19 @@ def _write_state(path: Path, value: dict[str, object]) -> None:
 
 
 def _assert_safe_state_path(path: Path) -> None:
+    _assert_no_symlink_path(path, object_name="scheduler state")
+
+
+def _assert_no_symlink_path(path: Path, *, object_name: str) -> None:
     if path.is_symlink():
-        raise ConfigError("scheduler state must not be a symlink")
+        raise ConfigError(f"{object_name} must not be a symlink")
     current = Path(path.anchor)
     for part in path.parent.parts:
         if part == path.anchor:
             continue
         current /= part
         if current.is_symlink():
-            raise ConfigError("scheduler state parent must not be a symlink")
+            raise ConfigError(f"{object_name} parent must not be a symlink")
 
 
 def _bounded_level(value: object, count: int) -> int:

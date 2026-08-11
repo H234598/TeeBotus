@@ -167,6 +167,18 @@ def test_instance_fast_path_signals_detect_due_account_marker(tmp_path: Path) ->
     assert signals.due_outbox == 1
 
 
+def test_instance_fast_path_rejects_symlinked_marker_parent(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    marker_dir = outside / "runtime" / "proactive-scheduler"
+    marker_dir.mkdir(parents=True)
+    (tmp_path / "data").symlink_to(outside, target_is_directory=True)
+
+    marker_reader = getattr(scheduler_runtime, "instance_fast_path_signals", None)
+    assert callable(marker_reader)
+    with pytest.raises(ConfigError, match="parent"):
+        marker_reader(tmp_path, now=200.0)
+
+
 def test_due_account_marker_bypasses_crawl_backoff(tmp_path: Path) -> None:
     state_path = tmp_path / "state.json"
     state_path.write_text(
