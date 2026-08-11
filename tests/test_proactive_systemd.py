@@ -93,12 +93,28 @@ def test_render_proactive_systemd_unit_defaults_to_tool_planner(tmp_path) -> Non
     assert unit.timer_name == "teebotus-proactive-depressionsbot.timer"
     assert f"WorkingDirectory={tmp_path.resolve()}" in unit.service_text
     assert "EnvironmentFile=-" in unit.service_text
-    assert "ExecStart=python3 -m TeeBotus.proactive" in unit.service_text
+    assert "-m TeeBotus.proactive" in unit.service_text
     assert ".local/bin/teebotus-proactive" not in unit.service_text
     assert "--dispatch --plan --tool-plan" in unit.service_text
     assert "--llm-plan" not in unit.service_text
     assert "OnUnitActiveSec=5min" in unit.timer_text
     assert "Persistent=true" in unit.timer_text
+
+
+def test_render_proactive_systemd_unit_uses_project_venv_python(tmp_path) -> None:
+    python_path = tmp_path / ".venv-py313" / "bin" / "python"
+    python_path.parent.mkdir(parents=True)
+    python_path.write_text("#!/bin/sh\n", encoding="utf-8")
+    python_path.chmod(0o755)
+
+    unit = render_proactive_systemd_unit(
+        repo_root=tmp_path,
+        instances_dir="instances",
+        instance_name="Depressionsbot",
+        interval="5min",
+    )
+
+    assert f"ExecStart={python_path.resolve()} -m TeeBotus.proactive" in unit.service_text
 
 
 def test_render_proactive_systemd_unit_can_disable_tool_plan(tmp_path) -> None:

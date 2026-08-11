@@ -342,12 +342,13 @@ def render_proactive_systemd_unit(
     service_name = f"teebotus-proactive-{safe_instance}.service"
     timer_name = f"teebotus-proactive-{safe_instance}.timer"
     repo = repo_root.expanduser().resolve()
+    python_path = _scheduler_python(repo)
     instances_arg = str((repo / instances_dir).resolve()) if not Path(instances_dir).is_absolute() else str(Path(instances_dir).resolve())
     repo_value = _systemd_unit_value(str(repo), label="repo root")
     env_value = _systemd_unit_value(str(repo / ".env"), label="env file")
     instances_arg = _validate_systemd_unit_value(instances_arg, label="instances dir")
     command = [
-        "python3",
+        _shell_quote(str(python_path)),
         "-m",
         "TeeBotus.proactive",
         "--instances-dir",
