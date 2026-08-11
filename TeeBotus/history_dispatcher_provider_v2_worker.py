@@ -99,6 +99,12 @@ def _safe_claim_token(value: object) -> str:
     return value
 
 
+def _safe_attempt_no(value: object, *, field: str = "attempt_no") -> int:
+    if type(value) is not int or value < 1:
+        raise ProviderV2WorkerError(f"{field} is invalid")
+    return value
+
+
 def _default_request_id(
     phase: str,
     target_delivery_id: str,
@@ -324,10 +330,10 @@ async def dispatch_provider_v2_canary(
         field="target_delivery_id",
     )
     event_id = _safe_ref(claim.get("event_id"), field="event_id")
-    attempt_no = claim.get("attempt_no")
-    if type(attempt_no) is not int or attempt_no != 1:
+    attempt_no = _safe_attempt_no(claim.get("attempt_no"), field="canary attempt_no")
+    if attempt_no != 1:
         raise ProviderV2WorkerError("canary claim attempt mismatch")
-    claim_token = str(claim.get("claim_token") or "")
+    claim_token = _safe_claim_token(claim.get("claim_token"))
 
     registered = await bridge.register_provider_v2_recipients(
         target_delivery_id=target_delivery_id,
@@ -538,7 +544,7 @@ async def dispatch_provider_v2_batch(
             field="target_delivery_id",
         )
         event_id = _safe_ref(claim.get("event_id"), field="event_id")
-        attempt_no = max(1, int(claim.get("attempt_no") or 1))
+        attempt_no = _safe_attempt_no(claim.get("attempt_no"))
         claim_token = _safe_claim_token(claim.get("claim_token"))
 
         registered = await bridge.register_provider_v2_recipients(

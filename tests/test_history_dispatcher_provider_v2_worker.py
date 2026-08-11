@@ -301,6 +301,26 @@ def test_provider_v2_worker_rejects_invalid_claim_token_before_registration() ->
     assert not any(name == "register" for name, _body in bridge.calls)
 
 
+@pytest.mark.parametrize("attempt_no", [0, True, "2", None])
+def test_provider_v2_worker_rejects_invalid_attempt_no_before_registration(
+    attempt_no: object,
+) -> None:
+    bridge = FakeBridge()
+    bridge.claims = [{**_claim(), "attempt_no": attempt_no}]
+
+    with pytest.raises(provider_worker.ProviderV2WorkerError, match="attempt_no is invalid"):
+        asyncio.run(
+            dispatch_provider_v2_batch(
+                bridge,
+                worker_id="teebotus-worker",
+                recipient_refs=("open_admin",),
+                send=lambda _claim, _recipient: {"status": "delivered"},
+                request_id_factory=_request_id,
+            )
+        )
+    assert not any(name == "register" for name, _body in bridge.calls)
+
+
 def test_provider_v2_worker_does_not_complete_when_recipient_callback_was_spooled() -> None:
     bridge = FakeBridge()
     bridge.register_result = {
@@ -470,6 +490,23 @@ def test_provider_v2_canary_delivers_once_and_requires_terminal_second_claim() -
     )
     complete = next(body for name, body in bridge.calls if name == "complete")
     assert complete["outcome"] == "delivered"
+
+
+def test_provider_v2_canary_rejects_invalid_claim_token_before_registration() -> None:
+    bridge = FakeCanaryBridge()
+    bridge.claim_batches = [[{**_canary_claim(), "claim_token": ""}], []]
+
+    with pytest.raises(provider_worker.ProviderV2WorkerError, match="claim_token is invalid"):
+        asyncio.run(
+            provider_worker.dispatch_provider_v2_canary(
+                bridge,  # type: ignore[arg-type]
+                worker_id="teebotus-worker",
+                canary=_canary(),
+                send=lambda _claim, _recipient: "telegram-message-7788",
+                request_id_factory=_request_id,
+            )
+        )
+    assert not any(name == "register" for name, _body in bridge.calls)
 
 
 def test_provider_v2_canary_blocks_before_heartbeat_or_claim_when_spool_is_not_empty(

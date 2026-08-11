@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.13.30 - 2026-08-11
+
+- Reject malformed provider-v2 `attempt_no` and canary `claim_token` values
+  before registration; fail closed instead of coercing bridge data.
+
 ## 1.13.29 - 2026-08-11
 
 - Validate provider-v2 claim tokens before recipient registration so malformed
