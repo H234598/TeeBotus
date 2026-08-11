@@ -31,6 +31,9 @@ def test_render_generic_proactive_scheduler_uses_central_scheduler_settings(tmp_
     assert "CPUAffinity=2 3" in units.service_text
     assert "Nice=15" in units.service_text
     assert "RuntimeMaxSec=70min" in units.service_text
+    assert "UMask=0077" in units.service_text
+    assert "NoNewPrivileges=true" in units.service_text
+    assert "PrivateTmp=true" in units.service_text
     assert "OnUnitInactiveSec=5min" in units.timer_text
     assert "OnUnitActiveSec=" not in units.timer_text
     assert "RandomizedDelaySec=8min" in units.timer_text
@@ -66,6 +69,9 @@ def test_render_proactive_retry_units_only_starts_failed_bot_after_preflight(tmp
     assert "ExecCondition=systemctl --user is-failed teebotus.service" in units.service_text
     assert "TeeBotus.runtime.preflight" in units.service_text
     assert "ExecStart=systemctl --user start teebotus.service" in units.service_text
+    assert "UMask=0077" in units.service_text
+    assert "NoNewPrivileges=true" in units.service_text
+    assert "PrivateTmp=true" in units.service_text
     assert "OnUnitInactiveSec=5min" in units.timer_text
     assert "Persistent=true" in units.timer_text
 
@@ -97,6 +103,9 @@ def test_render_proactive_systemd_unit_defaults_to_tool_planner(tmp_path) -> Non
     assert ".local/bin/teebotus-proactive" not in unit.service_text
     assert "--dispatch --plan --tool-plan" in unit.service_text
     assert "--llm-plan" not in unit.service_text
+    assert "UMask=0077" in unit.service_text
+    assert "NoNewPrivileges=true" in unit.service_text
+    assert "PrivateTmp=true" in unit.service_text
     assert "OnUnitActiveSec=5min" in unit.timer_text
     assert "Persistent=true" in unit.timer_text
 
