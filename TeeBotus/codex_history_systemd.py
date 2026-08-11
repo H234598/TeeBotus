@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import math
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,6 +38,8 @@ DEFAULT_COLLECTOR_RANDOMIZED_DELAY = "0"
 DEFAULT_INDEX_INTERVAL = "24h"
 DEFAULT_INDEX_RANDOMIZED_DELAY = "15min"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+COLLECTOR_MOVED_REASON = "collector_moved_to_history_dispatcher"
+COLLECTOR_NEVER_CONDITION = "/run/teebotus/history-dispatcher-collector-disabled"
 
 
 @dataclass(frozen=True)
@@ -59,6 +62,63 @@ class CodexHistoryIndexSystemdUnits:
     service_text: str
     timer_name: str
     timer_text: str
+
+
+def render_codex_history_deprecation_unit(
+    *,
+    service_name: str = DEFAULT_SERVICE_NAME,
+) -> CodexHistorySystemdUnit:
+    """Render an inert compatibility unit for the retired collector."""
+    service_name = normalize_service_name(service_name)
+    service_text = "\n".join(
+        [
+            "[Unit]",
+            "Description=Deprecated TeeBotus Codex history collector (moved)",
+            "Documentation=https://github.com/H234598/History-Dispatcher",
+            "RefuseManualStart=yes",
+            f"ConditionPathExists={COLLECTOR_NEVER_CONDITION}",
+            "",
+            "[Service]",
+            "Type=oneshot",
+            "ExecStart=/usr/bin/false",
+            "UMask=0077",
+            "NoNewPrivileges=true",
+            "PrivateTmp=true",
+            "",
+            "# Historical command (disabled): python -m TeeBotus.admin codex-history watch",
+            "",
+        ]
+    )
+    return CodexHistorySystemdUnit(service_name=service_name, service_text=service_text)
+
+
+def render_codex_history_collector_deprecation_units(
+    *,
+    service_name: str = DEFAULT_COLLECTOR_TIMER_SERVICE_NAME,
+    timer_name: str = DEFAULT_COLLECTOR_TIMER_NAME,
+) -> CodexHistoryCollectorTimerUnits:
+    service = render_codex_history_deprecation_unit(service_name=service_name)
+    timer_name = _timer_name(timer_name)
+    timer_text = "\n".join(
+        [
+            "[Unit]",
+            "Description=Deprecated TeeBotus Codex history collector timer (moved)",
+            "RefuseManualStart=yes",
+            f"ConditionPathExists={COLLECTOR_NEVER_CONDITION}",
+            "",
+            "[Timer]",
+            "OnBootSec=1h",
+            "OnUnitActiveSec=1h",
+            f"Unit={service.service_name}",
+            "",
+        ]
+    )
+    return CodexHistoryCollectorTimerUnits(
+        service_name=service.service_name,
+        service_text=service.service_text,
+        timer_name=timer_name,
+        timer_text=timer_text,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -163,6 +223,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--enable", action="store_true", help="Reload systemd, enable selected units, and restart them after writing.")
     args = parser.parse_args(argv)
 
+    # Collection moved to History-Dispatcher.  Refuse before any path
+    # validation, directory creation, unit write, or systemctl invocation.
+    if args.enable:
+        print(COLLECTOR_MOVED_REASON, file=sys.stderr)
+        return 2
+
     try:
         run_user = "" if args.user_unit else args.run_user
         service_name = args.service_name or (DEFAULT_COLLECTOR_TIMER_SERVICE_NAME if args.collector_timer else DEFAULT_SERVICE_NAME)
@@ -260,14 +326,21 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
     if args.print_only:
-        if unit is not None:
-            print(f"# {unit.service_name}")
-            print(unit.service_text, end="")
         if collector_timer_units is not None:
-            print(f"# {collector_timer_units.service_name}")
-            print(collector_timer_units.service_text, end="")
-            print(f"# {collector_timer_units.timer_name}")
-            print(collector_timer_units.timer_text, end="")
+            deprecated_units = render_codex_history_collector_deprecation_units(
+                service_name=collector_timer_units.service_name,
+                timer_name=collector_timer_units.timer_name,
+            )
+            print(f"# {deprecated_units.service_name}")
+            print(deprecated_units.service_text, end="")
+            print(f"# {deprecated_units.timer_name}")
+            print(deprecated_units.timer_text, end="")
+        else:
+            deprecated_unit = render_codex_history_deprecation_unit(
+                service_name=unit.service_name if unit is not None else DEFAULT_SERVICE_NAME,
+            )
+            print(f"# {deprecated_unit.service_name}")
+            print(deprecated_unit.service_text, end="")
         if index_units is not None:
             print(f"# {index_units.service_name}")
             print(index_units.service_text, end="")
@@ -278,12 +351,17 @@ def main(argv: list[str] | None = None) -> int:
     unit_dir.mkdir(parents=True, exist_ok=True)
     targets: list[tuple[str, str]] = []
     if unit is not None:
-        targets.append((unit.service_name, unit.service_text))
+        deprecated_unit = render_codex_history_deprecation_unit(service_name=unit.service_name)
+        targets.append((deprecated_unit.service_name, deprecated_unit.service_text))
     if collector_timer_units is not None:
+        deprecated_units = render_codex_history_collector_deprecation_units(
+            service_name=collector_timer_units.service_name,
+            timer_name=collector_timer_units.timer_name,
+        )
         targets.extend(
             [
-                (collector_timer_units.service_name, collector_timer_units.service_text),
-                (collector_timer_units.timer_name, collector_timer_units.timer_text),
+                (deprecated_units.service_name, deprecated_units.service_text),
+                (deprecated_units.timer_name, deprecated_units.timer_text),
             ]
         )
     if index_units is not None:

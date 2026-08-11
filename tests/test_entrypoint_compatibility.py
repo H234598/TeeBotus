@@ -3515,3 +3515,11 @@ def test_channels_signal_matrix_rejects_before_starting_any_runner(monkeypatch) 
 
     assert bot.main(["--channels", "signal,matrix"]) == 2
     assert calls == []
+
+
+def test_provider_v2_systemd_entrypoint_is_declared_and_importable() -> None:
+    pyproject = Path(__file__).parents[1] / "pyproject.toml"
+    text = pyproject.read_text(encoding="utf-8")
+    assert 'teebotus-history-provider-v2-systemd = "TeeBotus.history_dispatcher_provider_v2_systemd:main"' in text
+    module = importlib.import_module("TeeBotus.history_dispatcher_provider_v2_systemd")
+    assert callable(module.main)

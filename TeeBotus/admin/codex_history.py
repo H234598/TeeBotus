@@ -582,7 +582,12 @@ def _history_dispatcher_mode(env: Mapping[str, str] | None) -> str:
     source = env if env is not None else os.environ
     mode = str(source.get(HISTORY_DISPATCHER_MODE_ENV, "legacy") or "legacy").strip().casefold()
     if mode not in {"legacy", "shadow", "bridge", "provider_v2"}:
-        return "legacy"
+        mode = "legacy"
+    if mode in {"legacy", "shadow", "bridge"}:
+        LOGGER.warning(
+            "deprecated History-Dispatcher mode '%s'; use provider_v2 or native History-Dispatcher transport",
+            mode,
+        )
     return mode
 
 
@@ -6341,6 +6346,13 @@ def main(argv: Sequence[str] | None = None, *, provider: InstanceSecretProvider 
     dispatch_parser.add_argument("--format", choices=("text", "json"), default="text")
     dispatch_parser.add_argument("--dry-run", action="store_true")
 
+    migration_parser = subparsers.add_parser("migrate-to-dispatcher")
+    migration_parser.add_argument("--instances-dir", default=DEFAULT_INSTANCES_DIR)
+    migration_parser.add_argument("--instance", required=True)
+    migration_parser.add_argument("--dry-run", action="store_true")
+    migration_parser.add_argument("--limit", type=int, default=0)
+    migration_parser.add_argument("--format", choices=("text", "json"), default="text")
+
     acknowledge_parser = subparsers.add_parser("acknowledge")
     acknowledge_parser.add_argument("--instances-dir", default=DEFAULT_INSTANCES_DIR)
     acknowledge_parser.add_argument("--instance", required=True)
@@ -6388,6 +6400,9 @@ def main(argv: Sequence[str] | None = None, *, provider: InstanceSecretProvider 
     watch_parser.add_argument("--dispatch-dry-run", action="store_true", help="Resolve post-scan dispatch targets without sending messages.")
 
     args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.command == "watch":
+        print("collector_moved_to_history_dispatcher", file=sys.stderr)
+        return 2
     load_project_dotenv_for_instances(getattr(args, "instances_dir", DEFAULT_INSTANCES_DIR))
     if args.command == "append":
         try:
@@ -6727,6 +6742,28 @@ def main(argv: Sequence[str] | None = None, *, provider: InstanceSecretProvider 
             return 0 if payload["ok"] else 1
         except (OSError, ValueError) as exc:
             print(f"dispatch failed: {exc}", file=sys.stderr)
+            return 2
+    if args.command == "migrate-to-dispatcher":
+        try:
+            from TeeBotus.history_dispatcher_migration_cli import run_migration
+
+            payload = run_migration(args, provider=provider)
+            if args.format == "json":
+                print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
+            else:
+                print(
+                    ""
+                    f"ok={bool(payload.get('ok'))} "
+                    f"dry_run={bool(payload.get('dry_run'))} "
+                    f"total={int(payload.get('total') or 0)} "
+                    f"imported={int(payload.get('imported') or 0)} "
+                    f"deduplicated={int(payload.get('deduplicated') or 0)} "
+                    f"failures={len(payload.get('failures') or [])} "
+                    f"source_digest={payload.get('source_digest', '')}"
+                )
+            return 0 if payload.get("ok") else 1
+        except (OSError, ValueError) as exc:
+            print(f"migrate-to-dispatcher failed: {exc}", file=sys.stderr)
             return 2
     if args.command == "acknowledge":
         try:

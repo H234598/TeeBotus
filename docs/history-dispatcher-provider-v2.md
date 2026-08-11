@@ -10,6 +10,11 @@
 TeeBotus ist ein explizit auswählbarer Telegram-Transportworker des zentralen
 History-Dispatchers.
 
+History-Dispatcher collects. TeeBotus besitzt keine aktive Codex-JSONL-Collection
+mehr und transportiert nur, wenn `provider=teebotus` beziehungsweise der
+explizite Modus `TEEBOTUS_HISTORY_DISPATCHER_MODE=provider_v2` gewählt wurde.
+Der alte TeeBotus-Collector bleibt deaktiviert.
+
 Der History-Dispatcher besitzt:
 
 - Event und verschlüsselte Payload;
@@ -60,6 +65,43 @@ provider_v2
 Unbekannte Werte fallen weiterhin auf `legacy`. Ein Fehler innerhalb von
 `provider_v2` aktiviert jedoch keinen anderen Modus; der Lauf schlägt
 fail-closed fehl oder bleibt durch den Callback-Spool blockiert.
+
+Der Queuepoller ist von der Collection getrennt und standardmäßig nicht
+aktiviert:
+
+```bash
+teebotus-history-provider-v2-systemd --repo-root /home/user/TeeBotus --print
+teebotus-history-provider-v2-systemd --repo-root /home/user/TeeBotus --enable
+```
+
+Der Provider-v2-Timer startet ausschließlich:
+
+```bash
+python -m TeeBotus.admin codex-history dispatch \
+  --instances-dir /home/user/TeeBotus/instances \
+  --instance TeeBotus_Logger --limit 20
+```
+
+Er liest keine Codex-Sessiondateien und erzeugt keine lokale History. Zum
+Stoppen gelten getrennte Befehle:
+
+```bash
+# Standardmäßige systemweite Legacy-Installation:
+sudo systemctl disable --now \
+  teebotus-codex-history-collector.service \
+  teebotus-codex-history-collector.timer \
+  teebotus-codex-history-collector-scan.service
+
+# Nur bei einer früheren --user-unit-Installation:
+systemctl --user disable --now teebotus-codex-history-collector.service \
+  teebotus-codex-history-collector.timer \
+  teebotus-codex-history-collector-scan.service
+systemctl --user disable --now teebotus-history-provider-v2.timer \
+  teebotus-history-provider-v2.service
+```
+
+Für die native Dispatcher-Providerwahl bleibt der Provider-v2-Timer aus; nur
+bei einer bewusst gewählten `provider=teebotus`-Route wird er explizit gestartet.
 
 ## 3. Provider-v2-Operationen
 
