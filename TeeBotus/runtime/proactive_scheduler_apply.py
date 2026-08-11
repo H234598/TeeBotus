@@ -36,6 +36,7 @@ def apply_scheduler_config(
     unit_dir = _user_unit_directory()
     _assert_safe_path(unit_dir, label="user systemd directory")
     config: SchedulerConfig | None = None
+    previous_units: dict[str, tuple[bytes | None, int]] = {}
     try:
         config = write_scheduler_config(config_path, values)
         scheduler_units = render_proactive_scheduler_units(
@@ -64,9 +65,12 @@ def apply_scheduler_config(
             retry_units.service_name: retry_units.service_text,
             retry_units.timer_name: retry_units.timer_text,
         }
+        previous_units = _read_units(unit_dir, rendered)
         _install_units(unit_dir, rendered)
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=True, timeout=30)
     except (OSError, subprocess.SubprocessError, ValueError, ConfigError):
+        if previous_units:
+            _restore_units(unit_dir, previous_units)
         _restore_original(config_path, original)
         raise
     return config
@@ -140,6 +144,35 @@ def _read_original(path: Path) -> tuple[bytes | None, int]:
     if not path.is_file() or path.is_symlink():
         raise ConfigError("scheduler config must be a regular non-symlink file")
     return path.read_bytes(), path.stat().st_mode & 0o777
+
+
+def _read_units(unit_dir: Path, rendered: Mapping[str, str]) -> dict[str, tuple[bytes | None, int]]:
+    original: dict[str, tuple[bytes | None, int]] = {}
+    for name in rendered:
+        path = unit_dir / name
+        _assert_safe_path(path, label="systemd unit")
+        if not path.exists():
+            original[name] = (None, 0o644)
+            continue
+        if not path.is_file():
+            raise ConfigError(f"systemd unit is not a regular file: {path}")
+        original[name] = (path.read_bytes(), path.stat().st_mode & 0o777)
+    return original
+
+
+def _restore_units(unit_dir: Path, original: Mapping[str, tuple[bytes | None, int]]) -> None:
+    for name, (payload, mode) in original.items():
+        path = unit_dir / name
+        if payload is None:
+            path.unlink(missing_ok=True)
+            continue
+        with tempfile.NamedTemporaryFile(mode="wb", dir=unit_dir, prefix=f".{name}.", suffix=".restore", delete=False) as handle:
+            temporary = Path(handle.name)
+            os.fchmod(handle.fileno(), mode)
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
 
 
 def _restore_original(path: Path, original: tuple[bytes | None, int]) -> None:
