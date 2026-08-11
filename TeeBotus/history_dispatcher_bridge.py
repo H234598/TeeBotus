@@ -470,24 +470,25 @@ class ProviderCallbackSpool:
         """Return whether no callback or unsafe spool entry exists, without writes."""
 
         try:
-            entries = list(os.scandir(self.root))
+            entries = os.scandir(self.root)
         except OSError:
             return False
-        for entry in entries:
-            if entry.name != PROVIDER_CALLBACK_SPOOL_LOCK_FILENAME:
-                return False
-            try:
-                metadata = entry.stat(follow_symlinks=False)
-            except OSError:
-                return False
-            if (
-                entry.is_symlink()
-                or not stat.S_ISREG(metadata.st_mode)
-                or metadata.st_nlink != 1
-                or metadata.st_uid != os.getuid()
-                or stat.S_IMODE(metadata.st_mode) & 0o077
-            ):
-                return False
+        with entries:
+            for entry in entries:
+                if entry.name != PROVIDER_CALLBACK_SPOOL_LOCK_FILENAME:
+                    return False
+                try:
+                    metadata = entry.stat(follow_symlinks=False)
+                except OSError:
+                    return False
+                if (
+                    entry.is_symlink()
+                    or not stat.S_ISREG(metadata.st_mode)
+                    or metadata.st_nlink != 1
+                    or metadata.st_uid != os.getuid()
+                    or stat.S_IMODE(metadata.st_mode) & 0o077
+                ):
+                    return False
         return True
 
     @contextmanager
@@ -1423,7 +1424,7 @@ class HistoryDispatcherBridge:
                         break
                 self.provider_spool.discard(path)
                 delivered += 1
-            if next(self.provider_spool.root.glob("*.bin"), None) is not None:
+            if not self.provider_spool.is_empty():
                 failed = max(failed, 1)
             return {"delivered": delivered, "failed": failed}
 

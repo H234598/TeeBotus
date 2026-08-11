@@ -499,6 +499,35 @@ def test_provider_callback_flush_stays_blocked_when_batch_limit_leaves_pending_f
     assert len(list(provider_spool.root.glob("*.bin"))) == 1
 
 
+def test_provider_callback_flush_completion_gate_does_not_use_path_glob(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider_spool = _provider_spool(tmp_path)
+    provider_spool.enqueue({
+        "operation": "provider.v2.complete",
+        "request_id": "completion-gate",
+        "body": {"target_delivery_id": "target", "worker_id": "worker"},
+    })
+    client = _RecordingClient([{"ok": True, "data": {"ok": True}}])
+    bridge = HistoryDispatcherBridge(
+        client,  # type: ignore[arg-type]
+        CallbackSpool(tmp_path / "legacy-spool"),
+        provider_spool=provider_spool,
+    )
+    monkeypatch.setattr(
+        Path,
+        "glob",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("glob")
+        ),
+    )
+
+    assert asyncio.run(bridge.flush_provider_v2_spool()) == {
+        "delivered": 1,
+        "failed": 0,
+    }
+
+
 def test_provider_callback_spool_scan_does_not_depend_on_unbounded_path_glob(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
