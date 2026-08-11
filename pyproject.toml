@@ -49,6 +49,7 @@ tools = [
 [project.scripts]
 teebotus-bibliothekar = "TeeBotus.bibliothekar.cli:main"
 teebotus-systemd = "TeeBotus.systemd:main"
+teebotus-preflight = "TeeBotus.runtime.preflight:main"
 teebotus-proactive = "TeeBotus.proactive:main"
 teebotus-proactive-scheduler = "TeeBotus.runtime.proactive_scheduler_runtime:main"
 teebotus-proactive-review = "TeeBotus.proactive_review:main"

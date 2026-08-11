@@ -124,8 +124,26 @@ def render_teebotus_systemd_unit(
                 ),
                 label="command line",
             ),
+            "ExecStartPre="
+            + _systemd_unit_value(
+                " ".join(
+                    [
+                        _shell_quote(str(python_path)),
+                        "-m",
+                        "TeeBotus.runtime.preflight",
+                        "--instances-dir",
+                        _shell_quote(str(repo / "instances")),
+                        "--channels",
+                        _shell_quote(channel_arg),
+                        "--env-file",
+                        _shell_quote(str(env_path)),
+                    ]
+                ),
+                label="command line",
+            ),
             "ExecStart=" + _systemd_unit_value(" ".join(command), label="command line"),
             "Restart=on-failure",
+            "RestartPreventExitStatus=78",
             "RestartSec=60s",
             "RestartSteps=5",
             "RestartMaxDelaySec=15min",

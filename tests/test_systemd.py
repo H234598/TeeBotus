@@ -29,9 +29,11 @@ def test_render_teebotus_systemd_unit_matches_plan2_shape(tmp_path: Path) -> Non
     assert "EnvironmentFile=-" not in unit.service_text
     assert "ExecCondition=" not in unit.service_text
     assert f"ExecStartPre={python} -m TeeBotus.systemd --check-env-file {tmp_path.resolve() / '.env'}" in unit.service_text
+    assert f"ExecStartPre={python} -m TeeBotus.runtime.preflight --instances-dir {tmp_path.resolve() / 'instances'} --channels telegram,signal --env-file {tmp_path.resolve() / '.env'}" in unit.service_text
     assert f"ExecStart={python} -m TeeBotus --all --channels telegram,signal" in unit.service_text
     assert "--channels telegram,signal,matrix" not in unit.service_text
     assert "Restart=on-failure" in unit.service_text
+    assert "RestartPreventExitStatus=78" in unit.service_text
     assert "RestartSec=60s" in unit.service_text
     assert "RestartSteps=5" in unit.service_text
     assert "RestartMaxDelaySec=15min" in unit.service_text
