@@ -613,6 +613,27 @@ def test_provider_callback_spool_reader_does_not_depend_on_unbounded_path_reads(
     assert events[0][0] == valid
 
 
+def test_provider_callback_spool_temp_writer_does_not_use_path_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider_spool = _provider_spool(tmp_path)
+    monkeypatch.setattr(
+        Path,
+        "open",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("Path.open")
+        ),
+    )
+
+    path = provider_spool.enqueue({
+        "operation": "provider.v2.complete",
+        "request_id": "exclusive-write",
+        "body": {"target_delivery_id": "target", "worker_id": "worker"},
+    })
+
+    assert path.exists()
+
+
 def test_provider_callback_flush_stays_blocked_on_tampered_file(tmp_path: Path) -> None:
     provider_spool = _provider_spool(tmp_path)
     tampered = provider_spool.root / "tampered.bin"

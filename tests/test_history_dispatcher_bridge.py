@@ -216,6 +216,23 @@ def test_callback_spool_reader_does_not_depend_on_unbounded_path_reads(
     ]
 
 
+def test_callback_spool_temp_writer_does_not_use_path_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spool = CallbackSpool(tmp_path / "spool")
+    monkeypatch.setattr(
+        Path,
+        "open",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("Path.open")
+        ),
+    )
+
+    path = spool.enqueue({"event_id": "event-exclusive-write", "event_type": "sent"})
+
+    assert path.exists()
+
+
 def test_bridge_keeps_spooled_event_when_inner_dispatcher_result_fails(tmp_path: Path) -> None:
     spool = CallbackSpool(tmp_path / "spool")
 

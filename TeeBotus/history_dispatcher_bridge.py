@@ -294,6 +294,30 @@ def _read_spool_file(path: Path, *, max_bytes: int) -> bytes:
         os.close(descriptor)
 
 
+def _write_spool_file(path: Path, payload: bytes) -> None:
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    try:
+        descriptor = os.open(path, flags, 0o600)
+    except OSError as exc:
+        raise ValueError("spool temporary file is unsafe") from exc
+    try:
+        view = memoryview(payload)
+        while view:
+            written = os.write(descriptor, view)
+            if written <= 0:
+                raise OSError("spool temporary file write made no progress")
+            view = view[written:]
+        os.fchmod(descriptor, 0o600)
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def _iter_spool_paths(root: Path, suffix: str) -> Iterator[Path]:
     try:
         with os.scandir(root) as entries:
@@ -446,11 +470,7 @@ class CallbackSpool:
             f".{event_id}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
         )
         try:
-            with temporary.open("wb") as handle:
-                handle.write(raw)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.chmod(temporary, 0o600)
+            _write_spool_file(temporary, raw)
             try:
                 os.link(temporary, target)
             except FileExistsError:
@@ -736,11 +756,7 @@ class ProviderCallbackSpool:
         )
         encrypted = self._encrypt(event_data)
         try:
-            with temporary.open("wb") as handle:
-                handle.write(encrypted)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.chmod(temporary, 0o600)
+            _write_spool_file(temporary, encrypted)
             try:
                 os.link(temporary, target)
                 _fsync_directory(self.root)
@@ -780,11 +796,7 @@ class ProviderCallbackSpool:
         )
         encrypted = self._encrypt(event_data)
         try:
-            with temporary.open("wb") as handle:
-                handle.write(encrypted)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.chmod(temporary, 0o600)
+            _write_spool_file(temporary, encrypted)
             os.replace(temporary, target)
             _fsync_directory(self.root)
         finally:
