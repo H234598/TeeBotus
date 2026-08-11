@@ -200,6 +200,21 @@ def test_instance_fast_path_signals_detect_due_account_marker(tmp_path: Path) ->
     assert signals.due_outbox == 1
 
 
+def test_instance_fast_path_rejects_too_many_markers(tmp_path: Path) -> None:
+    marker_dir = tmp_path / "data" / "runtime" / "proactive-scheduler"
+    marker_dir.mkdir(parents=True)
+    for index in range(scheduler_runtime.MAX_FAST_PATH_MARKERS + 1):
+        (marker_dir / f"{index}.json").write_text(
+            json.dumps({"schema_version": 1}),
+            encoding="utf-8",
+        )
+
+    marker_reader = getattr(scheduler_runtime, "instance_fast_path_signals", None)
+    assert callable(marker_reader)
+    with pytest.raises(ConfigError, match="too many"):
+        marker_reader(tmp_path, now=200.0)
+
+
 def test_instance_fast_path_rejects_symlinked_marker_parent(tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     marker_dir = outside / "runtime" / "proactive-scheduler"

@@ -36,6 +36,7 @@ FastPathProvider = Callable[[Path, float], FastPathSignals]
 PressureProvider = Callable[[], PressureSample]
 PROACTIVE_SCHEDULER_MARKER_DIRNAME = "proactive-scheduler"
 MAX_FAST_PATH_MARKER_BYTES = 8_192
+MAX_FAST_PATH_MARKERS = 1_024
 
 
 @dataclass(frozen=True)
@@ -217,8 +218,12 @@ def instance_fast_path_signals(instance_dir: Path, now: float) -> FastPathSignal
     except NotADirectoryError as exc:
         raise ConfigError("proactive scheduler marker directory is invalid") from exc
     try:
+        marker_count = 0
         with os.scandir(marker_dir_fd) as entries:
             for entry in entries:
+                marker_count += 1
+                if marker_count > MAX_FAST_PATH_MARKERS:
+                    raise ConfigError("proactive scheduler marker directory has too many markers")
                 try:
                     marker_fd = os.open(
                         entry.name,

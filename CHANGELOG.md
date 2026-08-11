@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.13.18 - 2026-08-11
+
+- Bound proactive scheduler marker-directory scans to 1,024 markers per
+  instance; oversized directories fail closed into the existing heavy-check
+  path instead of making the fast path unbounded.
+
 ## 1.13.17 - 2026-08-11
 
 - Reject symlinked proactive scheduler source paths before revision probing so
