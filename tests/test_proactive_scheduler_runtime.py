@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from TeeBotus.runtime.proactive_scheduler import ConfigError, PressureSample, SchedulerConfig
+from TeeBotus.runtime.proactive_scheduler import ConfigError, FastPathSignals, PressureSample, SchedulerConfig
 from TeeBotus.runtime import proactive_scheduler_runtime as scheduler_runtime
 from TeeBotus.runtime.proactive_scheduler_runtime import run_scheduler_once
 
@@ -295,4 +295,28 @@ def test_high_pressure_does_not_defer_due_outbox_work(tmp_path: Path) -> None:
 
     assert report.heavy_started is True
     assert report.reasons == ("Depressionsbot:due_outbox",)
+    assert calls == ["Depressionsbot"]
+
+
+def test_high_pressure_does_not_defer_checkpoint_recovery(tmp_path: Path) -> None:
+    state_path = tmp_path / "state.json"
+    state_path.write_text(
+        json.dumps({"schema_version": 1, "instances": {"Depressionsbot": {"source_revision": "same", "next_crawl_at": 1_000.0}}}),
+        encoding="utf-8",
+    )
+    calls: list[str] = []
+
+    report = run_scheduler_once(
+        instances_dir=tmp_path,
+        config=SchedulerConfig(source="test"),
+        state_path=state_path,
+        now=200.0,
+        revision_provider=lambda _path: "same",
+        heavy_runner=lambda instance: calls.append(instance) or 0,
+        fast_path_provider=lambda _path, _now: FastPathSignals(checkpoint_pending=True),
+        pressure_provider=lambda: PressureSample(90.0, 90.0, 200.0),
+    )
+
+    assert report.heavy_started is True
+    assert report.reasons == ("Depressionsbot:checkpoint_pending",)
     assert calls == ["Depressionsbot"]

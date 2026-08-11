@@ -119,7 +119,8 @@ def run_scheduler_once(
             io_threshold_percent=config.io_pressure_threshold_percent,
         )
         critical_work = any(
-            reason in decision.reasons for reason in ("due_outbox", "leased_outbox", "due_reminders", "crisis_actions")
+            reason in decision.reasons
+            for reason in ("due_outbox", "leased_outbox", "due_reminders", "crisis_actions", "checkpoint_pending")
         )
         if not critical_work and not pressure.allow_noncritical:
             if deferred_since is None:
