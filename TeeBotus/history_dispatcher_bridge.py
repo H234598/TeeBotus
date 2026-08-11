@@ -325,7 +325,11 @@ class HistoryDispatcherClient:
 class CallbackSpool:
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root).expanduser()
+        if self.root.is_symlink():
+            raise ValueError("callback spool root must not be a symlink")
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if self.root.is_symlink() or not self.root.is_dir():
+            raise ValueError("callback spool root must be a directory")
         os.chmod(self.root, 0o700)
         self._flush_thread_lock = threading.RLock()
 

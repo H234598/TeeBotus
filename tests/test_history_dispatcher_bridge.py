@@ -126,6 +126,16 @@ def test_callback_spool_persists_generated_event_id(tmp_path: Path) -> None:
     assert events[0][1]["event_id"] == path.stem
 
 
+def test_callback_spool_rejects_symlinked_root(tmp_path: Path) -> None:
+    real_root = tmp_path / "real-spool"
+    real_root.mkdir()
+    symlink_root = tmp_path / "spool"
+    symlink_root.symlink_to(real_root, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="spool root must not be a symlink"):
+        CallbackSpool(symlink_root)
+
+
 def test_callback_spool_does_not_overwrite_conflicting_event_id(tmp_path: Path) -> None:
     spool = CallbackSpool(tmp_path / "spool")
     path = spool.enqueue({"event_id": "same-event", "event_type": "sent"})
