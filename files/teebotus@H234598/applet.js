@@ -19,6 +19,7 @@ const DEFAULT_UNIT = "teebotus.service";
 const DEFAULT_CHANNELS = "telegram,signal";
 const DEFAULT_QDRANT_UNIT = "teebotus-qdrant.service";
 const DEFAULT_QDRANT_URL = "http://127.0.0.1:6333";
+const DEFAULT_SCHEDULER_CONFIG_PATH = GLib.build_filenamev([GLib.get_home_dir(), ".config", "teebotus", "scheduler.json"]);
 const REQUIRED_QDRANT_COLLECTIONS = ["teebotus_user_memory", "teebotus_bibliothekar_chunks"];
 const DEFAULT_CODEX_USAGE_PATH = GLib.build_filenamev([GLib.get_home_dir(), "codex-usage"]);
 const DEFAULT_CODEX_USAGE_COMMAND = "codex-usage";
@@ -247,6 +248,14 @@ TeeBotusApplet.prototype = {
     this.libraryPath = GLib.build_filenamev([DEFAULT_REPO_PATH, "instances", "Depressionsbot", "data", "Bibliothek"]);
     this.proactiveInstance = "Depressionsbot";
     this.proactiveCommand = DEFAULT_PYTHON + " -m TeeBotus.proactive --instance Depressionsbot --dispatch --plan --tool-plan";
+    this.schedulerConfigPath = DEFAULT_SCHEDULER_CONFIG_PATH;
+    this.schedulerEnabled = true;
+    this.schedulerInstances = "Depressionsbot";
+    this.schedulerCpuAffinity = "8,9,10,11";
+    this.schedulerWorkerCount = 4;
+    this.schedulerFastInterval = 300;
+    this.schedulerMaxDeferral = 43200;
+    this.schedulerNice = 10;
     this.githubUrl = DEFAULT_GITHUB_URL;
     this.commitsUrl = DEFAULT_COMMITS_URL;
     this.codexUsagePath = DEFAULT_CODEX_USAGE_PATH;
@@ -315,6 +324,14 @@ TeeBotusApplet.prototype = {
     this.settings.bindProperty(Settings.BindingDirection.IN, "library-path", "libraryPath", null, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "proactive-instance", "proactiveInstance", this._rebuildFromSettings, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "proactive-command", "proactiveCommand", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-config-path", "schedulerConfigPath", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-enabled", "schedulerEnabled", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-instances", "schedulerInstances", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-cpu-affinity", "schedulerCpuAffinity", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-worker-count", "schedulerWorkerCount", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-fast-interval", "schedulerFastInterval", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-max-deferral", "schedulerMaxDeferral", null, null);
+    this.settings.bindProperty(Settings.BindingDirection.IN, "scheduler-nice", "schedulerNice", null, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "github-url", "githubUrl", null, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "commits-url", "commitsUrl", null, null);
     this.settings.bindProperty(Settings.BindingDirection.IN, "codex-usage-path", "codexUsagePath", null, null);
@@ -502,6 +519,10 @@ TeeBotusApplet.prototype = {
 
     this.proactiveMenu.menu.removeAll();
     this.proactiveMenu.menu.addMenuItem(this._actionItem(_("Proaktiv einmal ausführen"), () => this._runProactiveOnce()));
+    this.proactiveMenu.menu.addMenuItem(this._actionItem(_("Scheduler-Konfiguration anwenden"), () => this._applySchedulerConfig()));
+    this.proactiveMenu.menu.addMenuItem(this._actionItem(_("Generische Scheduler-Units prüfen"), () => this._openGenericScheduler("--print")));
+    this.proactiveMenu.menu.addMenuItem(this._actionItem(_("Generische Scheduler-Units aktivieren"), () => this._openGenericScheduler("--enable")));
+    this.proactiveMenu.menu.addMenuItem(this._actionItem(_("Generischer Scheduler Status"), () => this._openTerminalForCommand(this._repoPath(), ["systemctl", "--user", "status", "teebotus-proactive.timer", "teebotus-proactive-retry.timer", "--no-pager"])));
     this.proactiveMenu.menu.addMenuItem(this._actionItem(_("Proaktiv-Timer Status"), () => this._openTerminalForCommand(this._repoPath(), ["systemctl", "--user", "status", "teebotus-proactive-" + this._safeUnitToken(this.proactiveInstance) + ".timer"])));
     this.proactiveMenu.menu.addMenuItem(this._actionItem(_("Proaktiv-Logs"), () => this._openTerminalForCommand(this._repoPath(), ["journalctl", "--user", "-u", "teebotus-proactive-" + this._safeUnitToken(this.proactiveInstance) + ".service", "-n", "80", "--no-pager"])));
     this.proactiveMenu.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
@@ -2936,6 +2957,37 @@ TeeBotusApplet.prototype = {
     this._openTerminalForCommand(this._repoPath(), args);
   },
 
+  _applySchedulerConfig: function() {
+    let values = {
+      schema_version: 1,
+      enabled: Boolean(this.schedulerEnabled),
+      enabled_instances: this._schedulerInstances(),
+      cpu_affinity: this._schedulerCpuAffinity(),
+      worker_count: this._boundedInt(this.schedulerWorkerCount, 4, 1, 4),
+      fast_interval_seconds: this._boundedInt(this.schedulerFastInterval, 300, 60, 3600),
+      max_deferral_seconds: this._boundedInt(this.schedulerMaxDeferral, 43200, 0, 86400),
+      nice: this._signedBoundedInt(this.schedulerNice, 10, -20, 19)
+    };
+    this._openTerminalForCommand(this._repoPath(), this._pythonArgs().concat([
+      "-m", "TeeBotus.runtime.proactive_scheduler_config",
+      "--path", this._schedulerConfigPath(),
+      "--values-json", JSON.stringify(values)
+    ]));
+  },
+
+  _openGenericScheduler: function(option) {
+    let args = this._pythonArgs().concat(["-m", "TeeBotus.proactive_systemd", "--generic"]);
+    let configPath = this._schedulerConfigPath();
+    if (configPath) {
+      args = args.concat(["--config", configPath]);
+    }
+    args = args.concat(["--channels", this._channels().join(",")]);
+    if (option) {
+      args.push(option);
+    }
+    this._openTerminalForCommand(this._repoPath(), args);
+  },
+
   _openTerminalForCommand: function(cwd, argv) {
     let resolvedArgv;
     try {
@@ -3121,6 +3173,34 @@ TeeBotusApplet.prototype = {
 
   _qdrantUnit: function() {
     return this._safeSystemdUnit(this.qdrantUnit, DEFAULT_QDRANT_UNIT);
+  },
+
+  _schedulerConfigPath: function() {
+    return this._safeLocalPath(this.schedulerConfigPath, DEFAULT_SCHEDULER_CONFIG_PATH);
+  },
+
+  _schedulerInstances: function() {
+    let values = [];
+    for (let part of String(this.schedulerInstances || "Depressionsbot").split(",")) {
+      let value = String(part || "").trim();
+      if (!value || values.indexOf(value) >= 0 || /[\\/\u0000-\u001F\u007F]/.test(value) || value === "." || value === "..") {
+        continue;
+      }
+      values.push(value);
+    }
+    return values.length > 0 ? values : ["Depressionsbot"];
+  },
+
+  _schedulerCpuAffinity: function() {
+    let values = [];
+    for (let part of String(this.schedulerCpuAffinity || "8,9,10,11").split(",")) {
+      let value = this._strictInt(String(part || "").trim());
+      if (value === null || value < 0 || value > 4096 || values.indexOf(value) >= 0) {
+        continue;
+      }
+      values.push(value);
+    }
+    return values.length > 0 ? values : [8, 9, 10, 11];
   },
 
   _channels: function() {
@@ -3384,6 +3464,18 @@ TeeBotusApplet.prototype = {
       parsed = maxValue;
     }
     return parsed;
+  },
+
+  _signedBoundedInt: function(value, fallback, minValue, maxValue) {
+    let text = this._stripOuterStatusQuotes(value);
+    if (!/^-?[0-9]+$/.test(text)) {
+      return fallback;
+    }
+    let parsed = parseInt(text, 10);
+    if (!Number.isSafeInteger(parsed)) {
+      return fallback;
+    }
+    return Math.max(minValue, Math.min(maxValue, parsed));
   },
 
   _strictInt: function(value) {

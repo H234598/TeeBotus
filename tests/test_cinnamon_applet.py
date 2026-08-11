@@ -398,6 +398,15 @@ def test_cinnamon_applet_files_are_present_and_wired() -> None:
     assert schema["runtime-unit"]["default"] == "teebotus.service"
     assert schema["qdrant-unit"]["default"] == "teebotus-qdrant.service"
     assert schema["qdrant-url"]["default"] == "http://127.0.0.1:6333"
+    assert schema["scheduler-config-path"]["default"].endswith("/.config/teebotus/scheduler.json")
+    assert schema["scheduler-enabled"]["default"] is True
+    assert schema["scheduler-worker-count"]["default"] == 4
+    assert schema["scheduler-fast-interval"]["default"] == 300
+    assert schema["scheduler-max-deferral"]["default"] == 43200
+    assert "this._applySchedulerConfig()" in source
+    assert "TeeBotus.runtime.proactive_scheduler_config" in source
+    assert "TeeBotus.proactive_systemd" in source
+    assert '"--channels", this._channels().join(",")' in source
     assert schema["status-refresh-seconds"]["default"] == 60
     assert "const DEFAULT_STATUS_REFRESH_SECONDS = 60;" in source
     assert "this.statusRefreshSeconds = DEFAULT_STATUS_REFRESH_SECONDS;" in source
@@ -515,6 +524,8 @@ def test_cinnamon_applet_main_menu_exposes_teebotus_features() -> None:
     assert 'this.memoryMenu = new PopupMenu.PopupSubMenuMenuItem(_("Memory & Speicher"))' in source
     assert 'this.bibliothekarMenu = new PopupMenu.PopupSubMenuMenuItem(_("Bibliothekar"))' in source
     assert 'this.proactiveMenu = new PopupMenu.PopupSubMenuMenuItem(_("Proaktiv"))' in source
+    assert 'this._actionItem(_("Generische Scheduler-Units prüfen")' in source
+    assert 'this._actionItem(_("Generische Scheduler-Units aktivieren")' in source
     assert 'this.actionsMenu = new PopupMenu.PopupSubMenuMenuItem(_("Bot-Steuerung"))' in source
     assert 'this.quickCommandsMenu = new PopupMenu.PopupSubMenuMenuItem(_("Schnellbefehle"))' in source
     assert "systemctl" in source
