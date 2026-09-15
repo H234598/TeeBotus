@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
+import pwd
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -25,7 +27,7 @@ DEFAULT_INDEX_SERVICE_NAME = "teebotus-codex-history-index.service"
 DEFAULT_INDEX_TIMER_NAME = "teebotus-codex-history-index.timer"
 DEFAULT_INSTANCES_DIR = "instances"
 DEFAULT_SYSTEMD_SYSTEM_DIR = "/etc/systemd/system"
-DEFAULT_RUN_USER = "root"
+DEFAULT_RUN_USER: str | None = None
 DEFAULT_RESTART_SEC = "5s"
 DEFAULT_POLL_INTERVAL_SECONDS = 300.0
 DEFAULT_LIMIT = 1000
@@ -130,7 +132,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Python executable. Defaults to .venv-py313/bin/python if present, then .venv/bin/python, else python3.",
     )
     parser.add_argument("--service-name", default="", help="systemd service filename.")
-    parser.add_argument("--run-user", default=DEFAULT_RUN_USER, help="System service User value. Empty omits User=.")
+    parser.add_argument(
+        "--run-user",
+        default=DEFAULT_RUN_USER,
+        help="System service User value. Defaults to the repository owner; root and other users are rejected.",
+    )
     parser.add_argument("--system-dir", default=DEFAULT_SYSTEMD_SYSTEM_DIR, help="Systemd system unit directory used outside --user-unit.")
     parser.add_argument("--user-unit", action="store_true", help="Install as the invoking user's user-systemd unit instead of a system/root unit.")
     parser.add_argument("--env-file", default=".env", help="EnvironmentFile path, relative to repo root unless absolute.")
@@ -230,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        run_user = "" if args.user_unit else args.run_user
+        run_user = args.run_user
         service_name = args.service_name or (DEFAULT_COLLECTOR_TIMER_SERVICE_NAME if args.collector_timer else DEFAULT_SERVICE_NAME)
         scan_limit = int(args.limit) if args.limit is not None else (DEFAULT_COLLECTOR_TIMER_LIMIT if args.collector_timer else DEFAULT_LIMIT)
         collector_timer_units = (
@@ -240,6 +246,7 @@ def main(argv: list[str] | None = None) -> int:
                 service_name=service_name,
                 timer_name=args.collector_timer_name,
                 run_user=run_user,
+                user_unit=bool(args.user_unit),
                 env_file=args.env_file,
                 instances_dir=args.instances_dir,
                 instances=args.instances,
@@ -267,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
             python_executable=args.python,
             service_name=service_name,
             run_user=run_user,
+            user_unit=bool(args.user_unit),
             env_file=args.env_file,
             instances_dir=args.instances_dir,
             instances=args.instances,
@@ -294,6 +302,7 @@ def main(argv: list[str] | None = None) -> int:
                 service_name=args.index_service_name,
                 timer_name=args.index_timer_name,
                 run_user=run_user,
+                user_unit=bool(args.user_unit),
                 env_file=args.env_file,
                 instances_dir=args.instances_dir,
                 instances=args.instances,
@@ -412,7 +421,8 @@ def render_codex_history_systemd_unit(
     repo_root: Path,
     python_executable: str = "",
     service_name: str = DEFAULT_SERVICE_NAME,
-    run_user: str = DEFAULT_RUN_USER,
+    run_user: str | None = DEFAULT_RUN_USER,
+    user_unit: bool = False,
     env_file: str = ".env",
     instances_dir: str = DEFAULT_INSTANCES_DIR,
     instances: str = "",
@@ -436,7 +446,7 @@ def render_codex_history_systemd_unit(
     service_name = normalize_service_name(service_name)
     repo = _repo_root(repo_root)
     python_path = _python_path(repo, python_executable)
-    run_user = _run_user(run_user)
+    run_user = _run_user(run_user, repo_root=repo, user_unit=user_unit)
     env_path = _env_path(repo, env_file)
     instances_arg = _instances_path(repo, instances_dir)
     instance = _optional_instance_name(instance)
@@ -508,7 +518,8 @@ def render_codex_history_collector_timer_units(
     python_executable: str = "",
     service_name: str = DEFAULT_COLLECTOR_TIMER_SERVICE_NAME,
     timer_name: str = DEFAULT_COLLECTOR_TIMER_NAME,
-    run_user: str = DEFAULT_RUN_USER,
+    run_user: str | None = DEFAULT_RUN_USER,
+    user_unit: bool = False,
     env_file: str = ".env",
     instances_dir: str = DEFAULT_INSTANCES_DIR,
     instances: str = "",
@@ -532,7 +543,7 @@ def render_codex_history_collector_timer_units(
     timer_name = _timer_name(timer_name)
     repo = _repo_root(repo_root)
     python_path = _python_path(repo, python_executable)
-    run_user = _run_user(run_user)
+    run_user = _run_user(run_user, repo_root=repo, user_unit=user_unit)
     env_path = _env_path(repo, env_file)
     instances_arg = _instances_path(repo, instances_dir)
     instance = _optional_instance_name(instance)
@@ -623,7 +634,8 @@ def render_codex_history_index_systemd_units(
     python_executable: str = "",
     service_name: str = DEFAULT_INDEX_SERVICE_NAME,
     timer_name: str = DEFAULT_INDEX_TIMER_NAME,
-    run_user: str = DEFAULT_RUN_USER,
+    run_user: str | None = DEFAULT_RUN_USER,
+    user_unit: bool = False,
     env_file: str = ".env",
     instances_dir: str = DEFAULT_INSTANCES_DIR,
     instances: str = "",
@@ -654,7 +666,7 @@ def render_codex_history_index_systemd_units(
     timer_name = _timer_name(timer_name)
     repo_root = _repo_root(repo_root)
     python_path = _python_path(repo_root, python_executable)
-    run_user = _run_user(run_user)
+    run_user = _run_user(run_user, repo_root=repo_root, user_unit=user_unit)
     env_path = _env_path(repo_root, env_file)
     instances_arg = _instances_path(repo_root, instances_dir)
     instances = _csv_argument(instances, label="instances")
@@ -891,8 +903,6 @@ def _session_root_args(repo_root: Path, roots: tuple[str | Path, ...]) -> list[s
 
 
 def _default_collector_session_roots(repo_root: Path, *, run_user: str) -> tuple[Path, ...]:
-    if run_user != "root":
-        return ()
     owner_home = _home_from_repo_root(repo_root)
     if owner_home is None:
         return ()
@@ -910,13 +920,34 @@ def _home_from_repo_root(repo_root: Path) -> Path | None:
     return None
 
 
-def _run_user(value: str) -> str:
-    text = _validate_systemd_unit_value(str(value or "").strip(), label="run user")
-    if not text:
+def _run_user(value: str | None, *, repo_root: Path, user_unit: bool) -> str:
+    owner = _repo_owner_name(repo_root)
+    requested = "" if value is None else _validate_systemd_unit_value(str(value).strip(), label="run user")
+    if user_unit:
+        if requested:
+            raise ValueError("Codex history user unit must not set a system service user")
+        if os.geteuid() == 0:
+            raise ValueError("Codex history user unit must not run as root")
+        current_user = pwd.getpwuid(os.geteuid()).pw_name
+        if current_user != owner:
+            raise ValueError("Codex history user unit must be rendered by the repository owner")
         return ""
+    text = requested or owner
     if any(char.isspace() for char in text):
         raise ValueError("Codex history run user must not contain whitespace")
+    if text == "root":
+        raise ValueError("Codex history service must not run as root with repository-controlled code or environment")
+    if text != owner:
+        raise ValueError("Codex history run user must match the repository owner")
     return text
+
+
+def _repo_owner_name(repo_root: Path) -> str:
+    try:
+        owner = pwd.getpwuid(repo_root.stat().st_uid).pw_name
+    except (KeyError, OSError) as exc:
+        raise ValueError("Codex history repository owner could not be resolved") from exc
+    return _validate_systemd_unit_value(owner, label="repository owner")
 
 
 def _optional_instance_name(value: str) -> str:

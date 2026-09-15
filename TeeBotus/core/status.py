@@ -2394,12 +2394,14 @@ def _account_memory_account_dirs(accounts_dir: Path) -> list[Path]:
 def _account_memory_account_dir_is_stale(account_dir: Path) -> bool:
     try:
         saw_file = False
-        for path in account_dir.iterdir():
-            if not path.is_file():
+        for path in account_dir.rglob("*"):
+            if path.is_symlink():
+                return False
+            if path.is_dir():
+                continue
+            if not path.is_file() or not path.name.endswith(".lock"):
                 return False
             saw_file = True
-            if not path.name.endswith(".lock"):
-                return False
         return saw_file
     except OSError:
         LOGGER.exception("Failed to inspect account memory account directory.")

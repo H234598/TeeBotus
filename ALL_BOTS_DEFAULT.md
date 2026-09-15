@@ -77,6 +77,7 @@ Faerbung, keine Karikatur. Werde ruhig ein bisschem Emotional, wenn es sein muss
 - cleanup_success: "{count} gespeicherte Nachrichten geloescht. Das entfernt die gemerkten Telegram-Nachrichten aus diesem Chat; OpenAI-Verlauf und User-Memory bleiben erhalten."
 - cleanup_usage: "Nutzung: /cleanup N oder /cleanup all. Damit loesche ich seit dem letzten Bot-Start gemerkte Nachrichten aus diesem Chat."
 - codex_usage: "Nutzung: /codex <Prompt> oder /codex [Projekt] [Repo] <Prompt>"
+- codex_disabled: Der /codex-Befehl ist bis auf Weiteres deaktiviert.
 - codex_unauthorized: Nein.
 - codex_not_found: Codex CLI wurde nicht gefunden.
 - codex_error: "Codex konnte gerade nicht ausgefuehrt werden: {error}"
@@ -95,7 +96,7 @@ Faerbung, keine Karikatur. Werde ruhig ein bisschem Emotional, wenn es sein muss
 
 ## Codex
 
-- enabled: true
+- enabled: false
 - allowed_sender_ids: 395935293
 - timeout_seconds: 300
 

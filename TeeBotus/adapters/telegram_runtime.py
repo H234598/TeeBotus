@@ -5816,10 +5816,12 @@ def _handle_codex_command(
     user_memory: UserMemoryRecord | None = None,
     instance_name: str = "",
 ) -> bool:
-    if not instructions.codex_enabled:
-        return False
     if _normalize_command(text) != "/codex":
         return False
+    if not instructions.codex_enabled:
+        reply = _with_first_contact_intro(instructions.codex_disabled, first_contact, bot_identity)
+        _send_tracked_message(api, chat_state, chat_id, reply)
+        return True
 
     account_id = _codex_account_id_for_message(user_memory_store, user_memory, message)
     if not account_id or user_memory_store is None or not _legacy_codex_admin_allowed(user_memory_store, account_id, instance_name):
@@ -5829,6 +5831,7 @@ def _handle_codex_command(
 
     result = execute_codex_admin_command(
         user_memory_store,
+        enabled=instructions.codex_enabled,
         instance_name=instance_name,
         text=text,
         project_root=PROJECT_ROOT,

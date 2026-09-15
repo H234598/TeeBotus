@@ -20,8 +20,8 @@ def test_render_teebotus_systemd_unit_matches_plan2_shape(tmp_path: Path) -> Non
 
     assert unit.service_name == "teebotus.service"
     assert "Description=TeeBotus multi-channel bot" in unit.service_text
-    assert "PartOf=graphical-session.target" in unit.service_text
-    assert "After=graphical-session.target network-online.target" in unit.service_text
+    assert "PartOf=graphical-session.target" not in unit.service_text
+    assert "After=network-online.target" in unit.service_text
     assert "StartLimitIntervalSec=0" in unit.service_text
     assert "StartLimitBurst=" not in unit.service_text
     assert f"WorkingDirectory={tmp_path.resolve()}" in unit.service_text
@@ -39,8 +39,8 @@ def test_render_teebotus_systemd_unit_matches_plan2_shape(tmp_path: Path) -> Non
     assert "RestartMaxDelaySec=15min" in unit.service_text
     assert "NoNewPrivileges=true" in unit.service_text
     assert "PrivateTmp=true" in unit.service_text
-    assert "WantedBy=graphical-session.target" in unit.service_text
-    assert "WantedBy=default.target" not in unit.service_text
+    assert "WantedBy=graphical-session.target" not in unit.service_text
+    assert "WantedBy=default.target" in unit.service_text
 
 
 def test_render_teebotus_systemd_unit_uses_venv_python_when_present(tmp_path: Path) -> None:

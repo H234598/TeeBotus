@@ -25,8 +25,8 @@ Umgesetzt:
 - Phase 4 Native-Receipts: `record_codex_history_delivery_receipt(...)` und `codex-history receipt` markieren passende Dispatches als `delivered`, ohne `acknowledged` zu setzen oder bereits bestaetigte Items zurueckzustufen; Matrix-`ReceiptEvent`s und Signal-Receipt-Events sind an diese API angebunden.
 - Phase 3 Watcher: `codex-history watch --once` importiert Codex-Session-JSONL aus `~/.codex/sessions` oder `~/.codex-agents/*/sessions` oder angegebenen Roots, erkennt `cwd`/Repo, erzeugt redigierte Summaries und dedupliziert ueber `session_id + turn_id + final_message_hash`.
 - Phase 3 Watcher: `codex-history watch` kann bounded pollend laufen oder mit `--follow --event-mode auto` persistent beobachten; `auto` nutzt `watchdog`-Filesystem-Events, wenn das gepinnte `[tools]`-Extra installiert ist, und faellt sonst auf Snapshot/Poll-Warten zurueck.
-- Phase 3 systemd: `teebotus-codex-history-collector` erzeugt standardmaessig die systemweite root-Unit `teebotus-codex-history-collector.service` mit `--follow --event-mode auto` und `Restart=on-failure`; der alte restart-getriebene Bounded-Scan bleibt ueber `--no-follow` verfuegbar.
-- Der Collector uebergibt bei einem Repo unter `$HOME/...` explizit `$HOME/.codex/sessions` und `$HOME/.codex-agents`, damit `User=root` nicht versehentlich nur `/root/.codex/sessions` beobachtet. Der Agenten-Root bleibt absichtlich dynamisch; der Importfilter nimmt nur JSONL-Dateien mit `sessions` im Pfad, neue Agentenverzeichnisse werden aber ohne Unit-Neurendering erfasst.
+- Phase 3 systemd: Der aktive Collector gehoert inzwischen dem History-Dispatcher und laeuft als User-systemd-Dienst. Die alten TeeBotus-Entry-Points installieren nur noch inerte Deprecation-Units.
+- Sicherheitskorrektur: Auch die verbliebenen TeeBotus-Kompatibilitaetsrenderer verweigern `User=root`. Repo-Venv und Repo-`.env` duerfen nur unter dem Repo-Owner laufen; User-Units muessen vom Repo-Owner gerendert werden.
 - Phase 5 Status/Applet/Report: Chat-`/status` zeigt `Codex-History` mit `queued`, `failed`, `total` und letztem Repo/Praefix; `--runtime-status` liefert maschinenlesbare `codex_history=<Instanz>`- und `codex_history_repo=<Instanz>`-Zeilen inklusive Artefakt-Typmix; das Cinnamon-Applet parst diese Zeilen, zeigt Instanz-/Repo-Details im Projekt-Menue und bietet pro Repo einen Codex-History-Drilldown; der Admin-CLI-Report liefert pro Repo Status-/Dispatch-Zaehler und letzte Summaries mit Repo-Filter.
 - Phase 6/7/8: admin-only Bibliothekar-/Qdrant-Export, lokale Kategorisierung, Mermaid-Graph, SVG-Artefakte und queuebarer strategischer Analysebericht sind angebunden.
 - Recovery-/Migrationslisten kennen die neuen JSONL-Fallback-Dateien.
@@ -65,7 +65,7 @@ Eine reine Anweisung an Codex ist zu schwach:
 Automatisch wird es, wenn ausserhalb des Prompt-Kontexts geloggt wird:
 
 - Wrapper: `codex` wird ueber ein lokales Startskript aufgerufen.
-- Collector: ein systemweiter root-systemd-Service beobachtet Codex-Session-Logs.
+- Collector: ein User-systemd-Service des Repo-Owners beobachtet dessen Codex-Session-Logs.
 
 Watcher als Hauptweg, Wrapper als Zusatz fuer bessere Metadaten.
 
@@ -266,9 +266,7 @@ Nachteile:
 Dabei dürfen die Agenten unter $HOME/.codex-agents/{a1, b1, c1, ...} nicht vergessen werden!.
 ###  B: Codex-Session-Collector
 
-Ein systemweiter systemd-Service beobachtet lokale Codex-Session-Dateien und erkennt abgeschlossene Turns/Sessions. Die Unit laeuft explizit als `User=root`, damit alle lokalen Sessionroots lesbar sind; die Default-Roots bleiben trotzdem auf das Home-Verzeichnis des TeeBotus-Repo-Owners verdrahtet.
-
-In einer `User=root`-Unit darf `$HOME` nicht fuer Repo- oder Sessionpfade verwendet werden: systemd setzt es dort auf das Root-Home. Die folgenden Beispielpfade muessen vor Installation auf den echten Repo-Owner angepasst werden.
+Der historische Entwurf sah einen systemweiten Root-Service vor. Er ist abgeloest: Der aktive Collector lebt im History-Dispatcher als User-systemd-Dienst. Die TeeBotus-Kompatibilitaetsrenderer erlauben nur noch den Repo-Owner; ein Benutzerprojekt darf weder Interpreter noch Environment in einen Root-Prozess einspeisen.
 
 Beispiel:
 
@@ -278,7 +276,7 @@ Description=TeeBotus Codex history collector
 
 [Service]
 Type=simple
-User=root
+User=<repo-owner>
 WorkingDirectory=/home/<repo-owner>/TeeBotus
 EnvironmentFile=-/home/<repo-owner>/TeeBotus/.env
 ExecStart=/home/<repo-owner>/TeeBotus/.venv-py313/bin/python -m TeeBotus.admin codex-history watch --instances-dir /home/<repo-owner>/TeeBotus/instances --event-mode auto --poll-interval 300 --limit 1000 --follow --sessions-root /home/<repo-owner>/.codex/sessions --sessions-root /home/<repo-owner>/.codex-agents --post-index --dispatch --dispatch-limit 0
@@ -292,16 +290,15 @@ PrivateTmp=true
 WantedBy=multi-user.target
 ```
 
-Erzeugung:
+Nur zur Pruefung des stillgelegten TeeBotus-Kompatibilitaetsrenderers:
 
 ```bash
 teebotus-codex-history-collector --repo-root $HOME/TeeBotus --print
-sudo env PYTHONPATH=$HOME/TeeBotus $HOME/TeeBotus/.venv-py313/bin/python -m TeeBotus.codex_history_systemd --repo-root $HOME/TeeBotus --enable
 ```
 
-Der Enable-Aufruf nutzt absichtlich den Repo-/venv-Python-`-m`-Pfad. Ein
-user-lokaler Entry-Point aus `$HOME/.local/bin` kann unter `sudo`
-sonst roots Python-Umgebung sehen und das editable User-Paket nicht importieren.
+`--enable` wird absichtlich verweigert. Der aktive Collector wird vom
+History-Dispatcher als User-systemd-Dienst installiert. TeeBotus startet weder
+Repo-Code noch eine Repo-`.env` in einem Root-Prozess.
 
 Die systemd-Variante nutzt inzwischen standardmaessig einen persistenten
 Watcher mit `--follow --event-mode auto`. Wenn das optionale Python-Paket
@@ -314,8 +311,8 @@ war aber nie der Service-Name.
 
 Der Watcher:
 
-- beobachtet `$HOME/.codex/sessions` und rekursiv `$HOME/.codex-agents`, wenn der root-Collector aus dem TeeBotus-Repo gerendert wird
-- ueberspringt bei root-/Directory-Scans sehr grosse, gerade noch aktive Sessionlogs kurzzeitig, damit der Timer nicht an der live wachsenden Codex-Session haengen bleibt; explizite Einzeldatei-Imports bleiben weiterhin moeglich
+- beobachtet `$HOME/.codex/sessions` und rekursiv `$HOME/.codex-agents` unter dem Repo-Owner
+- ueberspringt bei Directory-Scans sehr grosse, gerade noch aktive Sessionlogs kurzzeitig, damit der Timer nicht an der live wachsenden Codex-Session haengen bleibt; explizite Einzeldatei-Imports bleiben weiterhin moeglich
 - liest grosse abgeschlossene Sessionlogs ueber Kopf-/Tail-Fenster, damit Session-Metadaten und finale Antwort ohne mehrere hundert MB RAM-/I/O-Last importierbar bleiben
 - dedupliziert ueber `session_id + turn_id + final_message_hash`
 - erkennt `cwd`/Repo aus Session-Metadaten oder Toolcalls
@@ -476,7 +473,7 @@ python3 -m TeeBotus.admin codex-history watch
 
 ### Phase 3: Watcher / Collector
 
-- systemweiter `teebotus-codex-history-collector.service` mit `User=root`
+- historischer TeeBotus-Collector stillgelegt; aktiver History-Dispatcher-Collector als User-Unit
 - beobachtet Codex-Sessionlogs
 - erkennt abgeschlossene Sessions
 - schreibt Summary in Outbox

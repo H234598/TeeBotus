@@ -195,6 +195,7 @@ PLAN2_TEST_PATTERNS: tuple[str, ...] = (
     "tests/test_memory_artifact_import_job.py",
     "tests/test_message_tracking.py",
     "tests/test_notification_loudness.py",
+    "tests/test_preflight.py",
     "tests/test_program_history.py",
     "tests/test_proactive_*.py",
     "tests/test_registration_parser.py",
@@ -2307,8 +2308,7 @@ def _systemd_unit_errors(label: str, text: str) -> list[str]:
     elif label == "teebotus-systemd-print":
         required = {
             "EnvironmentFile=": "TeeBotus EnvironmentFile missing",
-            "PartOf=graphical-session.target": "TeeBotus graphical session binding missing",
-            "After=graphical-session.target network-online.target": "TeeBotus graphical startup ordering missing",
+            "After=network-online.target": "TeeBotus network startup ordering missing",
             "StartLimitIntervalSec=0": "TeeBotus restart recovery must not be rate-limited",
             "ExecStartPre=": "TeeBotus env-file permission preflight missing",
             "--check-env-file": "TeeBotus env-file permission check missing",
@@ -2317,7 +2317,7 @@ def _systemd_unit_errors(label: str, text: str) -> list[str]:
             "RestartSec=60s": "TeeBotus restart delay missing",
             "RestartSteps=5": "TeeBotus restart backoff steps missing",
             "RestartMaxDelaySec=15min": "TeeBotus restart backoff ceiling missing",
-            "WantedBy=graphical-session.target": "TeeBotus graphical install target missing",
+            "WantedBy=default.target": "TeeBotus user-manager install target missing",
             "ExecStart=": "TeeBotus ExecStart missing",
         }
         for needle, message in required.items():
@@ -2326,7 +2326,9 @@ def _systemd_unit_errors(label: str, text: str) -> list[str]:
         if any(line.startswith("EnvironmentFile=-") for line in lines):
             errors.append("TeeBotus EnvironmentFile must not be optional")
         if any(line.startswith("ExecCondition=") for line in lines):
-            errors.append("TeeBotus graphical lifecycle must use systemd target state, not display variables")
+            errors.append("TeeBotus lifecycle must use systemd target state, not display variables")
+        if "PartOf=graphical-session.target" in text or "WantedBy=graphical-session.target" in text:
+            errors.append("TeeBotus must not stop with the graphical session")
         if any(line.startswith("StartLimitBurst=") for line in lines):
             errors.append("TeeBotus transient startup failures must remain recoverable")
         execstart_lines = [line for line in lines if line.startswith("ExecStart=")]

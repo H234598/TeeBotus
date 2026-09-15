@@ -44,10 +44,7 @@ class HandlerTests(unittest.TestCase):
         self.assertIsNotNone(reply)
         assert reply is not None
         self.assertIn("Admin-Befehle:", reply)
-        self.assertIn(
-            "/codex [Projekt] [Repo] <Prompt> - Codex in der aktuellen Session des zuletzt gemeldeten Repos fortsetzen.",
-            reply,
-        )
+        self.assertNotIn("/codex [Projekt] [Repo] <Prompt>", reply)
         self.assertIn("/RouteToOpenAI <Prompt> - Prompt direkt an OpenAI senden.", reply)
         self.assertIn("/RouteToOAI <Prompt> - Kurzform fuer OpenAI-Routing.", reply)
         self.assertIn("/RouteToHF <Prompt> - Prompt direkt an Hugging Face senden.", reply)

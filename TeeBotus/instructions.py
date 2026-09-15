@@ -147,10 +147,11 @@ class BotInstructions:
         "Ich generiere gerade keine weiteren Bilder. Ich bin kein Bildgenerator; "
         "wir können aber normal weiterschreiben."
     )
-    codex_enabled: bool = True
+    codex_enabled: bool = False
     codex_allowed_account_ids: tuple[str, ...] = ()
     codex_timeout_seconds: int = 300
     codex_usage: str = "Nutzung: /codex <Prompt> oder /codex [Projekt] [Repo] <Prompt>"
+    codex_disabled: str = "Der /codex-Befehl ist bis auf Weiteres deaktiviert."
     codex_unauthorized: str = "Nein."
     codex_not_found: str = "Codex CLI wurde nicht gefunden."
     codex_error: str = "Codex konnte gerade nicht ausgefuehrt werden: {error}"
@@ -265,7 +266,10 @@ class BotInstructions:
         return "\n".join(lines)
 
     def admin_help_text(self) -> str:
-        return "\n".join([self.admin_help_title, *self.admin_help_lines])
+        lines = self.admin_help_lines
+        if not self.codex_enabled:
+            lines = tuple(line for line in lines if not line.casefold().startswith("/codex "))
+        return "\n".join([self.admin_help_title, *lines])
 
     def help_text_html(self, text: str | None = None) -> str:
         return format_help_text_html(self.help_text() if text is None else text)
@@ -735,6 +739,8 @@ def _apply_reply(instructions: BotInstructions, key: str, value: str) -> None:
         instructions.teladi_call_error = value
     elif normalized == "codex_usage":
         instructions.codex_usage = value
+    elif normalized == "codex_disabled":
+        instructions.codex_disabled = value
     elif normalized == "codex_unauthorized":
         instructions.codex_unauthorized = value
     elif normalized == "codex_not_found":

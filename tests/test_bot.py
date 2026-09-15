@@ -4876,7 +4876,7 @@ class BotTests(unittest.TestCase):
                     }
                 ],
             )
-            instructions = BotInstructions(codex_timeout_seconds=30)
+            instructions = BotInstructions(codex_enabled=True, codex_timeout_seconds=30)
 
             def run(command, cwd, **kwargs):
                 self.assertEqual(command, ["codex", "exec", "resume", session_id, "-"])
@@ -4941,7 +4941,7 @@ class BotTests(unittest.TestCase):
                     ChatState(),
                     123,
                     {"from": {"id": 456}},
-                    BotInstructions(),
+                    BotInstructions(codex_enabled=True),
                     "/codex",
                     False,
                     BotIdentity(first_name="Mondbot"),
@@ -4953,12 +4953,33 @@ class BotTests(unittest.TestCase):
         execute.assert_called_once()
         self.assertEqual(api.sent_messages, [(123, "Codex-Schalter")])
 
+    def test_codex_command_is_disabled_before_executor(self) -> None:
+        from TeeBotus.adapters.telegram_runtime import _handle_codex_command
+
+        api = FakeAPI()
+        instructions = BotInstructions()
+        with patch("TeeBotus.adapters.telegram_runtime.execute_codex_admin_command") as execute:
+            handled = _handle_codex_command(
+                api,
+                ChatState(),
+                123,
+                {"from": {"id": 456}},
+                instructions,
+                "/codex mach weiter",
+                False,
+                BotIdentity(first_name="Mondbot"),
+            )
+
+        self.assertTrue(handled)
+        execute.assert_not_called()
+        self.assertEqual(api.sent_messages, [(123, instructions.codex_disabled)])
+
     def test_codex_command_rejects_non_admin_account(self) -> None:
         from TeeBotus.instructions import BotInstructions
 
         api = FakeAPI()
         chat_state = ChatState(instance_name="Depressionsbot")
-        instructions = BotInstructions()
+        instructions = BotInstructions(codex_enabled=True)
 
         with tempfile.TemporaryDirectory() as directory:
             memory_store = AccountStore(Path(directory) / "accounts", "Depressionsbot", StaticSecretProvider(b"c" * 32))
@@ -4982,7 +5003,7 @@ class BotTests(unittest.TestCase):
 
         api = FakeAPI()
         chat_state = ChatState(instance_name="Depressionsbot")
-        instructions = BotInstructions(codex_allowed_account_ids=("456",))
+        instructions = BotInstructions(codex_enabled=True, codex_allowed_account_ids=("456",))
 
         with tempfile.TemporaryDirectory() as directory:
             memory_store = AccountStore(Path(directory) / "accounts", "Depressionsbot", StaticSecretProvider(b"c" * 32))

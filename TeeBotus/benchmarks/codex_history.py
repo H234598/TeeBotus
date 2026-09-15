@@ -32,7 +32,7 @@ def benchmark_codex_history_collector_timer_render(*, iterations: int) -> Benchm
             for _ in range(render_count):
                 latest = render_codex_history_collector_timer_units(
                     repo_root=repo_root,
-                    run_user="",
+                    user_unit=True,
                     sessions_roots=(root / "sessions",),
                     interval="5min",
                     event_mode="snapshot",

@@ -103,8 +103,7 @@ def render_teebotus_systemd_unit(
             "Description=TeeBotus multi-channel bot",
             "Documentation=https://github.com/H234598/TeeBotus",
             "Wants=network-online.target",
-            "PartOf=graphical-session.target",
-            "After=graphical-session.target network-online.target",
+            "After=network-online.target",
             "StartLimitIntervalSec=0",
             "",
             "[Service]",
@@ -151,7 +150,7 @@ def render_teebotus_systemd_unit(
             "PrivateTmp=true",
             "",
             "[Install]",
-            "WantedBy=graphical-session.target",
+            "WantedBy=default.target",
             "",
         ]
     )

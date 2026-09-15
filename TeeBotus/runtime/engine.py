@@ -650,7 +650,13 @@ class TeeBotusEngine:
                 seed=f"{result.account_id}:{event.event_id}:{event.message_ref}",
             )
             return EngineResult(result.account_id, [SendText(event.chat_id, joke)], handled=True)
-        if command == "/codex" and instructions.codex_enabled:
+        if command == "/codex" and not instructions.codex_enabled:
+            return EngineResult(
+                result.account_id,
+                [SendText(event.chat_id, instructions.codex_disabled, track=False)],
+                handled=True,
+            )
+        if command == "/codex":
             return EngineResult(result.account_id, self._codex_actions(event, result.account_id, instructions), handled=True)
         if command in ADMIN_RUNTIME_COMMANDS:
             return EngineResult(result.account_id, self._admin_runtime_actions(event, result.account_id, command), handled=True)
@@ -2356,6 +2362,7 @@ class TeeBotusEngine:
         try:
             result = execute_codex_admin_command(
                 self.account_store,
+                enabled=instructions.codex_enabled,
                 instance_name=event.instance,
                 text=event.text,
                 project_root=self.project_root,

@@ -40,7 +40,8 @@ def test_render_codex_history_systemd_unit_matches_plan_shape(tmp_path: Path) ->
 
     assert unit.service_name == "teebotus-codex-history-collector.service"
     assert "Description=TeeBotus Codex history collector" in unit.service_text
-    assert "User=root" in unit.service_text
+    assert "User=root" not in unit.service_text
+    assert "User=" in unit.service_text
     assert f"WorkingDirectory={tmp_path.resolve()}" in unit.service_text
     assert f"EnvironmentFile=-{tmp_path.resolve() / '.env'}" in unit.service_text
     assert f"ExecStart={_default_python()} -m TeeBotus.admin codex-history watch" in unit.service_text
@@ -63,7 +64,7 @@ def test_render_codex_history_systemd_unit_matches_plan_shape(tmp_path: Path) ->
     assert "WantedBy=multi-user.target" in unit.service_text
 
 
-def test_render_codex_history_systemd_unit_root_collector_uses_dynamic_agent_root(
+def test_render_codex_history_systemd_unit_repo_owner_uses_dynamic_agent_root(
     tmp_path: Path, monkeypatch
 ) -> None:
     owner_home = tmp_path / "owner"
@@ -109,13 +110,21 @@ def test_render_codex_history_systemd_unit_can_target_instance_and_session_roots
 def test_render_codex_history_systemd_unit_deduplicates_session_roots(tmp_path: Path) -> None:
     unit = render_codex_history_systemd_unit(
         repo_root=tmp_path,
-        run_user="",
+        user_unit=True,
         sessions_roots=("sessions", tmp_path / "sessions", "./sessions"),
     )
 
     roots = _option_values(_exec_start_args(unit.service_text), "--sessions-root")
 
     assert roots == [str((tmp_path / "sessions").resolve())]
+    assert "User=" not in unit.service_text
+
+
+def test_empty_system_run_user_still_uses_repo_owner(tmp_path: Path) -> None:
+    unit = render_codex_history_systemd_unit(repo_root=tmp_path, run_user="")
+
+    assert "User=" in unit.service_text
+    assert "User=root" not in unit.service_text
 
 
 def test_render_codex_history_systemd_unit_can_disable_post_index(tmp_path: Path) -> None:
@@ -157,7 +166,8 @@ def test_render_codex_history_index_systemd_units_builds_low_priority_timer(tmp_
     assert units.service_name == "teebotus-codex-history-index.service"
     assert units.timer_name == "teebotus-codex-history-index.timer"
     assert "Type=oneshot" in units.service_text
-    assert "User=root" in units.service_text
+    assert "User=root" not in units.service_text
+    assert "User=" in units.service_text
     assert "Nice=10" in units.service_text
     assert "IOSchedulingClass=best-effort" in units.service_text
     assert "IOSchedulingPriority=7" in units.service_text
@@ -184,7 +194,7 @@ def test_render_codex_history_collector_timer_units_builds_bounded_oneshot(tmp_p
     units = render_codex_history_collector_timer_units(
         repo_root=tmp_path,
         python_executable="/usr/bin/python3",
-        run_user="",
+        user_unit=True,
         sessions_roots=(tmp_path / "sessions",),
         interval="5min",
         event_mode="snapshot",
@@ -216,7 +226,7 @@ def test_render_codex_history_collector_timer_units_can_disable_dispatch(tmp_pat
     units = render_codex_history_collector_timer_units(
         repo_root=tmp_path,
         python_executable="/usr/bin/python3",
-        run_user="",
+        user_unit=True,
         sessions_roots=(tmp_path / "sessions",),
         collector_dispatch=False,
         collector_dispatch_limit=7,
@@ -332,6 +342,21 @@ def test_render_codex_history_systemd_unit_rejects_control_characters(tmp_path: 
             assert "invalid control characters" in str(exc)
         else:
             raise AssertionError(f"expected control character rejection for {kwargs}")
+
+
+def test_codex_history_renderers_reject_root_for_repo_controlled_runtime(tmp_path: Path) -> None:
+    renderers = (
+        render_codex_history_systemd_unit,
+        render_codex_history_collector_timer_units,
+        render_codex_history_index_systemd_units,
+    )
+    for renderer in renderers:
+        try:
+            renderer(repo_root=tmp_path, run_user="root")
+        except ValueError as exc:
+            assert "must not run as root" in str(exc)
+        else:
+            raise AssertionError(f"expected root rejection from {renderer.__name__}")
 
 
 def test_codex_history_renderers_reject_missing_repo_root(tmp_path: Path) -> None:

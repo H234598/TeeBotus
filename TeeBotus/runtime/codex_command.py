@@ -81,6 +81,7 @@ Runner = Callable[..., subprocess.CompletedProcess[str]]
 def execute_codex_admin_command(
     account_store: AccountStore,
     *,
+    enabled: bool = False,
     instance_name: str,
     text: str,
     project_root: str | Path,
@@ -89,6 +90,9 @@ def execute_codex_admin_command(
     runner: Runner | None = None,
     executable: str = "codex",
 ) -> CodexCommandResult:
+    if not enabled:
+        request = parse_codex_admin_command(text)
+        return CodexCommandResult("disabled" if request is not None else "ignored")
     request = parse_codex_admin_command(text, _known_targets(account_store, session_roots=session_roots))
     if request is None:
         return CodexCommandResult("ignored")

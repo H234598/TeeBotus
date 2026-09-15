@@ -144,6 +144,7 @@ def test_execute_codex_admin_command_resumes_selected_session_via_stdin(tmp_path
 
     result = execute_codex_admin_command(
         store,
+        enabled=True,
         instance_name="Depressionsbot",
         text="/codex [ProjektA] [repo-a] mach bitte weiter",
         project_root=repo_b,
@@ -174,6 +175,7 @@ def test_execute_codex_admin_command_reports_switch_status_without_cli(tmp_path:
 
     result = execute_codex_admin_command(
         store,
+        enabled=True,
         instance_name="Depressionsbot",
         text="/codex",
         project_root=repo,
@@ -208,6 +210,7 @@ def test_codex_switch_status_lists_all_running_and_only_five_latest_idle_session
 
     result = execute_codex_admin_command(
         store,
+        enabled=True,
         instance_name="Depressionsbot",
         text="/codex",
         project_root=repo,
@@ -266,6 +269,7 @@ def test_execute_codex_admin_command_spawns_new_agent_home_with_goal_prompt(tmp_
 
     result = execute_codex_admin_command(
         store,
+        enabled=True,
         instance_name="Depressionsbot",
         text="/codex spawn suche naechsten kleinen Logikfehler",
         project_root=repo,
@@ -289,6 +293,26 @@ def test_execute_codex_admin_command_spawns_new_agent_home_with_goal_prompt(tmp_
     assert "suche naechsten kleinen Logikfehler" in prompt_text
     assert "tmux: teebotus-codex-depressionsbot-a2" in result.text
     assert "spawn fertig" in result.text
+
+
+def test_execute_codex_admin_command_is_disabled_by_default(tmp_path: Path, monkeypatch) -> None:
+    store = AccountStore(tmp_path / "accounts", "Depressionsbot", provider())
+    calls: list[object] = []
+    monkeypatch.setattr(
+        "TeeBotus.runtime.codex_command._known_targets",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("disabled command resolved session targets")),
+    )
+
+    result = execute_codex_admin_command(
+        store,
+        instance_name="Depressionsbot",
+        text="/codex fuehre nichts aus",
+        project_root=tmp_path,
+        runner=lambda *args, **kwargs: calls.append((args, kwargs)),
+    )
+
+    assert result.status == "disabled"
+    assert calls == []
 
 
 def _write_session(root: Path, session_id: str, cwd: Path, *, mtime: int) -> Path:

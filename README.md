@@ -16,7 +16,7 @@ TeeBotus ist ein kleiner Python-Bot mit additiven Runtime-Slots fuer Telegram, S
 - `/Call_a_Teladi` fragt nach einer Emergency Message und leitet die naechste Telegram-Nachricht an Teladi weiter
 - `/cleanup N` loescht die letzten N seit Bot-Start gemerkten Nachrichten aus dem aktuellen Chat
 - `/cleanup all` loescht alle zuletzt gemerkten Nachrichten aus dem aktuellen Chat
-- `/codex Prompt` startet lokal `codex exec` aus dem Bot-Prozess heraus
+- `/codex Prompt` ist bis auf Weiteres deaktiviert
 - `/voice Text` erzeugt eine Telegram-Sprachnachricht
 - `/voicemodel <stimme>` speichert die bevorzugte OpenAI-Stimme fuer eigene Sprachnachrichten; OpenAI-Voices: https://platform.openai.com/docs/guides/text-to-speech#voice-options
 - `/mimic_voice on|off|before|after` nutzt ein laufend verbessertes Sprechweisen-Profil aus eigenen Sprachnachrichten fuer TTS
@@ -149,7 +149,7 @@ Cinnamon-Applet-Einstellungen aktiviert werden:
 python3 scripts/install_cinnamon_applet.py
 ```
 
-Der Hauptbot kann ebenfalls als User-systemd-Service reproduzierbar erzeugt werden. Der Renderer startet keine Bot-Loops im Print-Modus und erzeugt eine gehaertete Unit mit `NoNewPrivileges=true`, `PrivateTmp=true`, `.env` als optionalem EnvironmentFile und `python -m TeeBotus --all --channels telegram,signal,matrix`:
+Der Hauptbot kann ebenfalls als User-systemd-Service reproduzierbar erzeugt werden. Die Unit haengt an `default.target`, nicht an der grafischen Cinnamon-Sitzung, und laeuft mit aktiviertem User-Linger auch ohne Login weiter. Der Renderer startet keine Bot-Loops im Print-Modus und erzeugt eine gehaertete Unit mit `NoNewPrivileges=true`, `PrivateTmp=true`, `.env` als EnvironmentFile und `python -m TeeBotus --all --channels telegram,signal,matrix`:
 
 ```bash
 teebotus-systemd --repo-root "$PWD" --print
@@ -840,7 +840,7 @@ Lange OpenAI-Antworten werden automatisch in mehrere Telegram-Nachrichten aufget
 
 Sprachnachrichten werden mit `/voice Text` erzeugt. Alternativ kannst du auf eine Textnachricht antworten und nur `/voice` senden; der Bot vertont dann den Text der beantworteten Nachricht. Die Default-Stimme wird in der aktiven Instanz-`Bot_Verhalten.md` ueber `voice_model`, `voice`, `voice_format`, `voice_speed` und `voice_instructions` gesteuert. Nutzer koennen mit `/voicemodel <stimme>` eine eigene OpenAI-Stimme waehlen, zum Beispiel `/voicemodel onyx`; `/voicemodel reset` nutzt wieder den Instanz-Default. Mit `/mimic_voice on` kann ein aus eigenen Sprachnachrichten abgeleitetes Sprechweisen-Profil fuer TTS genutzt werden; `/mimic_voice before` setzt diese Anweisung vor den Dialekt, `/mimic_voice after` danach, `/mimic_voice reset` loescht das Profil. Die aktuelle OpenAI-Voice-Liste steht unter https://platform.openai.com/docs/guides/text-to-speech#voice-options. Standard ist `voice_format: opus`, passend fuer Telegram-Sprachnachrichten.
 
-`/codex Prompt` startet den lokalen Codex-CLI-Prozess aus dem Bot-Prozess heraus. Zugelassen sind nur die in der aktiven Instanz-`Bot_Verhalten.md` unter `## Codex` eingetragenen Account-IDs, zum Beispiel `allowed_account_ids: <128-hex-account-id>`. Telegram-Sender-IDs reichen dafuer nicht mehr. Der Bot arbeitet dabei aus dem Repository-Root und benutzt kein `shell=True`.
+`/codex Prompt` ist bis auf Weiteres deaktiviert und wird nicht in der Admin-Hilfe angeboten. Die Ausfuehrungsschicht bleibt fail-closed: Direkte Aufrufer muessen sie explizit aktivieren; ohne Aktivierung werden weder Sessionziele gesucht noch lokale Prozesse gestartet.
 
 Automatische Sprachnachrichten werden in der aktiven Instanz-`Bot_Verhalten.md` ueber `auto_voice_enabled`, `auto_voice_every`, `auto_voice_max_words` und `auto_voice_skip_sources` gesteuert. Aktuell wird jede dritte OpenAI-Antwort unter 50 Woertern ohne Quellen als Sprachnachricht gesendet.
 

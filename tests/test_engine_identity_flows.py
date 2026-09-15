@@ -625,7 +625,7 @@ def test_admin_help_request_shows_admin_section_for_runtime_admin_accounts(tmp_p
 
     assert len(actions) == 1
     assert "Admin-Befehle:" in actions[0].text
-    assert "/codex [Projekt] [Repo] <Prompt> - Codex in der aktuellen Session des zuletzt gemeldeten Repos fortsetzen." in actions[0].text
+    assert "/codex [Projekt] [Repo] <Prompt>" not in actions[0].text
     assert "/RouteToOpenAI <Prompt> - Prompt direkt an OpenAI senden." in actions[0].text
     assert "/RouteToOAI <Prompt> - Kurzform fuer OpenAI-Routing." in actions[0].text
     assert "/RouteToHF <Prompt> - Prompt direkt an Hugging Face senden." in actions[0].text
@@ -2086,12 +2086,30 @@ def test_engine_uses_configured_builtin_reply_after_identity_flows(tmp_path):
 
 def test_engine_codex_command_is_admin_only(tmp_path):
     account_store = store(tmp_path)
-    engine = TeeBotusEngine(account_store=account_store)
+    engine = TeeBotusEngine(account_store=account_store, instructions=BotInstructions(codex_enabled=True))
 
     actions = engine.process(event(telegram_identity_key(1), "/codex mach weiter"))
 
     assert len(actions) == 1
     assert actions[0].text == "Nein."
+
+
+def test_engine_codex_command_is_disabled_by_default_for_admin(tmp_path):
+    account_store = store(tmp_path)
+    identity = telegram_identity_key(1)
+    account_id = account_store.resolve_or_create_account(identity)
+    account_store.write_status_auth_state(account_id, {"authorized": True})
+    calls: list[object] = []
+    engine = TeeBotusEngine(
+        account_store=account_store,
+        codex_runner=lambda *args, **kwargs: calls.append((args, kwargs)),
+    )
+
+    actions = engine.process(event(identity, "/codex mach weiter"))
+
+    assert len(actions) == 1
+    assert actions[0].text == BotInstructions().codex_disabled
+    assert calls == []
 
 
 def test_engine_codex_command_reports_runner_failure_without_aborting_loop(tmp_path, monkeypatch):
@@ -2142,6 +2160,7 @@ def test_engine_codex_admin_resumes_latest_repo_session(tmp_path, monkeypatch):
 
     engine = TeeBotusEngine(
         account_store=account_store,
+        instructions=BotInstructions(codex_enabled=True),
         project_root=repo,
         codex_runner=runner,
         codex_session_roots=(session_root,),

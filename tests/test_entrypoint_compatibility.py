@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 from TeeBotus import __version__
 from TeeBotus.artifact_outputs import DEFAULT_OBSIDIAN_INCOMING_DIR
-from TeeBotus.core.status import account_memory_index_health_lines
+from TeeBotus.core.status import _account_memory_account_dir_is_stale, account_memory_index_health_lines
 from TeeBotus.runtime.accounts import INSTANCE_STATE_ACCOUNT_ID, AccountStore, StaticSecretProvider, telegram_identity_key
 from TeeBotus.runtime.qdrant import USER_MEMORY_QDRANT_EMBEDDING_DIMENSIONS, USER_MEMORY_QDRANT_EMBEDDING_MODEL
 from TeeBotus.runtime.version_marker import runtime_version_marker_path
@@ -836,6 +836,19 @@ def test_account_memory_status_detects_legacy_backup_collection_directory(tmp_pa
     assert f"path={tmp_path / 'TeeBotus_Backups' / 'TeeBotus.bak2' / 'instances.bak'} " in legacy_line
     assert f"--legacy-instances-dir {tmp_path / 'TeeBotus_Backups' / 'TeeBotus.bak2'}" in legacy_line
     assert "Kopie" not in legacy_line
+
+
+def test_account_memory_health_ignores_nested_lock_only_runtime_directory(tmp_path: Path) -> None:
+    account_dir = tmp_path / ("a" * 128)
+    account_dir.mkdir()
+    (account_dir / ".Account_Memory.lock").touch()
+    (account_dir / ".History_Dispatcher_Callbacks").mkdir()
+    (account_dir / ".History_Dispatcher_Provider_V2_Callbacks").mkdir()
+
+    assert _account_memory_account_dir_is_stale(account_dir)
+
+    (account_dir / ".History_Dispatcher_Callbacks" / "callback.json").write_text("{}", encoding="utf-8")
+    assert not _account_memory_account_dir_is_stale(account_dir)
 
 
 def test_account_memory_status_quotes_legacy_preflight_command_for_spaced_instance(tmp_path) -> None:
