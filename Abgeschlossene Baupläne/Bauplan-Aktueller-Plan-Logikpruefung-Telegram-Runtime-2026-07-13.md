@@ -8,7 +8,7 @@
 
 **Aktueller Quellstand:** TeeBotus `1.9.498`; History-Dispatcher `0.2.14`
 
-**Arbeitsbereich:** `/home/teladi/TeeBotus` und `/home/teladi/History-Dispatcher`
+**Arbeitsbereich:** `$HOME/TeeBotus` und `$HOME/History-Dispatcher`
 
 **Arbeitskopie:** Neu angelegt am 2026-07-13 aus `Abgeschlossene Baupläne/Bauplan-Aktueller-Arbeitsstand-Healthcheck-TBL-Statussemantik-2026-07-13.md`; die vorherigen Plaene bleiben als Historie erhalten.
 
@@ -263,7 +263,7 @@ Quellstand verletzte diese Trennung an mehreren Stellen:
   `delivered` um.
 - Die TeeBotus-Gesamtstatuslogik liefert bei `accepted + skipped` derzeit
   `delivered` statt `accepted`.
-- `/home/teladi/History-Dispatcher/history_dispatcher/store.py` normalisiert
+- `$HOME/History-Dispatcher/history_dispatcher/store.py` normalisiert
   `accepted` und `acknowledged` beim Persistieren zu `delivered` und kollabiert
   diese Stati erneut in `complete()`.
 - Der externe `history.append`-Pfad setzte bei einem Empfaenger ohne Status
@@ -367,7 +367,7 @@ Bereits erfolgreich, ohne Provider- oder Netzwerkanfragen:
 - `pytest -q tests/test_codex_history.py`: `165 passed`.
 - `pytest -q tests/test_codex_history.py tests/test_admin_accounts.py tests/test_version_notifications.py`:
   `444 passed` nach dem Status-Sync-Fix.
-- `/home/teladi/History-Dispatcher`: `pytest -q`: `59 passed`.
+- `$HOME/History-Dispatcher`: `pytest -q`: `59 passed`.
 - Fokussierter Prune-/Statuslauf im History-Dispatcher: `7 passed`.
 - Fokussierte Bridge-/Matcher-Regressionen: `4 passed` fuer den aktuellen Fix;
   zuvor `25 passed` fuer den ersten Matcher-Fix.

@@ -19,4 +19,4 @@ Katalog, laufende Aufgaben und deren aktueller Ledger. Plan-Teile bleiben
 höchstens 5000 Zeilen lang.
 
 Die kanonische Obsidian-Ablage liegt unter
-`/home/teladi/Dokumente/Obsidian_Vaults/Teladi_Programming/Projekte/TeeBotus/`.
+`$HOME/Dokumente/Obsidian_Vaults/Teladi_Programming/Projekte/TeeBotus/`.

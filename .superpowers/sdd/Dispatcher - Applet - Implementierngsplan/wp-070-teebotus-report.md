@@ -95,7 +95,7 @@ Unfiltered full suite first produced `5549 passed, 3 skipped, 2 failed`.
 Adding `tests/test_wp070_canary.py` to the explicit Plan 2 acceptance inventory
 fixed one real failure. Remaining environment-only failure is
 `test_visible_teebotus_distributions_match_source_version`: local user site has
-stale `/home/teladi/.local/lib/python3.14/site-packages/teebotus-1.10.0.dist-info`
+stale `$HOME/.local/lib/python3.14/site-packages/teebotus-1.10.0.dist-info`
 while source correctly reports `1.12.1`. It was not modified because brief
 forbids runtime-state changes; remaining source metadata tests pass (`7 passed,
 1 deselected`).

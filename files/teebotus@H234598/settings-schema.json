@@ -170,13 +170,13 @@
     "type": "entry",
     "description": "TeeBotus repository path",
     "tooltip": "Used as working directory for python -m TeeBotus and git status.",
-    "default": "/home/teladi/TeeBotus"
+    "default": ""
   },
   "python-command": {
     "type": "entry",
     "description": "Python executable",
     "tooltip": "Use the same local Python environment as teebotus.service unless you have a specific reason to override it.",
-    "default": "/home/teladi/TeeBotus/.venv-py313/bin/python"
+    "default": ""
   },
   "channels": {
     "type": "combobox",
@@ -331,7 +331,7 @@
   "library-path": {
     "type": "entry",
     "description": "Library folder",
-    "default": "/home/teladi/TeeBotus/instances/Depressionsbot/data/Bibliothek"
+    "default": ""
   },
   "proactive-instance": {
     "type": "entry",
@@ -347,7 +347,7 @@
     "type": "entry",
     "description": "Proactive scheduler JSON",
     "tooltip": "Central typed scheduler configuration. Applet writes it atomically through TeeBotus helper.",
-    "default": "/home/teladi/.config/teebotus/scheduler.json"
+    "default": ""
   },
   "scheduler-enabled": {
     "type": "switch",
@@ -511,7 +511,7 @@
     "type": "entry",
     "description": "codex-usage repository path",
     "tooltip": "Used by API usage menu actions. The runtime status also reads local codex-usage snapshots when present.",
-    "default": "/home/teladi/codex-usage"
+    "default": ""
   },
   "codex-usage-command": {
     "type": "entry",

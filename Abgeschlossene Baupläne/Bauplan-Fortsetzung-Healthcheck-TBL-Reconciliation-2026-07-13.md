@@ -8,7 +8,7 @@
 
 **Aktueller Quellstand:** TeeBotus `1.9.493`
 
-**Arbeitsbereich:** `/home/teladi/TeeBotus`
+**Arbeitsbereich:** `$HOME/TeeBotus`
 
 ## Auftrag
 

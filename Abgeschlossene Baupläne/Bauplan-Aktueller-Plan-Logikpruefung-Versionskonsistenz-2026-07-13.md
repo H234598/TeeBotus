@@ -3,7 +3,7 @@
 **Stand:** 2026-07-13  
 **Status:** Versionsaudit abgeschlossen; uebergeordneter Logikpruefungs-Goal aktiv
 **Quellstand:** TeeBotus `1.9.498`; History-Dispatcher `0.2.14`  
-**Arbeitsbereich:** `/home/teladi/TeeBotus` und `/home/teladi/History-Dispatcher`  
+**Arbeitsbereich:** `$HOME/TeeBotus` und `$HOME/History-Dispatcher`
 **Vorgaenger:** `Abgeschlossene Baupläne/Bauplan-Aktueller-Arbeitsstand-Healthcheck-TBL-Statussemantik-2026-07-13.md`
 
 ## Auftrag
@@ -49,8 +49,8 @@ anzeigen.
 ## Durchgefuehrte Korrektur
 
 - Die Editable-Distribution wurde mit
-  `/home/teladi/TeeBotus/.venv-py313/bin/python -m pip install --no-deps
-  --editable /home/teladi/TeeBotus` aus dem aktuellen Quellstand neu erzeugt.
+  `$HOME/TeeBotus/.venv-py313/bin/python -m pip install --no-deps
+  --editable $HOME/TeeBotus` aus dem aktuellen Quellstand neu erzeugt.
 - Das ignorierte Repository-`teebotus.egg-info` und die Venv-
   `teebotus-1.9.498.dist-info` melden jetzt denselben Stand wie
   `TeeBotus.__version__`.

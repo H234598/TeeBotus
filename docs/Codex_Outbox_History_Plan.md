@@ -26,7 +26,7 @@ Umgesetzt:
 - Phase 3 Watcher: `codex-history watch --once` importiert Codex-Session-JSONL aus `~/.codex/sessions` oder `~/.codex-agents/*/sessions` oder angegebenen Roots, erkennt `cwd`/Repo, erzeugt redigierte Summaries und dedupliziert ueber `session_id + turn_id + final_message_hash`.
 - Phase 3 Watcher: `codex-history watch` kann bounded pollend laufen oder mit `--follow --event-mode auto` persistent beobachten; `auto` nutzt `watchdog`-Filesystem-Events, wenn das gepinnte `[tools]`-Extra installiert ist, und faellt sonst auf Snapshot/Poll-Warten zurueck.
 - Phase 3 systemd: `teebotus-codex-history-collector` erzeugt standardmaessig die systemweite root-Unit `teebotus-codex-history-collector.service` mit `--follow --event-mode auto` und `Restart=on-failure`; der alte restart-getriebene Bounded-Scan bleibt ueber `--no-follow` verfuegbar.
-- Der Collector uebergibt bei einem Repo unter `/home/teladi/...` explizit `/home/teladi/.codex/sessions` und `/home/teladi/.codex-agents`, damit `User=root` nicht versehentlich nur `/root/.codex/sessions` beobachtet. Der Agenten-Root bleibt absichtlich dynamisch; der Importfilter nimmt nur JSONL-Dateien mit `sessions` im Pfad, neue Agentenverzeichnisse werden aber ohne Unit-Neurendering erfasst.
+- Der Collector uebergibt bei einem Repo unter `$HOME/...` explizit `$HOME/.codex/sessions` und `$HOME/.codex-agents`, damit `User=root` nicht versehentlich nur `/root/.codex/sessions` beobachtet. Der Agenten-Root bleibt absichtlich dynamisch; der Importfilter nimmt nur JSONL-Dateien mit `sessions` im Pfad, neue Agentenverzeichnisse werden aber ohne Unit-Neurendering erfasst.
 - Phase 5 Status/Applet/Report: Chat-`/status` zeigt `Codex-History` mit `queued`, `failed`, `total` und letztem Repo/Praefix; `--runtime-status` liefert maschinenlesbare `codex_history=<Instanz>`- und `codex_history_repo=<Instanz>`-Zeilen inklusive Artefakt-Typmix; das Cinnamon-Applet parst diese Zeilen, zeigt Instanz-/Repo-Details im Projekt-Menue und bietet pro Repo einen Codex-History-Drilldown; der Admin-CLI-Report liefert pro Repo Status-/Dispatch-Zaehler und letzte Summaries mit Repo-Filter.
 - Phase 6/7/8: admin-only Bibliothekar-/Qdrant-Export, lokale Kategorisierung, Mermaid-Graph, SVG-Artefakte und queuebarer strategischer Analysebericht sind angebunden.
 - Recovery-/Migrationslisten kennen die neuen JSONL-Fallback-Dateien.
@@ -88,7 +88,7 @@ Beispiel:
   "project": {
     "repo_id": "sha256:...",
     "repo_name": "TeeBotus",
-    "repo_root": "/home/teladi/TeeBotus",
+    "repo_root": "$HOME/TeeBotus",
     "remote_url": "git@github.com:.../TeeBotus.git",
     "provider": "github",
     "branch": "main",
@@ -106,7 +106,7 @@ Beispiel:
   "codex": {
     "session_id": "...",
     "agent_instance_id": "...",
-    "cwd": "/home/teladi/TeeBotus",
+    "cwd": "$HOME/TeeBotus",
     "started_at": "...",
     "finished_at": "..."
   },
@@ -168,9 +168,9 @@ Empfohlene Bildung:
 
 Damit koennen mehrere Repos in derselben SQL-Collection liegen:
 
-- `/home/teladi/TeeBotus`
-- `/home/teladi/speed-of-cinnamon`
-- `/home/teladi/.local/share/wirtelprimpf/github/Katzenbilder`
+- `$HOME/TeeBotus`
+- `$HOME/speed-of-cinnamon`
+- `$HOME/.local/share/wirtelprimpf/github/Katzenbilder`
 - spaeter beliebig weitere lokale Projekte
 
 Die Abfrage wird dann:
@@ -263,10 +263,12 @@ Nachteile:
 - Verpasst Starts, die den echten Binary direkt aufrufen.
 - Muss sehr vorsichtig mit Exit-Codes und TTY umgehen.
 
-Dabei dürfen die Agenten unter /home/teladi/.codex-agents/{a1, b1, c1, ...} nicht vergessen werden!.
+Dabei dürfen die Agenten unter $HOME/.codex-agents/{a1, b1, c1, ...} nicht vergessen werden!.
 ###  B: Codex-Session-Collector
 
-Ein systemweiter systemd-Service beobachtet lokale Codex-Session-Dateien und erkennt abgeschlossene Turns/Sessions. Die Unit laeuft explizit als `User=root`, damit alle lokalen Sessionroots lesbar sind; die Default-Roots bleiben trotzdem auf den TeeBotus-Repo-Owner `/home/teladi` verdrahtet.
+Ein systemweiter systemd-Service beobachtet lokale Codex-Session-Dateien und erkennt abgeschlossene Turns/Sessions. Die Unit laeuft explizit als `User=root`, damit alle lokalen Sessionroots lesbar sind; die Default-Roots bleiben trotzdem auf das Home-Verzeichnis des TeeBotus-Repo-Owners verdrahtet.
+
+In einer `User=root`-Unit darf `$HOME` nicht fuer Repo- oder Sessionpfade verwendet werden: systemd setzt es dort auf das Root-Home. Die folgenden Beispielpfade muessen vor Installation auf den echten Repo-Owner angepasst werden.
 
 Beispiel:
 
@@ -277,9 +279,9 @@ Description=TeeBotus Codex history collector
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/home/teladi/TeeBotus
-EnvironmentFile=-/home/teladi/TeeBotus/.env
-ExecStart=/home/teladi/TeeBotus/.venv-py313/bin/python -m TeeBotus.admin codex-history watch --instances-dir /home/teladi/TeeBotus/instances --event-mode auto --poll-interval 300 --limit 1000 --follow --sessions-root /home/teladi/.codex/sessions --sessions-root /home/teladi/.codex-agents --post-index --dispatch --dispatch-limit 0
+WorkingDirectory=/home/<repo-owner>/TeeBotus
+EnvironmentFile=-/home/<repo-owner>/TeeBotus/.env
+ExecStart=/home/<repo-owner>/TeeBotus/.venv-py313/bin/python -m TeeBotus.admin codex-history watch --instances-dir /home/<repo-owner>/TeeBotus/instances --event-mode auto --poll-interval 300 --limit 1000 --follow --sessions-root /home/<repo-owner>/.codex/sessions --sessions-root /home/<repo-owner>/.codex-agents --post-index --dispatch --dispatch-limit 0
 Restart=on-failure
 RestartSec=5
 UMask=0077
@@ -293,12 +295,12 @@ WantedBy=multi-user.target
 Erzeugung:
 
 ```bash
-teebotus-codex-history-collector --repo-root /home/teladi/TeeBotus --print
-sudo env PYTHONPATH=/home/teladi/TeeBotus /home/teladi/TeeBotus/.venv-py313/bin/python -m TeeBotus.codex_history_systemd --repo-root /home/teladi/TeeBotus --enable
+teebotus-codex-history-collector --repo-root $HOME/TeeBotus --print
+sudo env PYTHONPATH=$HOME/TeeBotus $HOME/TeeBotus/.venv-py313/bin/python -m TeeBotus.codex_history_systemd --repo-root $HOME/TeeBotus --enable
 ```
 
 Der Enable-Aufruf nutzt absichtlich den Repo-/venv-Python-`-m`-Pfad. Ein
-user-lokaler Entry-Point aus `/home/teladi/.local/bin` kann unter `sudo`
+user-lokaler Entry-Point aus `$HOME/.local/bin` kann unter `sudo`
 sonst roots Python-Umgebung sehen und das editable User-Paket nicht importieren.
 
 Die systemd-Variante nutzt inzwischen standardmaessig einen persistenten
@@ -312,7 +314,7 @@ war aber nie der Service-Name.
 
 Der Watcher:
 
-- beobachtet `/home/teladi/.codex/sessions` und rekursiv `/home/teladi/.codex-agents`, wenn der root-Collector aus dem TeeBotus-Repo gerendert wird
+- beobachtet `$HOME/.codex/sessions` und rekursiv `$HOME/.codex-agents`, wenn der root-Collector aus dem TeeBotus-Repo gerendert wird
 - ueberspringt bei root-/Directory-Scans sehr grosse, gerade noch aktive Sessionlogs kurzzeitig, damit der Timer nicht an der live wachsenden Codex-Session haengen bleibt; explizite Einzeldatei-Imports bleiben weiterhin moeglich
 - liest grosse abgeschlossene Sessionlogs ueber Kopf-/Tail-Fenster, damit Session-Metadaten und finale Antwort ohne mehrere hundert MB RAM-/I/O-Last importierbar bleiben
 - dedupliziert ueber `session_id + turn_id + final_message_hash`
@@ -466,7 +468,7 @@ Ausserdem:
 Neue CLI:
 
 ```bash
-python3 -m TeeBotus.admin codex-history append --repo-root /home/teladi/TeeBotus
+python3 -m TeeBotus.admin codex-history append --repo-root $HOME/TeeBotus
 python3 -m TeeBotus.admin codex-history report --repo TeeBotus --format json
 python3 -m TeeBotus.admin codex-history dispatch
 python3 -m TeeBotus.admin codex-history watch

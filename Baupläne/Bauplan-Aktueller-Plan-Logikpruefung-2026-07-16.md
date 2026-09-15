@@ -61,10 +61,10 @@ aktiven Ablage.
 - Dieser Katalog wird bei neuen Teilen um eine Tabellenzeile ergaenzt.
 - Repo-Plan und kanonischer Obsidian-Plan werden inhaltlich synchron gehalten.
 - Kanonischer Default-Vault fuer alle Instanzen ist
-  `/home/teladi/Dokumente/Obsidian_Vaults/Teladi_Programming`.
+  `$HOME/Dokumente/Obsidian_Vaults/Teladi_Programming`.
 - Der alte `Teladi_Def_Obs_Vault` bleibt EOL und wird nicht weiter beschrieben.
 
 ## Archiv
 
 Die vorherige Monolith-Quellkopie liegt ausserhalb des aktiven Planordners:
-`/home/teladi/Dokumente/Obsidian_Vaults/Teladi_Programming/Projekte/TeeBotus/Archiv/`.
+`$HOME/Dokumente/Obsidian_Vaults/Teladi_Programming/Projekte/TeeBotus/Archiv/`.

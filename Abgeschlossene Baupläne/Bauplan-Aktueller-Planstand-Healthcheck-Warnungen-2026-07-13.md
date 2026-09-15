@@ -65,7 +65,7 @@ Der uebergeordnete Arbeitsauftrag lautet:
   kategorisierte Zaehler sowie Detailursachen statt nur `Health defekt`.
 - Quell- und Installationskopie von `applet.js` stimmen ueberein.
 - Installationspfad:
-  `/home/teladi/.local/share/cinnamon/applets/teebotus@H234598`
+  `$HOME/.local/share/cinnamon/applets/teebotus@H234598`
 - Ein Applet-Reload ist nach der aktuellen Python-only-Aenderung nicht noetig.
 - Die Python-Seite der aktuellen Klassifikationskorrektur ist lokal committed;
   die installierte Runtime kann bis zum naechsten erlaubten Restart einen

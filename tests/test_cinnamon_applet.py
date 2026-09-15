@@ -393,12 +393,14 @@ def test_cinnamon_applet_files_are_present_and_wired() -> None:
     assert schema["settings-logo-header"]["widget"] == "HeaderLogo"
     assert schema["about-logo"]["type"] == "custom"
     assert schema["about-logo"]["widget"] == "AboutLogo"
-    assert schema["repo-path"]["default"] == "/home/teladi/TeeBotus"
+    assert schema["repo-path"]["default"] == ""
+    assert schema["python-command"]["default"] == ""
+    assert schema["library-path"]["default"] == ""
     assert schema["channels"]["default"] == "telegram,signal"
     assert schema["runtime-unit"]["default"] == "teebotus.service"
     assert schema["qdrant-unit"]["default"] == "teebotus-qdrant.service"
     assert schema["qdrant-url"]["default"] == "http://127.0.0.1:6333"
-    assert schema["scheduler-config-path"]["default"].endswith("/.config/teebotus/scheduler.json")
+    assert schema["scheduler-config-path"]["default"] == ""
     assert schema["scheduler-enabled"]["default"] is True
     assert schema["scheduler-worker-count"]["default"] == 4
     assert schema["scheduler-fast-interval"]["default"] == 300
@@ -777,7 +779,7 @@ def test_cinnamon_applet_settings_cover_visible_sections_and_safety() -> None:
     assert schema["terminal-command"]["default"] == ""
     assert "gnome-terminal" in schema["terminal-command"]["tooltip"]
     assert "xterm and konsole use -e" in schema["terminal-command"]["tooltip"]
-    assert schema["codex-usage-path"]["default"] == "/home/teladi/codex-usage"
+    assert schema["codex-usage-path"]["default"] == ""
     assert schema["codex-usage-command"]["default"] == "codex-usage"
 
 

@@ -92,7 +92,7 @@ Das Applet darf keine Secrets anzeigen. Es darf nur Namen, Status, Ziel und sich
 
 Das Applet wird aus dem Repository installiert nach:
 
-`/home/teladi/.local/share/cinnamon/applets/teebotus@H234598`
+`$HOME/.local/share/cinnamon/applets/teebotus@H234598`
 
 Nach Änderungen sind mindestens zu prüfen:
 
@@ -135,7 +135,7 @@ Nachweis der letzten Runde:
 - 1 vorheriger Eintrag zugestellt
 - Dispatcher-Queue: `0`
 - Status: `310 compacted`, `13 delivered`
-- Sicherung vor der Kompaktierung: `/home/teladi/.local/state/history-dispatcher/history.sqlite3.pre-compaction-20260712T215508Z`
+- Sicherung vor der Kompaktierung: `$HOME/.local/state/history-dispatcher/history.sqlite3.pre-compaction-20260712T215508Z`
 
 ### 4.2 Healthcheck-Anbindung
 

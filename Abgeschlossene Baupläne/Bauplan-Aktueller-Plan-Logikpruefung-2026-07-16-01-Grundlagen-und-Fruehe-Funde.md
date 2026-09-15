@@ -1536,7 +1536,7 @@ ausgeloest. Naechster Restart nach 10 weiteren Commits.
 
 - 2026-07-16: Lokale Metadaten enthielten parallel `TeeBotus` `1.8.0` und
   die Quellversion `1.9.498`. Ursache war eine alte editable Installation in
-  `/home/teladi/.local/lib/python3.14/site-packages`.
+  `$HOME/.local/lib/python3.14/site-packages`.
 - `python3 -m pip install --no-deps --editable .` aktualisierte die lokale
   Installation auf `1.9.498`; Dependencies und Repo-Dateien blieben
   unangetastet.
@@ -1856,7 +1856,7 @@ ausgeloest. Naechster Restart nach 14 weiteren Commits.
 
 - Vorheriger Plan:
   `Abgeschlossene Baupläne/Bauplan-Aktueller-Plan-Logikpruefung-2026-07-15.md`
-- Aktueller Arbeitsbaum: `/home/teladi/TeeBotus`
+- Aktueller Arbeitsbaum: `$HOME/TeeBotus`
 
 ### Admin-Status-Remote-IDs-nicht-als-lokal-anlegen
 

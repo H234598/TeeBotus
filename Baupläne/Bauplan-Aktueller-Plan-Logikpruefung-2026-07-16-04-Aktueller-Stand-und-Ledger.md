@@ -1429,7 +1429,7 @@
 
 ## Vault-Migration 2026-07-19
 
-- Kanonischer Default-Vault fuer alle Instanzen ist jetzt `/home/teladi/Dokumente/Obsidian_Vaults/Teladi_Programming`.
+- Kanonischer Default-Vault fuer alle Instanzen ist jetzt `$HOME/Dokumente/Obsidian_Vaults/Teladi_Programming`.
 - `TeeBotus/artifact_outputs.py` fuehrt den Vault-Pfad zentral; Standardausgaben gehen nach `Teladi_Programming/incomming`.
 - `TeeBotus/runtime/codex_command.py` nutzt den Bauplanpfad unter `Teladi_Programming/Projekte/TeeBotus/Bauplaene!`.
 - `.env` wurde lokal auf den neuen `TEEBOTUS_OBSIDIAN_INCOMING_DIR` umgestellt; der alte `Teladi_Def_Obs_Vault` bleibt unangetastet und ist EOL.

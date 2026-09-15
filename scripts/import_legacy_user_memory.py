@@ -101,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--legacy-instances-dir",
         required=True,
-        help="Legacy instances directory or backup root, e.g. /home/teladi/TeeBotus.bak2 or /home/teladi/TeeBotus.bak2/instances.bak.",
+        help="Legacy instances directory or backup root, e.g. /path/to/TeeBotus.bak2 or /path/to/TeeBotus.bak2/instances.bak.",
     )
     parser.add_argument("--target-instances-dir", default="instances", help="Current TeeBotus instances directory.")
     parser.add_argument("--instance", action="append", default=[], help="Instance to import. Can be repeated.")
